@@ -2,7 +2,7 @@
 
 # PathShift
 
-*[English version](README.en.md)* · 🤖 **Programado con IA** ([Créditos](#créditos))
+*[English version](README.en.md)* · **Programado con IA** ([Créditos](#créditos))
 
 App de escritorio para **Windows 11** que gestiona enlaces de carpeta (symlinks,
 junctions y hardlinks). Su uso principal es **mover carpetas pesadas** (por
