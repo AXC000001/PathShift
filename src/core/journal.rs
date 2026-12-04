@@ -80,6 +80,10 @@ pub struct Operation {
     /// Disco de destino, para encontrarlo si cambia de letra.
     #[serde(default)]
     pub dest_volume: Option<VolumeId>,
+    /// Enlace que NO creó PathShift (se registró con «Buscar enlaces»): solo
+    /// se vigila y repara; no hay respaldo ni se puede deshacer.
+    #[serde(default)]
+    pub registered: bool,
 }
 
 pub struct Journal {
@@ -127,6 +131,12 @@ impl Journal {
         self.save()
     }
 
+    /// Quita una operación del registro (no toca el disco).
+    pub fn remove(&mut self, id: u64) -> io::Result<()> {
+        self.ops.retain(|o| o.id != id);
+        self.save()
+    }
+
     /// Escritura atómica: archivo temporal + renombrar encima.
     fn save(&self) -> io::Result<()> {
         if let Some(dir) = self.path.parent() {
@@ -157,6 +167,7 @@ mod tests {
             bytes: 0,
             space_released: false,
             dest_volume: None,
+            registered: false,
         }
     }
 
@@ -174,6 +185,12 @@ mod tests {
         assert_eq!(j.get(1).unwrap().stage, Stage::Linking);
         let pending: Vec<u64> = j.incomplete().map(|o| o.id).collect();
         assert_eq!(pending, vec![1]);
+
+        let mut j = j;
+        j.remove(2).unwrap();
+        let j = Journal::open(j.path.clone()).unwrap();
+        assert!(j.get(2).is_none());
+        assert!(j.get(1).is_some());
     }
 
     #[test]

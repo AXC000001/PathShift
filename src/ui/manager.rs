@@ -23,6 +23,7 @@ pub struct ManagerState {
     /// Estado de cada enlace (por id de operación), calculado en `refresh`.
     health: HashMap<u64, Health>,
     checked: bool,
+    search: super::find_links::FindState,
 }
 
 impl ManagerState {
@@ -103,7 +104,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
             st.checked = false;
         }
     });
-    ui.weak("Carpetas que moviste con PathShift: estado del enlace, liberar espacio o deshacer.");
+    ui.weak(
+        "Carpetas que moviste con PathShift y enlaces que registraste: estado del enlace, \
+         reparar, liberar espacio o deshacer.",
+    );
     ui.add_space(8.0);
 
     poll_job(st);
@@ -119,6 +123,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         show_progress(ui, job);
         return; // el journal está ocupado mientras tanto
     }
+    if super::find_links::show(ui, &mut st.search, journal) {
+        st.checked = false;
+    }
+    ui.add_space(8.0);
     if let Some((color, msg)) = &st.message {
         ui.colored_label(*color, msg);
         ui.add_space(8.0);
@@ -141,35 +149,57 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         }
     };
     if ops.is_empty() {
-        ui.weak("Todavía no hay operaciones. Usa «Crear enlace → Mover y enlazar».");
+        ui.weak(
+            "Todavía no hay nada. Usa «Crear enlace → Mover y enlazar», o busca enlaces \
+             que ya tengas.",
+        );
         return;
     }
 
+    let mut forget = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (op, superseded) in &ops {
-                op_card(ui, st, op, *superseded);
+                if op_card(ui, st, op, *superseded) {
+                    forget = Some(op.id);
+                }
                 ui.add_space(6.0);
             }
         });
+    if let Some(id) = forget {
+        st.message = Some(match mover::unregister(&mut lock(journal), id) {
+            Ok(()) => (
+                GREEN,
+                "✅ Ya no se vigila ese enlace. El enlace y tus datos siguen igual.".to_owned(),
+            ),
+            Err(e) => (RED, format!("❌ {e}")),
+        });
+        st.checked = false;
+    }
 
     confirm_window(ui.ctx(), st, journal);
 }
 
-fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded: bool) {
+/// Devuelve `true` si se pulsó «Dejar de vigilar».
+fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded: bool) -> bool {
+    let mut forget = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.strong(format!("{}  ->  {}", op.source.display(), op.dest.display()));
-        ui.weak(format!(
-            "{} · {} · {}",
-            op.kind.name(),
-            human_bytes(op.bytes),
-            op.stage.label()
-        ));
+        if op.registered {
+            ui.weak(format!("{} · registrado (no lo creó PathShift)", op.kind.name()));
+        } else {
+            ui.weak(format!(
+                "{} · {} · {}",
+                op.kind.name(),
+                human_bytes(op.bytes),
+                op.stage.label()
+            ));
+        }
 
         match op.stage {
-            Stage::Done => done_card(ui, st, op),
+            Stage::Done => forget = done_card(ui, st, op),
             Stage::Undone => {
                 ui.colored_label(
                     GREEN,
@@ -200,6 +230,7 @@ fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded:
             }
         }
     });
+    forget
 }
 
 /// « «HDD»» si conocemos la etiqueta del disco de destino.
@@ -279,7 +310,8 @@ fn show_health(ui: &mut egui::Ui, op: &Operation, health: &Health) {
     }
 }
 
-fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) {
+/// Devuelve `true` si se pulsó «Dejar de vigilar» (solo enlaces registrados).
+fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) -> bool {
     let health = st
         .health
         .get(&op.id)
@@ -296,6 +328,13 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) {
             c.target = Some(target.clone());
             st.confirm = Some(c);
         }
+    }
+
+    if op.registered {
+        return ui
+            .button("👁 Dejar de vigilar")
+            .on_hover_text("Lo quita de esta lista. No toca el enlace ni tus datos.")
+            .clicked();
     }
 
     let bak = with_suffix(&op.source, BACKUP_SUFFIX);
@@ -332,6 +371,7 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) {
             st.confirm = Some(Confirm::new(Action::Undo, op));
         }
     });
+    false
 }
 
 fn drive_of(p: &Path) -> String {

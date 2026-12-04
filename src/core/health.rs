@@ -169,6 +169,7 @@ mod tests {
                 serial: 0xABCD,
                 label: "HDD".into(),
             }),
+            registered: false,
         };
         let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
         journal.put(&op).unwrap();

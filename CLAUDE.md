@@ -96,6 +96,10 @@ usuario confirme.
      probado de verdad con `subst` P: -> Q: sobre `A:\PSDisco`: detectó y reparó.
      Una operación deshecha no reclama los respaldos de otra posterior
      (`mover::superseded`).
+   - 6b hecho y probado: «Buscar enlaces» en Gestionar (`core/scan.rs`,
+     `ui/find_links.rs`). Solo enlaces de carpeta; ignora los ocultos+sistema de
+     Windows. Registrados = `Operation.registered`: se vigilan y reparan, nunca
+     se deshacen ni liberan; «Dejar de vigilar» solo los quita del journal.
      Ojo: las letras de `subst` son por sesión; una app abierta como admin no ve
      las creadas en una shell normal (y al revés).
    - Detectar: revisar al abrir los enlaces registrados (ok / roto / disco

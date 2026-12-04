@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
-use super::{copier, count, human_bytes, volume, LinkKind};
+use super::{copier, count, human_bytes, scan, volume, LinkKind};
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
 /// para simular un fallo en un paso concreto.
@@ -92,14 +92,8 @@ pub fn execute(
             .collect();
         return Err(MoveError::Blocked(reasons));
     };
-    let mut id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    while journal.get(id).is_some() {
-        id += 1;
-    }
     let op = Operation {
-        id,
+        id: new_id(journal),
         kind,
         same_volume: spec.same_volume,
         stage: Stage::Planned,
@@ -108,10 +102,70 @@ pub fn execute(
         bytes: plan.scan.map_or(0, |s| s.bytes),
         space_released: false,
         dest_volume: volume::volume_of(&spec.dest),
+        registered: false,
         source: spec.source,
         dest: spec.dest,
     };
     perform(op, journal, copied_bytes, fault)
+}
+
+fn new_id(journal: &Journal) -> u64 {
+    let mut id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    while journal.get(id).is_some() {
+        id += 1;
+    }
+    id
+}
+
+/// Registra un enlace que no creó PathShift, para vigilarlo y repararlo.
+/// No toca el disco: solo comprueba que sigue siendo un enlace a `target`.
+pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKind) -> io::Result<u64> {
+    if !safe_fs::is_link(link)? {
+        return Err(io::Error::other(format!("{} ya no es un enlace", link.display())));
+    }
+    if !scan::link_target(link).is_some_and(|t| same_path(&t, target)) {
+        return Err(io::Error::other(format!(
+            "{} ya no apunta a {}",
+            link.display(),
+            target.display()
+        )));
+    }
+    if journal
+        .ops()
+        .iter()
+        .any(|o| o.stage == Stage::Done && same_path(&o.source, link))
+    {
+        return Err(io::Error::other(format!("{} ya está registrado", link.display())));
+    }
+    let op = Operation {
+        id: new_id(journal),
+        source: link.to_path_buf(),
+        dest: target.to_path_buf(),
+        kind,
+        same_volume: false,
+        stage: Stage::Done,
+        created_dirs: Vec::new(),
+        error: None,
+        bytes: 0,
+        space_released: false,
+        dest_volume: volume::volume_of(target),
+        registered: true,
+    };
+    journal.put(&op)?;
+    Ok(op.id)
+}
+
+/// «Dejar de vigilar» un enlace registrado. Solo lo quita del registro: el
+/// enlace y los datos quedan como están.
+pub fn unregister(journal: &mut Journal, id: u64) -> io::Result<()> {
+    if !get_op(journal, id)?.registered {
+        return Err(io::Error::other(
+            "solo se puede dejar de vigilar un enlace registrado, no uno que movió PathShift",
+        ));
+    }
+    journal.remove(id)
 }
 
 pub(crate) fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
@@ -183,7 +237,7 @@ pub fn superseded(journal: &Journal, id: u64) -> bool {
 /// Solo si la operación está completa y el enlace funciona.
 pub fn release_space(journal: &mut Journal, id: u64) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
-    if op.stage != Stage::Done || op.same_volume {
+    if op.stage != Stage::Done || op.same_volume || op.registered {
         return Err(io::Error::other("esta operación no tiene respaldo que liberar"));
     }
     check_link(&op)?;
@@ -209,6 +263,11 @@ pub fn undo(
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Done {
         return Err(io::Error::other("solo se puede deshacer una operación completada"));
+    }
+    if op.registered {
+        return Err(io::Error::other(
+            "este enlace no lo creó PathShift: no hay nada que deshacer",
+        ));
     }
     check_link(&op)?;
     let restore = with_suffix(&op.source, STAGING_SUFFIX);
@@ -605,6 +664,7 @@ mod tests {
             bytes: 0,
             space_released: false,
             dest_volume: None,
+            registered: false,
         }
     }
 
@@ -931,6 +991,39 @@ mod tests {
         assert!(discard_leftovers(&mut f.journal, id).is_err());
         assert!(is_real_dir(&bak), "no se tocó el respaldo de la operación nueva");
         assert!(is_real_dir(&f.dst));
+    }
+
+    #[test]
+    fn registered_link_is_watched_but_never_undone_or_released() {
+        let tmp = TempDir::new();
+        let (data, file) = precious_dir(tmp.path());
+        let link = tmp.path().join("Ajeno");
+        junction::create(&data, &link).unwrap();
+        let mut journal = Journal::open(tmp.path().join("j.json")).unwrap();
+
+        let id = register(&mut journal, &link, &data, LinkKind::Junction).unwrap();
+        assert!(register(&mut journal, &link, &data, LinkKind::Junction).is_err(), "ya registrado");
+        let op = journal.get(id).unwrap().clone();
+        assert!(op.registered && op.stage == Stage::Done);
+        check_link(&op).unwrap();
+
+        assert!(undo(&mut journal, id, &AtomicU64::new(0), &no_fault).is_err());
+        assert!(release_space(&mut journal, id).is_err());
+        assert!(safe_fs::is_link(&link).unwrap());
+
+        unregister(&mut journal, id).unwrap();
+        assert!(journal.get(id).is_none());
+        assert!(safe_fs::is_link(&link).unwrap(), "el enlace sigue ahí");
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn register_refuses_a_changed_link_and_unregister_refuses_moves() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        assert!(unregister(&mut f.journal, id).is_err(), "una operación real no se olvida");
+        let elsewhere = f.tmp.path().join("otro");
+        assert!(register(&mut f.journal, &f.src, &elsewhere, LinkKind::Junction).is_err());
     }
 
     #[test]
