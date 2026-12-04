@@ -41,7 +41,7 @@ cada paso, para poder retomar o revertir si la app se cae.
 
 | Paso | Acción | Rollback si falla aquí |
 |---|---|---|
-| 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink, procesos bloqueando (Restart Manager API) | nada |
+| 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink; aviso de cerrar la app. Si algo ya bloquea, NO se recorre la carpeta | nada |
 | 1 Copiar | origen -> `destino.pathshift-partial` | borrar copia parcial |
 | 2 Verificar copia | nº de archivos + bytes (estricto: hash) | borrar copia |
 | 3 Renombrar copia | `...-partial` -> destino | borrar copia |
@@ -61,7 +61,10 @@ usuario confirme.
 ## Decisiones de stack
 
 - Sin `fs_extra`: copiador propio (control de enlaces internos, progreso, verificación).
-- Sin `sysinfo` para bloqueos: Restart Manager API (`RmGetList`) vía crate `windows`.
+- Detectar qué programa usa la carpeta: DESCARTADO (decisión del usuario). Se probó
+  Restart Manager (`RmGetList`): ~20 s en una carpeta real de AppData y error con
+  15 000 archivos. Queda solo el aviso «cierra la aplicación»; si algo está
+  bloqueado, «apartar original» falla y el rollback deja todo como estaba.
 - Hardlinks solo funcionan en el mismo volumen: no sirven para mover a otro disco.
 - "Enlace" = `FileType::is_symlink()` (symlinks y junctions). Otros reparse points
   (archivos de OneDrive solo en la nube) son datos del usuario, no enlaces.

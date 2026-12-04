@@ -140,7 +140,9 @@ pub fn build_plan(
         );
     }
 
-    if source_ok {
+    // Si ya hay algo que bloquea (ruta prohibida, destino ocupado…) no se recorre
+    // la carpeta: podría ser enorme (p. ej. el perfil entero) y no se va a mover.
+    if source_ok && plan.can_execute() {
         let scan = scan_source(&mut plan, &source, progress);
         if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
             check_space(&mut plan, anchor, scan.bytes);
@@ -148,9 +150,13 @@ pub fn build_plan(
         plan.scan = Some(scan);
     }
 
+    // Detectar el programa con Restart Manager se descartó: en carpetas reales
+    // tardaba ~20 s y fallaba con muchos archivos. Si algo está bloqueado, el
+    // paso «apartar original» falla y el rollback deja todo como estaba.
     plan.warn(
-        "Cierra la aplicación que usa esta carpeta antes de mover \
-         (la detección automática de procesos llegará más adelante).",
+        "Cierra la aplicación que usa esta carpeta antes de mover (mira también los \
+         iconos junto al reloj: muchas siguen abiertas ahí). Si algo la está usando, \
+         PathShift no podrá terminar y dejará todo como estaba.",
     );
 
     if plan.can_execute() {
@@ -630,6 +636,21 @@ mod tests {
     fn relative_paths_are_blocked() {
         let pl = plan(Path::new("carpeta"), Path::new(r"D:\x"), LinkKind::Junction);
         assert!(blocked_with(&pl, "completas"));
+    }
+
+    #[test]
+    fn blocked_plan_does_not_walk_the_folder() {
+        let tmp = TempDir::new();
+        let (src, _) = precious_dir(tmp.path());
+        fs::create_dir(tmp.path().join("ocupado")).unwrap();
+        let (taken, _) = precious_dir(&tmp.path().join("ocupado"));
+        // El destino ya existe: bloquea, así que no hace falta recorrer el origen.
+        let pl = plan(&src, &taken, LinkKind::Junction);
+        assert!(blocked_with(&pl, "ya existe"));
+        assert!(pl.scan.is_none(), "no se recorrió la carpeta");
+        // Con un destino libre sí se recorre.
+        let ok = plan(&src, &tmp.path().join("libre"), LinkKind::Junction);
+        assert_eq!(ok.scan.unwrap().files, 1);
     }
 
     #[test]
