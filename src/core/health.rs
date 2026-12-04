@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use super::journal::{Journal, Operation, Stage};
 use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
 use super::preflight::{same_path, strip_verbatim};
+use super::i18n::t;
 use super::safe_fs;
+use crate::tr;
 use super::volume::{self, VolumeId};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,18 +109,23 @@ fn relocated(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Vec<Pat
 pub fn repair(journal: &mut Journal, id: u64, new_dest: &Path) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Done {
-        return Err(io::Error::other("solo se reparan operaciones completadas"));
+        return Err(io::Error::other(t(
+            "solo se reparan operaciones completadas",
+            "only completed operations can be repaired",
+        )));
     }
     if !is_real_dir(new_dest) {
-        return Err(io::Error::other(format!(
+        return Err(io::Error::other(tr!(
             "{} no es una carpeta con tus datos",
+            "{} is not a folder with your data",
             new_dest.display()
         )));
     }
     if present(&op.source) {
         if !safe_fs::is_link(&op.source)? {
-            return Err(io::Error::other(format!(
+            return Err(io::Error::other(tr!(
                 "en {} hay una carpeta normal; no se toca",
+                "there is a normal folder at {}; it is left untouched",
                 op.source.display()
             )));
         }

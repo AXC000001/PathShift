@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::i18n::{self, Lang};
 use super::LinkKind;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -30,6 +31,9 @@ pub struct Settings {
     /// Modo experto: permitir subcarpetas de Program Files / ProgramData.
     #[serde(default)]
     pub allow_program_dirs: bool,
+    /// Idioma de la interfaz (`None` = el de Windows).
+    #[serde(default)]
+    pub language: Option<Lang>,
 }
 
 /// Junction: funciona sin Modo de desarrollador ni administrador.
@@ -46,6 +50,7 @@ impl Default for Settings {
             one_click: false,
             permanent_delete: false,
             allow_program_dirs: false,
+            language: None,
         }
     }
 }
@@ -58,6 +63,11 @@ impl Settings {
             return None;
         }
         Some(Path::new(root).join(source.file_name()?))
+    }
+
+    /// Idioma efectivo: el elegido o, si no, el de Windows.
+    pub fn lang(&self) -> Lang {
+        self.language.unwrap_or_else(i18n::system)
     }
 
     // Las opciones peligrosas solo cuentan con el modo experto activo.

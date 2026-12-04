@@ -13,7 +13,9 @@ use super::{GREEN, RED, YELLOW};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
 use crate::core::scan::{self, ScanResult};
+use crate::core::i18n::t;
 use crate::core::{count, mover};
+use crate::tr;
 
 #[derive(Default)]
 pub struct FindState {
@@ -22,6 +24,13 @@ pub struct FindState {
     /// Resultado de la última búsqueda y qué enlaces están marcados.
     result: Option<(ScanResult, Vec<bool>)>,
     message: Option<(egui::Color32, String)>,
+}
+
+impl FindState {
+    /// Al cambiar de idioma: quita el mensaje escrito en el anterior.
+    pub fn forget_texts(&mut self) {
+        self.message = None;
+    }
 }
 
 struct ScanJob {
@@ -33,16 +42,18 @@ struct ScanJob {
 /// Devuelve `true` si se registró algún enlace (hay que revisar la lista).
 pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> bool {
     let mut registered = false;
-    egui::CollapsingHeader::new("🔎 Buscar enlaces que no creó PathShift")
+    egui::CollapsingHeader::new(t("🔎 Buscar enlaces que no creó PathShift", "🔎 Find links that PathShift did not create"))
         .default_open(false)
         .show(ui, |ui| {
-            ui.weak(
+            ui.weak(t(
                 "Revisa una carpeta (solo lectura) y te deja registrar los enlaces que \
                  encuentre, para vigilarlos y repararlos igual que los tuyos.",
-            );
+                "Checks a folder (read only) and lets you register the links it \
+                 finds, to watch and repair them just like yours.",
+            ));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Atajos:");
+                ui.label(t("Atajos:", "Shortcuts:"));
                 for (name, var) in [("%APPDATA%", "APPDATA"), ("%LOCALAPPDATA%", "LOCALAPPDATA")] {
                     if let Some(p) = std::env::var_os(var) {
                         if ui.small_button(name).clicked() {
@@ -53,12 +64,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
             });
             if path_row(
                 ui,
-                "Carpeta a revisar:",
-                "Se buscan enlaces dentro de esta carpeta y sus subcarpetas.",
+                t("Carpeta a revisar:", "Folder to check:"),
+                t("Se buscan enlaces dentro de esta carpeta y sus subcarpetas.", "Links are searched for inside this folder and its subfolders."),
                 &mut st.root,
-                r"C:\Users\tú\AppData\Roaming",
+                r"C:\Users\X\AppData\Roaming",
             ) {
-                if let Some(p) = pick_folder("Carpeta a revisar", &st.root) {
+                if let Some(p) = pick_folder(t("Carpeta a revisar", "Folder to check"), &st.root) {
                     st.root = p.display().to_string();
                 }
             }
@@ -68,11 +79,11 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
             if let Some(job) = &st.job {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!(
-                        "Buscando… {} revisados",
-                        count(job.visited.load(Ordering::Relaxed), "elemento", "elementos")
+                    ui.label(tr!(
+                        "Buscando… {} revisados", "Searching… {} checked",
+                        count(job.visited.load(Ordering::Relaxed), t("elemento", "item"), t("elementos", "items"))
                     ));
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(t("Cancelar", "Cancel")).clicked() {
                         job.cancel.store(true, Ordering::Relaxed);
                     }
                 });
@@ -83,8 +94,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
             let root = PathBuf::from(st.root.trim());
             let can_search = root.is_absolute() && root.is_dir();
             if ui
-                .add_enabled(can_search, egui::Button::new("🔎 Buscar"))
-                .on_disabled_hover_text("Elige una carpeta que exista.")
+                .add_enabled(can_search, egui::Button::new(t("🔎 Buscar", "🔎 Search")))
+                .on_disabled_hover_text(t("Elige una carpeta que exista.", "Choose a folder that exists."))
                 .clicked()
             {
                 st.message = None;
@@ -132,7 +143,7 @@ fn poll(st: &mut FindState) {
         Err(mpsc::TryRecvError::Empty) => {}
         Err(mpsc::TryRecvError::Disconnected) => {
             st.job = None;
-            st.message = Some((RED, "❌ La búsqueda se detuvo inesperadamente.".into()));
+            st.message = Some((RED, t("❌ La búsqueda se detuvo inesperadamente.", "❌ The search stopped unexpectedly.").into()));
         }
     }
 }
@@ -142,31 +153,31 @@ fn show_result(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -
     let Some((r, marks)) = &mut st.result else { return false };
     ui.add_space(6.0);
     if r.cancelled {
-        ui.colored_label(YELLOW, "Búsqueda cancelada: la lista puede estar incompleta.");
+        ui.colored_label(YELLOW, t("Búsqueda cancelada: la lista puede estar incompleta.", "Search cancelled: the list may be incomplete."));
     }
     let new = r.links.iter().filter(|l| !l.known).count() as u64;
-    ui.label(format!(
-        "Encontré {} ({} sin registrar).",
-        count(r.links.len() as u64, "enlace de carpeta", "enlaces de carpeta"),
+    ui.label(tr!(
+        "Encontré {} ({} sin registrar).", "I found {} ({} not registered).",
+        count(r.links.len() as u64, t("enlace de carpeta", "folder link"), t("enlaces de carpeta", "folder links")),
         new
     ));
     let mut notes = Vec::new();
     if r.system_skipped > 0 {
-        notes.push(format!(
-            "{} de Windows ignorados",
-            count(r.system_skipped as u64, "enlace", "enlaces")
+        notes.push(tr!(
+            "{} de Windows ignorados", "{} from Windows ignored",
+            count(r.system_skipped as u64, t("enlace", "link"), t("enlaces", "links"))
         ));
     }
     if r.file_links > 0 {
-        notes.push(format!(
-            "{} a archivos ignorados",
-            count(r.file_links as u64, "enlace", "enlaces")
+        notes.push(tr!(
+            "{} a archivos ignorados", "{} to files ignored",
+            count(r.file_links as u64, t("enlace", "link"), t("enlaces", "links"))
         ));
     }
     if r.unreadable > 0 {
-        notes.push(format!(
-            "{} sin permiso de lectura",
-            count(r.unreadable as u64, "elemento", "elementos")
+        notes.push(tr!(
+            "{} sin permiso de lectura", "{} without read permission",
+            count(r.unreadable as u64, t("elemento", "item"), t("elementos", "items"))
         ));
     }
     if !notes.is_empty() {
@@ -186,7 +197,7 @@ fn show_result(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -
                 );
                 if link.known {
                     ui.add_enabled(false, egui::Checkbox::new(&mut true, text))
-                        .on_disabled_hover_text("Ya está registrado.");
+                        .on_disabled_hover_text(t("Ya está registrado.", "Already registered."));
                 } else {
                     ui.checkbox(mark, text);
                 }
@@ -199,9 +210,9 @@ fn show_result(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -
         && ui
             .add_enabled(
                 selected > 0,
-                egui::Button::new(format!("📌 Registrar seleccionados ({selected})")),
+                egui::Button::new(tr!("📌 Registrar seleccionados ({selected})", "📌 Register selected ({selected})")),
             )
-            .on_hover_text("Solo los apunta en el registro. No cambia nada en el disco.")
+            .on_hover_text(t("Solo los apunta en el registro. No cambia nada en el disco.", "It only notes them in the log. Nothing changes on disk."))
             .clicked()
     {
         let mut j = lock(journal);
@@ -215,13 +226,13 @@ fn show_result(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -
         st.message = Some(if errors.is_empty() {
             (
                 GREEN,
-                format!("✅ {} para vigilar.", count(ok, "enlace registrado", "enlaces registrados")),
+                tr!("✅ {} para vigilar.", "✅ {} to watch.", count(ok, t("enlace registrado", "registered link"), t("enlaces registrados", "registered links"))),
             )
         } else {
             (
                 RED,
-                format!(
-                    "Se registraron {ok}; con problemas: {}",
+                tr!(
+                    "Se registraron {ok}; con problemas: {}", "{ok} were registered; with problems: {}",
                     errors.join("; ")
                 ),
             )

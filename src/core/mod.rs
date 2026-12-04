@@ -1,6 +1,7 @@
 pub mod copier;
 pub mod detector;
 pub mod health;
+pub mod i18n;
 pub mod journal;
 pub mod mover;
 pub mod preflight;
@@ -15,6 +16,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::tr;
+use i18n::t;
 
 /// Código de Windows ERROR_PRIVILEGE_NOT_HELD (falta Developer Mode o admin).
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
@@ -80,21 +84,30 @@ pub enum LinkError {
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LinkError::LinkExists(p) => write!(f, "ya existe algo en {}", p.display()),
+            LinkError::LinkExists(p) => {
+                f.write_str(&tr!("ya existe algo en {}", "something already exists at {}", p.display()))
+            }
             LinkError::LinkParentMissing(p) => {
-                write!(f, "la carpeta padre {} no existe", p.display())
+                f.write_str(&tr!("la carpeta padre {} no existe", "the parent folder {} does not exist", p.display()))
             }
-            LinkError::TargetMissing(p) => write!(f, "el destino {} no existe", p.display()),
+            LinkError::TargetMissing(p) => {
+                f.write_str(&tr!("el destino {} no existe", "the target {} does not exist", p.display()))
+            }
             LinkError::TargetNotDir(p) => {
-                write!(f, "el destino {} no es una carpeta", p.display())
+                f.write_str(&tr!("el destino {} no es una carpeta", "the target {} is not a folder", p.display()))
             }
-            LinkError::PrivilegeNotHeld => write!(
-                f,
-                "Se requiere Developer Mode (o ejecutar como administrador) para crear symlinks"
-            ),
-            LinkError::NotImplemented(k) => write!(f, "{} todavía no está implementado", k.label()),
+            LinkError::PrivilegeNotHeld => f.write_str(t(
+                "Se requiere Developer Mode (o ejecutar como administrador) para crear symlinks",
+                "Creating symlinks needs Developer Mode (or running as administrator)",
+            )),
+            LinkError::NotImplemented(k) => {
+                f.write_str(&tr!("{} todavía no está implementado", "{} is not implemented yet", k.label()))
+            }
             LinkError::VerifyFailed(e) => {
-                write!(f, "el enlace se creó pero no se pudo leer a través de él ({e}); se eliminó")
+                f.write_str(&tr!(
+                    "el enlace se creó pero no se pudo leer a través de él ({e}); se eliminó",
+                    "the link was created but could not be read through ({e}); it was removed"
+                ))
             }
             LinkError::Io(e) => write!(f, "{e}"),
         }

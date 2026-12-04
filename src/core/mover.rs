@@ -16,7 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
+use super::i18n::t;
 use super::{copier, count, human_bytes, scan, volume, LinkKind};
+use crate::tr;
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
 /// para simular un fallo en un paso concreto.
@@ -44,31 +46,36 @@ impl fmt::Display for MoveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MoveError::Blocked(reasons) => {
-                write!(f, "No se hizo nada. Problemas: {}", reasons.join(" "))
+                f.write_str(&tr!(
+                    "No se hizo nada. Problemas: {}",
+                    "Nothing was done. Problems: {}",
+                    reasons.join(" ")
+                ))
             }
-            MoveError::Journal(e) => write!(
-                f,
-                "No se pudo escribir el registro de operaciones ({e}). No se hizo nada."
-            ),
+            MoveError::Journal(e) => f.write_str(&tr!(
+                "No se pudo escribir el registro de operaciones ({e}). No se hizo nada.",
+                "Could not write the operations log ({e}). Nothing was done."
+            )),
             MoveError::Failed {
                 stage,
                 error,
                 rollback: Ok(()),
-            } => write!(
-                f,
+            } => f.write_str(&tr!(
                 "Falló el paso «{}»: {error}. Se revirtió todo: tus datos están como al principio.",
+                "Step «{}» failed: {error}. Everything was rolled back: your data is as it was.",
                 stage.label()
-            ),
+            )),
             MoveError::Failed {
                 stage,
                 error,
                 rollback: Err(r),
-            } => write!(
-                f,
+            } => f.write_str(&tr!(
                 "Falló el paso «{}»: {error}. La reversión automática no pudo terminar ({r}). \
                  No se borró ningún dato; la operación queda pendiente de revisión.",
+                "Step «{}» failed: {error}. The automatic rollback could not finish ({r}). \
+                 No data was deleted; the operation is left pending review.",
                 stage.label()
-            ),
+            )),
         }
     }
 }
@@ -124,11 +131,11 @@ fn new_id(journal: &Journal) -> u64 {
 /// No toca el disco: solo comprueba que sigue siendo un enlace a `target`.
 pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKind) -> io::Result<u64> {
     if !safe_fs::is_link(link)? {
-        return Err(io::Error::other(format!("{} ya no es un enlace", link.display())));
+        return Err(io::Error::other(tr!("{} ya no es un enlace", "{} is no longer a link", link.display())));
     }
     if !scan::link_target(link).is_some_and(|t| same_path(&t, target)) {
-        return Err(io::Error::other(format!(
-            "{} ya no apunta a {}",
+        return Err(io::Error::other(tr!(
+            "{} ya no apunta a {}", "{} no longer points to {}",
             link.display(),
             target.display()
         )));
@@ -138,7 +145,7 @@ pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKin
         .iter()
         .any(|o| o.stage == Stage::Done && same_path(&o.source, link))
     {
-        return Err(io::Error::other(format!("{} ya está registrado", link.display())));
+        return Err(io::Error::other(tr!("{} ya está registrado", "{} is already registered", link.display())));
     }
     let op = Operation {
         id: new_id(journal),
@@ -162,9 +169,9 @@ pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKin
 /// enlace y los datos quedan como están.
 pub fn unregister(journal: &mut Journal, id: u64) -> io::Result<()> {
     if !get_op(journal, id)?.registered {
-        return Err(io::Error::other(
-            "solo se puede dejar de vigilar un enlace registrado, no uno que movió PathShift",
-        ));
+        return Err(io::Error::other(t(
+            "solo se puede dejar de vigilar un enlace registrado, no uno que movió PathShift", "only a registered link can be unwatched, not one that PathShift moved",
+        )));
     }
     journal.remove(id)
 }
@@ -179,9 +186,9 @@ pub fn can_forget(op: &Operation) -> bool {
 /// «Quitar del historial»: borra la entrada del registro. No toca el disco.
 pub fn forget(journal: &mut Journal, id: u64) -> io::Result<()> {
     if !can_forget(&get_op(journal, id)?) {
-        return Err(io::Error::other(
-            "esta operación todavía tiene algo que gestionar (un enlace o copias sobrantes)",
-        ));
+        return Err(io::Error::other(t(
+            "esta operación todavía tiene algo que gestionar (un enlace o copias sobrantes)", "this operation still has something to manage (a link or leftover copies)",
+        )));
     }
     journal.remove(id)
 }
@@ -190,7 +197,7 @@ pub(crate) fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
     journal
         .get(id)
         .cloned()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operación no encontrada"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t("operación no encontrada", "operation not found")))
 }
 
 /// Deja en un estado coherente una operación que quedó a medias
@@ -208,8 +215,8 @@ pub fn rollback_incomplete(journal: &mut Journal, id: u64) -> io::Result<()> {
 pub fn check_link(op: &Operation) -> io::Result<()> {
     verify_link(&op.source, &op.dest)?;
     if !is_real_dir(&op.dest) {
-        return Err(io::Error::other(format!(
-            "{} no es una carpeta real",
+        return Err(io::Error::other(tr!(
+            "{} no es una carpeta real", "{} is not a real folder",
             op.dest.display()
         )));
     }
@@ -257,12 +264,12 @@ pub fn superseded(journal: &Journal, id: u64) -> bool {
 pub fn release_space(journal: &mut Journal, id: u64, permanent: bool) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Done || op.same_volume || op.registered {
-        return Err(io::Error::other("esta operación no tiene respaldo que liberar"));
+        return Err(io::Error::other(t("esta operación no tiene respaldo que liberar", "this operation has no backup to free")));
     }
     check_link(&op)?;
     let bak = with_suffix(&op.source, BACKUP_SUFFIX);
     if !is_real_dir(&bak) {
-        return Err(io::Error::other(format!("no se encontró {}", bak.display())));
+        return Err(io::Error::other(tr!("no se encontró {}", "{} was not found", bak.display())));
     }
     safe_fs::dispose_owned(&bak, permanent).map_err(io::Error::other)?;
     op.space_released = true;
@@ -281,18 +288,18 @@ pub fn undo(
 ) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Done {
-        return Err(io::Error::other("solo se puede deshacer una operación completada"));
+        return Err(io::Error::other(t("solo se puede deshacer una operación completada", "only a completed operation can be undone")));
     }
     if op.registered {
-        return Err(io::Error::other(
-            "este enlace no lo creó PathShift: no hay nada que deshacer",
-        ));
+        return Err(io::Error::other(t(
+            "este enlace no lo creó PathShift: no hay nada que deshacer", "PathShift did not create this link: there is nothing to undo",
+        )));
     }
     check_link(&op)?;
     let restore = with_suffix(&op.source, STAGING_SUFFIX);
     if present(&restore) {
-        return Err(io::Error::other(format!(
-            "ya existe {}; revísalo antes de deshacer",
+        return Err(io::Error::other(tr!(
+            "ya existe {}; revísalo antes de deshacer", "{} already exists; check it before undoing",
             restore.display()
         )));
     }
@@ -302,7 +309,7 @@ pub fn undo(
     let result = undo_steps(&op, &restore, copied_bytes, fault);
     op.stage = if result.is_ok() { Stage::Undone } else { Stage::Done };
     if let Err(e) = &result {
-        op.error = Some(format!("no se pudo deshacer: {e}"));
+        op.error = Some(tr!("no se pudo deshacer: {e}", "could not undo: {e}"));
     }
     journal.put(&op)?;
     result
@@ -324,9 +331,9 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
     let prepared = copier::copy_tree(dst, restore, copied_bytes).and_then(|copied| {
         let found = copier::tally(restore)?;
         if found != copied {
-            return Err(io::Error::other(
-                "la copia de vuelta no coincide (¿alguna aplicación está escribiendo ahí?)",
-            ));
+            return Err(io::Error::other(t(
+                "la copia de vuelta no coincide (¿alguna aplicación está escribiendo ahí?)", "the copy back does not match (is some application writing there?)",
+            )));
         }
         fault(Stage::Undoing)
     });
@@ -353,14 +360,14 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
 pub fn discard_leftovers(journal: &mut Journal, id: u64, permanent: bool) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Undone || !is_real_dir(&op.source) {
-        return Err(io::Error::other(
-            "solo se pueden descartar sobrantes de una operación deshecha",
-        ));
+        return Err(io::Error::other(t(
+            "solo se pueden descartar sobrantes de una operación deshecha", "leftovers can only be discarded from an undone operation",
+        )));
     }
     if superseded(journal, id) {
-        return Err(io::Error::other(
-            "una operación más reciente usa estas carpetas; sus copias se gestionan allí",
-        ));
+        return Err(io::Error::other(t(
+            "una operación más reciente usa estas carpetas; sus copias se gestionan allí", "a newer operation uses these folders; its copies are managed there",
+        )));
     }
     if !op.same_volume && is_real_dir(&op.dest) {
         // Se renombra para que en la Papelera quede claro qué es.
@@ -474,11 +481,11 @@ fn run_steps(
         if found != copied {
             return Err((
                 Stage::Verifying,
-                io::Error::other(format!(
-                    "la copia no coincide: se copiaron {} ({}) pero hay {} ({})",
-                    count(copied.files, "archivo", "archivos"),
+                io::Error::other(tr!(
+                    "la copia no coincide: se copiaron {} ({}) pero hay {} ({})", "the copy does not match: {} ({}) were copied but there are {} ({})",
+                    count(copied.files, t("archivo", "file"), t("archivos", "files")),
                     human_bytes(copied.bytes),
-                    count(found.files, "archivo", "archivos"),
+                    count(found.files, t("archivo", "file"), t("archivos", "files")),
                     human_bytes(found.bytes)
                 )),
             ));
@@ -503,19 +510,19 @@ pub(crate) fn create_link(kind: LinkKind, link: &Path, target: &Path) -> io::Res
     match kind {
         LinkKind::Symlink => std::os::windows::fs::symlink_dir(target, link),
         LinkKind::Junction => junction::create(target, link),
-        LinkKind::Hardlink => Err(io::Error::other("un hardlink no sirve para carpetas")),
+        LinkKind::Hardlink => Err(io::Error::other(t("un hardlink no sirve para carpetas", "a hardlink does not work for folders"))),
     }
 }
 
 /// El enlace existe, apunta exactamente al destino y se puede leer a través de él.
 pub(crate) fn verify_link(link: &Path, target: &Path) -> io::Result<()> {
     if !safe_fs::is_link(link)? {
-        return Err(io::Error::other(format!("{} no es un enlace", link.display())));
+        return Err(io::Error::other(tr!("{} no es un enlace", "{} is not a link", link.display())));
     }
     let actual = fs::read_link(link)?;
     if !same_path(&actual, target) {
-        return Err(io::Error::other(format!(
-            "el enlace apunta a {} en vez de a {}",
+        return Err(io::Error::other(tr!(
+            "el enlace apunta a {} en vez de a {}", "the link points to {} instead of {}",
             actual.display(),
             target.display()
         )));
@@ -532,7 +539,7 @@ fn rollback(op: &mut Operation, journal: &mut Journal) -> io::Result<()> {
         Err(e) => {
             op.stage = Stage::RollbackFailed;
             let before = op.error.take().unwrap_or_default();
-            op.error = Some(format!("{before} | reversión: {e}"));
+            op.error = Some(tr!("{before} | reversión: {e}", "{before} | rollback: {e}"));
         }
     }
     journal.put(op)?;
@@ -548,8 +555,8 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
     if safe_fs::is_link(src).unwrap_or(false) {
         let target = fs::read_link(src)?;
         if !same_path(&target, dst) {
-            return Err(io::Error::other(format!(
-                "{} es un enlace que no apunta a {}; no se toca",
+            return Err(io::Error::other(tr!(
+                "{} es un enlace que no apunta a {}; no se toca", "{} is a link that does not point to {}; it is left untouched",
                 src.display(),
                 dst.display()
             )));
@@ -569,8 +576,8 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
         }
     }
     if !is_real_dir(src) {
-        return Err(io::Error::other(format!(
-            "el original no está en {}; no se borra nada",
+        return Err(io::Error::other(tr!(
+            "el original no está en {}; no se borra nada", "the original is not at {}; nothing is deleted",
             src.display()
         )));
     }

@@ -19,6 +19,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use super::i18n::t;
+use crate::tr;
+
 /// Sufijo de las copias en curso; solo esas carpetas puede borrar `remove_staging`.
 pub const STAGING_SUFFIX: &str = ".pathshift-partial";
 /// Original apartado tras mover (mismo valor que `preflight::BACKUP_SUFFIX`).
@@ -37,13 +40,13 @@ impl fmt::Display for SafeFsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SafeFsError::NotALink(p) => {
-                write!(f, "{} no es un enlace; no se borra", p.display())
+                f.write_str(&tr!("{} no es un enlace; no se borra", "{} is not a link; not deleted", p.display()))
             }
-            SafeFsError::NotStaging(p) => write!(
-                f,
+            SafeFsError::NotStaging(p) => f.write_str(&tr!(
                 "{} no es una copia temporal de PathShift; no se borra",
+                "{} is not a PathShift temporary copy; not deleted",
                 p.display()
-            ),
+            )),
             SafeFsError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -78,7 +81,7 @@ pub fn remove_link(path: &Path) -> Result<(), SafeFsError> {
 /// Borra una carpeta real solo si está vacía (si no, falla sin tocar nada).
 pub fn remove_empty_dir(path: &Path) -> Result<(), SafeFsError> {
     if is_link(path)? {
-        return Err(SafeFsError::Io(io::Error::other("es un enlace, no una carpeta")));
+        return Err(SafeFsError::Io(io::Error::other(t("es un enlace, no una carpeta", "it is a link, not a folder"))));
     }
     fs::remove_dir(path)?;
     Ok(())
@@ -132,9 +135,10 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
     check_owned_backup(path)?;
     shell_recycle(path)?;
     if fs::symlink_metadata(path).is_ok() {
-        return Err(SafeFsError::Io(io::Error::other(
+        return Err(SafeFsError::Io(io::Error::other(t(
             "no se envió a la Papelera (¿se canceló?)",
-        )));
+            "it was not sent to the Recycle Bin (was it cancelled?)",
+        ))));
     }
     Ok(())
 }
@@ -157,12 +161,13 @@ fn shell_recycle(path: &Path) -> io::Result<()> {
     // SAFETY: `op` está inicializada y `from` vive hasta después de la llamada.
     let code = unsafe { SHFileOperationW(&mut op) };
     if code != 0 {
-        return Err(io::Error::other(format!(
-            "la Papelera rechazó la operación (código {code})"
+        return Err(io::Error::other(tr!(
+            "la Papelera rechazó la operación (código {code})",
+            "the Recycle Bin refused the operation (code {code})"
         )));
     }
     if op.fAnyOperationsAborted != 0 {
-        return Err(io::Error::other("operación cancelada"));
+        return Err(io::Error::other(t("operación cancelada", "operation cancelled")));
     }
     Ok(())
 }

@@ -1,0 +1,31 @@
+# Compila y pasa clippy y las pruebas en Windows en cada push a main y en cada
+# pull request. Si algo falla, GitHub lo marca en rojo antes de que llegue a nadie.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust estable + clippy
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+
+      - name: Clippy (cero warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Pruebas
+        run: cargo test --locked

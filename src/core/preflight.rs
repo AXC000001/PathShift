@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use walkdir::WalkDir;
 
+use super::i18n::t;
 use super::{count, detector, human_bytes, safe_fs, LinkKind};
+use crate::tr;
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
 pub use super::safe_fs::BACKUP_SUFFIX;
@@ -97,38 +99,44 @@ pub fn build_plan(
     let mut plan = Plan::default();
 
     let (Some(source), Some(dest)) = (full_path(source), full_path(dest)) else {
-        plan.block(r"Las rutas deben ser completas, con letra de unidad (ej: C:\..., D:\...).");
+        plan.block(t(r"Las rutas deben ser completas, con letra de unidad (ej: C:\..., D:\...).", r"Paths must be complete, with a drive letter (e.g. C:\..., D:\...)."));
         return plan;
     };
     if source.parent().is_none() || dest.parent().is_none() {
-        plan.block("No se puede usar la raíz de una unidad como origen o destino.");
+        plan.block(t("No se puede usar la raíz de una unidad como origen o destino.", "A drive root cannot be used as source or destination."));
         return plan;
     }
 
     let protected = protected_paths(opts);
     let roots = program_roots();
-    for (role, path) in [("origen", &source), ("destino", &dest)] {
+    for (role, path) in [(t("origen", "source"), &source), (t("destino", "destination"), &dest)] {
         if let Some(hit) = protected_hit(path, &protected) {
-            plan.block(format!(
+            plan.block(tr!(
                 "El {role} toca una carpeta protegida del sistema ({}). \
                  Elige la carpeta concreta de una aplicación.",
+                "The {role} touches a protected system folder ({}). \
+                 Choose the specific folder of an application.",
                 hit.display()
             ));
         } else if let Some(hit) = windows_component(path, &roots) {
-            plan.block(format!(
+            plan.block(tr!(
                 "El {role} es un componente de Windows ({}). Esto no se puede mover \
                  ni en modo experto.",
+                "The {role} is a Windows component ({}). It cannot be moved, \
+                 not even in expert mode.",
                 hit.display()
             ));
         } else if opts.allow_program_dirs && roots.iter().any(|r| is_inside(path, r)) {
-            plan.warn(format!(
+            plan.warn(tr!(
                 "⚡ El {role} está en una carpeta de programas. Algunos programas, \
-                 actualizaciones o antivirus pueden fallar con un enlace ahí."
+                 actualizaciones o antivirus pueden fallar con un enlace ahí.",
+                "⚡ The {role} is in a program folder. Some programs, \
+                 updates or antivirus software may fail with a link there."
             ));
         }
     }
     if same_path(&source, &dest) || is_inside(&dest, &source) || is_inside(&source, &dest) {
-        plan.block("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.");
+        plan.block(t("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.", "Source and destination cannot be the same folder or be inside each other."));
     }
 
     let source_ok = check_source(&mut plan, &source);
@@ -137,10 +145,12 @@ pub fn build_plan(
 
     let same_volume = volume(&source) == volume(&dest);
     if same_volume {
-        plan.warn(
+        plan.warn(t(
             "Origen y destino están en el mismo disco: se moverá al instante, \
              pero no se liberará espacio.",
-        );
+            "Source and destination are on the same drive: it will move instantly, \
+             but no space will be freed.",
+        ));
     }
 
     // Si ya hay algo que bloquea (ruta prohibida, destino ocupado…) no se recorre
@@ -156,11 +166,14 @@ pub fn build_plan(
     // Detectar el programa con Restart Manager se descartó: en carpetas reales
     // tardaba ~20 s y fallaba con muchos archivos. Si algo está bloqueado, el
     // paso «apartar original» falla y el rollback deja todo como estaba.
-    plan.warn(
+    plan.warn(t(
         "Cierra la aplicación que usa esta carpeta antes de mover (mira también los \
          iconos junto al reloj: muchas siguen abiertas ahí). Si algo la está usando, \
          PathShift no podrá terminar y dejará todo como estaba.",
-    );
+        "Close the application that uses this folder before moving (also check the \
+         icons next to the clock: many keep running there). If something is using it, \
+         PathShift will not be able to finish and will leave everything as it was.",
+    ));
 
     if plan.can_execute() {
         plan.steps = build_steps(
@@ -184,29 +197,29 @@ fn check_source(plan: &mut Plan, source: &Path) -> bool {
     let meta = match fs::symlink_metadata(source) {
         Ok(m) => m,
         Err(_) => {
-            plan.block(format!("El origen {} no existe.", source.display()));
+            plan.block(tr!("El origen {} no existe.", "The source {} does not exist.", source.display()));
             return false;
         }
     };
     if meta.file_type().is_symlink() {
-        plan.block(format!(
-            "El origen {} ya es un enlace (¿ya se movió antes?).",
+        plan.block(tr!(
+            "El origen {} ya es un enlace (¿ya se movió antes?).", "The source {} is already a link (was it moved before?).",
             source.display()
         ));
         return false;
     }
     if !meta.is_dir() {
-        plan.block("El origen es un archivo; por ahora solo se pueden mover carpetas.");
+        plan.block(t("El origen es un archivo; por ahora solo se pueden mover carpetas.", "The source is a file; for now only folders can be moved."));
         return false;
     }
     let bak = with_suffix(source, BACKUP_SUFFIX);
     if fs::symlink_metadata(&bak).is_ok() {
-        plan.block(format!(
-            "Ya existe {} de una operación anterior. Revísalo antes de continuar.",
+        plan.block(tr!(
+            "Ya existe {} de una operación anterior. Revísalo antes de continuar.", "{} already exists from a previous operation. Check it before continuing.",
             bak.display()
         ));
     }
-    plan.ok(format!("Origen: {} es una carpeta real.", source.display()));
+    plan.ok(tr!("Origen: {} es una carpeta real.", "Source: {} is a real folder.", source.display()));
     true
 }
 
@@ -225,8 +238,8 @@ pub fn free_dest(dest: &Path) -> Option<PathBuf> {
 /// Devuelve la carpeta existente más cercana al destino (para medir espacio libre).
 fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
     if fs::symlink_metadata(dest).is_ok() {
-        plan.block(format!(
-            "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.",
+        plan.block(tr!(
+            "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.", "The destination {} already exists. Enter a new path: the folder will be created.",
             dest.display()
         ));
         plan.free_dest = free_dest(dest);
@@ -234,8 +247,8 @@ fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
     }
     let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
     if fs::symlink_metadata(&staging).is_ok() {
-        plan.block(format!(
-            "Ya existe {} de una copia anterior. Revísalo antes de continuar.",
+        plan.block(tr!(
+            "Ya existe {} de una copia anterior. Revísalo antes de continuar.", "{} already exists from a previous copy. Check it before continuing.",
             staging.display()
         ));
     }
@@ -244,28 +257,28 @@ fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
         .skip(1)
         .find(|a| fs::symlink_metadata(a).is_ok())
     else {
-        plan.block("La unidad de destino no existe.");
+        plan.block(t("La unidad de destino no existe.", "The destination drive does not exist."));
         return None;
     };
     if !anchor.is_dir() {
-        plan.block(format!("{} no es una carpeta.", anchor.display()));
+        plan.block(tr!("{} no es una carpeta.", "{} is not a folder.", anchor.display()));
         return None;
     }
-    plan.ok(format!("Destino: {} está libre.", dest.display()));
+    plan.ok(tr!("Destino: {} está libre.", "Destination: {} is free.", dest.display()));
     Some(anchor.to_path_buf())
 }
 
 fn check_kind(plan: &mut Plan, kind: LinkKind) {
     match kind {
-        LinkKind::Hardlink => plan.block(
-            "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.",
-        ),
+        LinkKind::Hardlink => plan.block(t(
+            "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.", "Hardlink only works for single files. For folders use Symlink or Junction.",
+        )),
         LinkKind::Symlink if !detector::can_create_symlinks() => plan.block(
             "Sin permiso para crear symlinks: activa Developer Mode o abre PathShift como \
              administrador. (Junction funciona sin permisos.)",
         ),
-        LinkKind::Symlink => plan.ok("Permiso para crear symlinks: sí."),
-        LinkKind::Junction => plan.ok("Junction: no requiere permisos especiales."),
+        LinkKind::Symlink => plan.ok(t("Permiso para crear symlinks: sí.", "Permission to create symlinks: yes.")),
+        LinkKind::Junction => plan.ok(t("Junction: no requiere permisos especiales.", "Junction: no special permissions needed.")),
     }
 }
 
@@ -293,17 +306,24 @@ fn risk_of(name: &std::ffi::OsStr) -> Option<Risk> {
 fn warn_risks(plan: &mut Plan, risks: &[(Risk, PathBuf)]) {
     for (risk, path) in risks {
         plan.warn(match risk {
-            Risk::Browser => format!(
+            Risk::Browser => tr!(
                 "Aquí hay un navegador ({}). Los navegadores atan tus sesiones y contraseñas \
                  guardadas a la ubicación de su programa: al moverlo es muy probable que se \
                  cierren todas tus sesiones, y sus actualizaciones pueden fallar. Si algo va \
                  mal, «Deshacer» en Gestionar lo devuelve a su sitio.",
+                "There is a web browser here ({}). Browsers tie your sessions and saved \
+                 passwords to the location of their program: moving it will very likely \
+                 sign you out everywhere, and its updates may fail. If something goes \
+                 wrong, «Undo» in Manage puts it back.",
                 path.display()
             ),
-            Risk::AntiCheat => format!(
+            Risk::AntiCheat => tr!(
                 "Aquí hay un sistema antitrampas ({}). Algunos (EasyAntiCheat, BattlEye, \
                  Vanguard) no dejan arrancar el juego si sus archivos están detrás de un \
                  enlace. Si el juego deja de abrir, usa «Deshacer» en Gestionar.",
+                "There is an anti-cheat system here ({}). Some (EasyAntiCheat, BattlEye, \
+                 Vanguard) refuse to start the game if their files are behind a \
+                 link. If the game stops opening, use «Undo» in Manage.",
                 path.display()
             ),
         });
@@ -352,23 +372,25 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
 
     warn_risks(plan, &risks);
     if let Some(first) = unreadable.first() {
-        plan.block(format!(
+        plan.block(tr!(
             "No se pudieron leer {} (p. ej. {}). Cierra la aplicación que los usa \
              o abre PathShift como administrador.",
-            count(unreadable.len() as u64, "elemento", "elementos"),
+            "{} could not be read (e.g. {}). Close the application that uses them \
+             or open PathShift as administrator.",
+            count(unreadable.len() as u64, t("elemento", "item"), t("elementos", "items")),
             first.display()
         ));
     } else {
-        plan.ok(format!(
-            "Se pudo leer todo: {}, {}.",
-            count(scan.files, "archivo", "archivos"),
+        plan.ok(tr!(
+            "Se pudo leer todo: {}, {}.", "Everything could be read: {}, {}.",
+            count(scan.files, t("archivo", "file"), t("archivos", "files")),
             human_bytes(scan.bytes)
         ));
     }
     if let Some(first) = links.first() {
-        plan.warn(format!(
-            "Contiene {} (p. ej. {}). Se copiarán como enlaces, sin copiar su contenido.",
-            count(links.len() as u64, "enlace interno", "enlaces internos"),
+        plan.warn(tr!(
+            "Contiene {} (p. ej. {}). Se copiarán como enlaces, sin copiar su contenido.", "It contains {} (e.g. {}). They will be copied as links, without copying their content.",
+            count(links.len() as u64, t("enlace interno", "internal link"), t("enlaces internos", "internal links")),
             first.display()
         ));
     }
@@ -378,17 +400,17 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
 fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
     let needed = bytes + bytes / 10;
     match free_space(anchor) {
-        Some(free) if free >= needed => plan.ok(format!(
-            "Espacio libre en destino: {} (se necesitan {}).",
+        Some(free) if free >= needed => plan.ok(tr!(
+            "Espacio libre en destino: {} (se necesitan {}).", "Free space at destination: {} ({} needed).",
             human_bytes(free),
             human_bytes(needed)
         )),
-        Some(free) => plan.block(format!(
-            "Espacio insuficiente en destino: hay {}, se necesitan {}.",
+        Some(free) => plan.block(tr!(
+            "Espacio insuficiente en destino: hay {}, se necesitan {}.", "Not enough space at destination: there is {}, {} needed.",
             human_bytes(free),
             human_bytes(needed)
         )),
-        None => plan.warn("No se pudo comprobar el espacio libre del destino."),
+        None => plan.warn(t("No se pudo comprobar el espacio libre del destino.", "Could not check the destination's free space.")),
     }
 }
 
@@ -403,49 +425,49 @@ fn build_steps(
     let mut steps = Vec::new();
     if let (Some(parent), Some(anchor)) = (dest.parent(), anchor) {
         if !same_path(parent, anchor) {
-            steps.push(format!("Crear la carpeta {}", parent.display()));
+            steps.push(tr!("Crear la carpeta {}", "Create the folder {}", parent.display()));
         }
     }
-    let link_step = format!(
-        "Crear un {} en {} que apunte a {}",
+    let link_step = tr!(
+        "Crear un {} en {} que apunte a {}", "Create a {} at {} pointing to {}",
         kind.name(),
         source.display(),
         dest.display()
     );
     if same_volume {
-        steps.push(format!(
-            "Renombrar {} -> {} (mismo disco: instantáneo, no se copia nada)",
+        steps.push(tr!(
+            "Renombrar {} -> {} (mismo disco: instantáneo, no se copia nada)", "Rename {} -> {} (same drive: instant, nothing is copied)",
             source.display(),
             dest.display()
         ));
         steps.push(link_step);
         steps.push(
-            "Verificar que el enlace funciona; si falla, quitar el enlace y deshacer el renombrado"
+            t("Verificar que el enlace funciona; si falla, quitar el enlace y deshacer el renombrado", "Check that the link works; if it fails, remove the link and undo the rename")
                 .into(),
         );
     } else {
         let (files, bytes) = scan.map_or((0, 0), |s| (s.files, s.bytes));
         let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
         let bak = with_suffix(source, BACKUP_SUFFIX);
-        steps.push(format!(
-            "Copiar {} ({}) a {}",
-            count(files, "archivo", "archivos"),
+        steps.push(tr!(
+            "Copiar {} ({}) a {}", "Copy {} ({}) to {}",
+            count(files, t("archivo", "file"), t("archivos", "files")),
             human_bytes(bytes),
             staging.display()
         ));
-        steps.push("Verificar la copia (número de archivos y bytes)".into());
-        steps.push(format!("Renombrar la copia a {}", dest.display()));
-        steps.push(format!(
-            "Apartar el original: {} -> {}",
+        steps.push(t("Verificar la copia (número de archivos y bytes)", "Verify the copy (number of files and bytes)").into());
+        steps.push(tr!("Renombrar la copia a {}", "Rename the copy to {}", dest.display()));
+        steps.push(tr!(
+            "Apartar el original: {} -> {}", "Set the original aside: {} -> {}",
             source.display(),
             bak.display()
         ));
         steps.push(link_step);
         steps.push(
-            "Verificar que el enlace funciona; si falla, quitarlo y restaurar el original".into(),
+            t("Verificar que el enlace funciona; si falla, quitarlo y restaurar el original", "Check that the link works; if it fails, remove it and restore the original").into(),
         );
-        steps.push(format!(
-            "El original queda en {} hasta que pulses «Liberar espacio» (liberará {}).",
+        steps.push(tr!(
+            "El original queda en {} hasta que pulses «Liberar espacio» (liberará {}).", "The original stays at {} until you press «Free space» (it will free {}).",
             bak.display(),
             human_bytes(bytes)
         ));

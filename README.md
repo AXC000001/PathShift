@@ -9,6 +9,11 @@ junctions y hardlinks). Su uso principal es **mover carpetas pesadas** (por
 ejemplo de `%APPDATA%` o `%LOCALAPPDATA%`) **a otro disco** y dejar un enlace en
 su lugar, para que los programas sigan funcionando como si nada hubiera cambiado.
 
+[![CI](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml)
+
+> La interfaz está en **español e inglés**: sigue el idioma de Windows y se puede
+> cambiar en Configuración (🌐 Idioma / Language).
+
 ## Qué hace
 
 - **Crear enlace**: crea un symlink o junction hacia una carpeta que ya existe.
@@ -21,7 +26,8 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
   - **Reparar**: si el disco destino cambió de letra (por ejemplo `D:` -> `E:`),
     lo encuentra por su número de serie y rehace el enlace.
   - **Buscar enlaces** que no creó PathShift y registrarlos para vigilarlos.
-- **Configuración**: carpeta destino y tipo de enlace por defecto, estado de los
+  - **Limpiar historial** de operaciones terminadas que ya no dejan nada en disco.
+- **Configuración**: idioma, carpeta destino y tipo de enlace por defecto, estado de los
   permisos para symlinks y un **modo experto** opcional.
 
 ## Seguridad
@@ -81,6 +87,15 @@ cargo test
 ```
 
 El icono se genera con `assets/make-icon.ps1`.
+
+## Contribuir
+
+Cualquiera puede proponer cambios: haz un *fork*, crea una rama y abre un
+*pull request*. GitHub compila y pasa clippy y las pruebas automáticamente en
+cada pull request; nada entra al proyecto sin que el autor lo revise y acepte.
+
+Los textos de la interfaz van en pareja español/inglés en el código:
+`t("texto", "text")` o `tr!("… {x} …", "… {x} …")` (ver `src/core/i18n.rs`).
 
 ## Créditos
 

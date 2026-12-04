@@ -15,7 +15,13 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   PATH de la shell: `$env:Path += ";$env:USERPROFILE\.cargo\bin"`.
 - Si la app está abierta, el `.exe` está bloqueado y el build falla con
   "Acceso denegado": hay que pedir al usuario que la cierre.
-- Idioma del proyecto: español (textos de UI, mensajes y notas).
+- Idioma del proyecto: español (mensajes y notas). La UI es bilingüe: TODO texto
+  visible va en pareja `t("es", "en")` / `tr!("es {x}", "en {x}")`
+  (`core/i18n.rs`); el idioma sigue al de Windows o al elegido en Configuración.
+  Los tests corren en español (por defecto): no cambiar el idioma global en tests.
+- GitHub Actions: `ci.yml` (clippy -D warnings + tests en windows-latest, en push
+  a main y en PRs) y `release.yml` (al publicar un Release adjunta pathshift.exe).
+- El código NO está formateado con rustfmt: no correr `cargo fmt` (diff enorme).
 
 ## Reglas de seguridad (invariantes, no negociables)
 

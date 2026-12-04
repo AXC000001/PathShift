@@ -1,0 +1,34 @@
+# Al publicar un Release en GitHub: compila pathshift.exe desde el código de esa
+# versión, pasa las pruebas y lo adjunta al Release automáticamente.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write # necesario para adjuntar el .exe al Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust estable
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Pruebas
+        run: cargo test --locked
+
+      - name: Compilar versión final
+        run: cargo build --release --locked
+
+      - name: Adjuntar pathshift.exe al Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$env:TAG" target/release/pathshift.exe --clobber

@@ -3,7 +3,9 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use eframe::egui;
 
 use crate::core::journal::{Journal, Operation, Stage};
+use crate::core::i18n::{self, t};
 use crate::core::{count, mover};
+use crate::tr;
 use crate::ui::{self, RED, YELLOW};
 
 /// Journal compartido entre la UI y los hilos que ejecutan operaciones.
@@ -31,13 +33,19 @@ pub struct PathShiftApp {
     revert: Option<mpsc::Receiver<Result<(), String>>>,
     revert_msg: Option<(egui::Color32, String)>,
     close_blocked: bool,
+    /// Idioma con el que se escribieron los mensajes que hay en pantalla.
+    lang: i18n::Lang,
 }
 
 impl PathShiftApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        // El idioma primero: hasta los errores al abrir salen en el correcto.
+        let settings = ui::settings::SettingsState::load();
+        let lang = settings.get().lang();
+        i18n::set(lang);
         let journal = Journal::default_path()
-            .ok_or_else(|| "no se encontró la carpeta %LOCALAPPDATA%".to_owned())
+            .ok_or_else(|| t("no se encontró la carpeta %LOCALAPPDATA%", "the %LOCALAPPDATA% folder was not found").to_owned())
             .and_then(|path| Journal::open(path).map_err(|e| e.to_string()))
             .map(|j| Arc::new(Mutex::new(j)));
         // Revisar los enlaces al abrir, para avisar si alguno se rompió.
@@ -45,7 +53,6 @@ impl PathShiftApp {
         if let Ok(j) = &journal {
             manager.refresh(j);
         }
-        let settings = ui::settings::SettingsState::load();
         let mut create_link = ui::create_link::CreateLinkState::default();
         create_link.set_default_kind(settings.get().default_kind);
         Self {
@@ -57,6 +64,20 @@ impl PathShiftApp {
             revert: None,
             revert_msg: None,
             close_blocked: false,
+            lang,
+        }
+    }
+
+    /// Si cambió el idioma, quita los mensajes escritos en el anterior (no se
+    /// pueden traducir: ya son texto).
+    fn apply_lang(&mut self, lang: i18n::Lang) {
+        i18n::set(lang);
+        if lang != self.lang {
+            self.lang = lang;
+            self.revert_msg = None;
+            self.create_link.forget_texts();
+            self.manager.forget_texts();
+            self.settings.forget_texts();
         }
     }
 
@@ -70,8 +91,8 @@ impl PathShiftApp {
             if let Ok(result) = rx.try_recv() {
                 self.revert = None;
                 self.revert_msg = Some(match result {
-                    Ok(()) => (ui::GREEN, "✅ Operación revertida: todo quedó como al principio.".into()),
-                    Err(e) => (RED, format!("❌ No se pudo revertir: {e}. No se borró nada.")),
+                    Ok(()) => (ui::GREEN, t("✅ Operación revertida: todo quedó como al principio.", "✅ Operation reverted: everything is back as it was.").into()),
+                    Err(e) => (RED, tr!("❌ No se pudo revertir: {e}. No se borró nada.", "❌ Could not revert: {e}. Nothing was deleted.")),
                 });
             }
         }
@@ -104,15 +125,19 @@ impl PathShiftApp {
             if show_close_warning {
                 ui.colored_label(
                     YELLOW,
-                    "⚠ Hay una operación en curso. Espera a que termine antes de cerrar PathShift.",
+                    t(
+                        "⚠ Hay una operación en curso. Espera a que termine antes de cerrar PathShift.",
+                        "⚠ An operation is in progress. Wait for it to finish before closing PathShift.",
+                    ),
                 );
             }
             for op in &pending {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         YELLOW,
-                        format!(
+                        tr!(
                             "⚠ Operación a medias: {}  ->  {} (se quedó en «{}»).",
+                            "⚠ Unfinished operation: {}  ->  {} (stopped at «{}»).",
                             op.source.display(),
                             op.dest.display(),
                             op.stage.label()
@@ -120,8 +145,11 @@ impl PathShiftApp {
                     );
                     let can_revert = !self.busy();
                     let button = ui
-                        .add_enabled(can_revert, egui::Button::new("↩ Revertir"))
-                        .on_hover_text("Deja todo como estaba antes de empezar. No borra datos originales.");
+                        .add_enabled(can_revert, egui::Button::new(t("↩ Revertir", "↩ Revert")))
+                        .on_hover_text(t(
+                            "Deja todo como estaba antes de empezar. No borra datos originales.",
+                            "Puts everything back as it was before starting. Original data is not deleted.",
+                        ));
                     if button.clicked() {
                         self.revert_msg = None;
                         self.revert = Some(start_revert(ctx, journal.clone(), op.id));
@@ -129,14 +157,14 @@ impl PathShiftApp {
                 });
                 if op.stage == Stage::RollbackFailed {
                     if let Some(err) = &op.error {
-                        ui.colored_label(RED, format!("   La reversión automática falló: {err}"));
+                        ui.colored_label(RED, tr!("   La reversión automática falló: {err}", "   The automatic revert failed: {err}"));
                     }
                 }
             }
             if self.revert.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Revirtiendo…");
+                    ui.label(t("Revirtiendo…", "Reverting…"));
                 });
             }
             let mut dismiss = false;
@@ -166,12 +194,13 @@ impl PathShiftApp {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     YELLOW,
-                    format!(
+                    tr!(
                         "⚠ {} con problemas.",
-                        count(problems, "enlace", "enlaces")
+                        "⚠ {} with problems.",
+                        count(problems, t("enlace", "link"), t("enlaces", "links"))
                     ),
                 );
-                if ui.button("Ver en Gestionar").clicked() {
+                if ui.button(t("Ver en Gestionar", "Open Manage")).clicked() {
                     self.tab = Tab::Manager;
                 }
             });
@@ -197,6 +226,8 @@ fn start_revert(
 
 impl eframe::App for PathShiftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let lang = self.settings.get().lang();
+        self.apply_lang(lang);
         // No dejar cerrar la ventana a mitad de una operación.
         if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -206,13 +237,16 @@ impl eframe::App for PathShiftApp {
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::CreateLink, "🔗 Crear enlace");
-                ui.selectable_value(&mut self.tab, Tab::Manager, "🗂 Gestionar");
-                ui.selectable_value(&mut self.tab, Tab::Settings, "⚙ Configuración");
+                ui.selectable_value(&mut self.tab, Tab::CreateLink, t("🔗 Crear enlace", "🔗 Create link"));
+                ui.selectable_value(&mut self.tab, Tab::Manager, t("🗂 Gestionar", "🗂 Manage"));
+                ui.selectable_value(&mut self.tab, Tab::Settings, t("⚙ Configuración", "⚙ Settings"));
                 if self.settings.expert() {
                     ui.add_space(12.0);
-                    ui.colored_label(YELLOW, "⚡ Modo experto")
-                        .on_hover_text("Sin confirmaciones. Se cambia en Configuración.");
+                    ui.colored_label(YELLOW, t("⚡ Modo experto", "⚡ Expert mode"))
+                        .on_hover_text(t(
+                            "Sin confirmaciones. Se cambia en Configuración.",
+                            "No confirmations. Change it in Settings.",
+                        ));
                 }
             });
             ui.add_space(4.0);

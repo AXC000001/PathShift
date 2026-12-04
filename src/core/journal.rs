@@ -41,21 +41,22 @@ impl Stage {
     }
 
     pub fn label(self) -> &'static str {
+        use super::i18n::t;
         match self {
-            Stage::Planned => "planificada",
-            Stage::CreatingParent => "crear carpeta de destino",
-            Stage::Copying => "copiar",
-            Stage::Verifying => "verificar copia",
-            Stage::RenamingCopy => "renombrar copia",
-            Stage::Moving => "mover",
-            Stage::SettingAside => "apartar original",
-            Stage::Linking => "crear enlace",
-            Stage::VerifyingLink => "verificar enlace",
-            Stage::Done => "completada",
-            Stage::RolledBack => "revertida",
-            Stage::RollbackFailed => "reversión fallida",
-            Stage::Undoing => "deshacer",
-            Stage::Undone => "deshecha",
+            Stage::Planned => t("planificada", "planned"),
+            Stage::CreatingParent => t("crear carpeta de destino", "create destination folder"),
+            Stage::Copying => t("copiar", "copy"),
+            Stage::Verifying => t("verificar copia", "verify copy"),
+            Stage::RenamingCopy => t("renombrar copia", "rename copy"),
+            Stage::Moving => t("mover", "move"),
+            Stage::SettingAside => t("apartar original", "set original aside"),
+            Stage::Linking => t("crear enlace", "create link"),
+            Stage::VerifyingLink => t("verificar enlace", "verify link"),
+            Stage::Done => t("completada", "done"),
+            Stage::RolledBack => t("revertida", "rolled back"),
+            Stage::RollbackFailed => t("reversión fallida", "rollback failed"),
+            Stage::Undoing => t("deshacer", "undo"),
+            Stage::Undone => t("deshecha", "undone"),
         }
     }
 }

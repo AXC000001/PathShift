@@ -14,7 +14,9 @@ use crate::core::journal::Operation;
 use crate::core::mover::{self, MoveError};
 use crate::core::preflight::{self, with_suffix, Level, Plan, BACKUP_SUFFIX};
 use crate::core::settings::Settings;
+use crate::core::i18n::t;
 use crate::core::{count, human_bytes, LinkKind};
+use crate::tr;
 
 #[derive(Default)]
 pub struct MoveState {
@@ -35,6 +37,14 @@ pub struct MoveState {
 impl MoveState {
     pub fn is_running(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// Al cambiar de idioma: quita mensajes y el plan ya escritos en el anterior.
+    pub fn forget_texts(&mut self) {
+        self.outcome.clear();
+        if self.simulation.is_none() && self.run.is_none() && self.confirm.is_none() {
+            self.result = None;
+        }
     }
 
     pub fn set_kind(&mut self, kind: LinkKind) {
@@ -95,18 +105,22 @@ struct RunJob {
 }
 
 pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, cfg: &Settings) {
-    ui.weak(
-        "Mueve una carpeta a otro disco y deja un enlace en su lugar, \
-         para que las aplicaciones no noten el cambio.",
-    );
+    ui.weak(t(
+        t("Mueve una carpeta a otro disco y deja un enlace en su lugar, \
+         para que las aplicaciones no noten el cambio.", "Moves a folder to another drive and leaves a link in its place, \
+         so applications do not notice the change."),
+        "Moves a folder to another drive and leaves a link in its place, \
+         so applications do not notice the change.",
+    ));
     if cfg.one_click() {
         ui.colored_label(
             YELLOW,
-            "⚡ Un clic: «Mover y enlazar» comprueba todo y mueve de una vez. «Simular» sigue \
-             disponible si quieres ver el plan antes.",
+            t("⚡ Un clic: «Mover y enlazar» comprueba todo y mueve de una vez. «Simular» sigue \
+             disponible si quieres ver el plan antes.", "⚡ One click: «Move and link» checks everything and moves in one go. «Simulate» is still \
+             available if you want to see the plan first."),
         );
     } else {
-        ui.weak("Primero pulsa «Simular»: revisa todo sin tocar nada y te muestra el plan.");
+        ui.weak(t("Primero pulsa «Simular»: revisa todo sin tocar nada y te muestra el plan.", "First press «Simulate»: it checks everything without touching anything and shows you the plan."));
     }
     ui.add_space(12.0);
 
@@ -114,25 +128,26 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
     ui.add_enabled_ui(editable, |ui| {
         if path_row(
             ui,
-            "Carpeta a mover:",
-            "Carpeta con datos que quieres sacar de este disco.",
+            t("Carpeta a mover:", "Folder to move:"),
+            t("Carpeta con datos que quieres sacar de este disco.", "Folder with data you want to take off this drive."),
             &mut st.source,
             r"C:\Users\X\AppData\Roaming\Discord",
         ) {
-            if let Some(p) = pick_folder("Carpeta a mover", &st.source) {
+            if let Some(p) = pick_folder(t("Carpeta a mover", "Folder to move"), &st.source) {
                 st.source = p.display().to_string();
             }
         }
         ui.add_space(6.0);
         if path_row(
             ui,
-            "Nueva ubicación:",
-            "Dónde quedarán los datos. No debe existir: se creará.\n\
-             «Examinar» elige la carpeta padre y añade el nombre de la carpeta a mover.",
+            t("Nueva ubicación:", "New location:"),
+            t("Dónde quedarán los datos. No debe existir: se creará.\n\
+             «Examinar» elige la carpeta padre y añade el nombre de la carpeta a mover.", "Where the data will end up. It must not exist: it will be created.\n\
+             «Browse» picks the parent folder and adds the name of the folder to move."),
             &mut st.dest,
             r"D:\AppData\Discord",
         ) {
-            if let Some(parent) = pick_folder("¿En qué carpeta guardar los datos?", &st.dest) {
+            if let Some(parent) = pick_folder(t("¿En qué carpeta guardar los datos?", "Which folder should hold the data?"), &st.dest) {
                 let name = Path::new(st.source.trim())
                     .file_name()
                     .map(PathBuf::from)
@@ -165,10 +180,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
     ui.horizontal(|ui| {
         let idle = st.simulation.is_none() && st.run.is_none();
         let ready = !inputs.source.is_empty() && !inputs.dest.is_empty() && idle;
-        let simulate = egui::Button::new("🔍 Simular").min_size(egui::vec2(140.0, 34.0));
+        let simulate = egui::Button::new(t("🔍 Simular", "🔍 Simulate")).min_size(egui::vec2(140.0, 34.0));
         if ui
             .add_enabled(ready, simulate)
-            .on_hover_text("Revisa todo sin tocar nada y muestra qué se haría.")
+            .on_hover_text(t("Revisa todo sin tocar nada y muestra qué se haría.", "Checks everything without touching anything and shows what would be done."))
             .clicked()
         {
             st.result = None;
@@ -184,13 +199,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         // y, si algo bloquea, no toca nada y lo explica.
         let one_click = cfg.one_click() && ready;
         let can_run = idle && journal.is_some() && (runnable.is_some() || one_click);
-        let run = egui::Button::new("📦 Mover y enlazar").min_size(egui::vec2(180.0, 34.0));
+        let run = egui::Button::new(t("📦 Mover y enlazar", "📦 Move and link")).min_size(egui::vec2(180.0, 34.0));
         let resp = ui
             .add_enabled(can_run, run)
             .on_disabled_hover_text(if journal.is_none() {
-                "Desactivado: no se pudo abrir el registro de operaciones."
+                t("Desactivado: no se pudo abrir el registro de operaciones.", "Disabled: the operations log could not be opened.")
             } else {
-                "Primero pulsa «Simular» y resuelve lo que salga en rojo."
+                t("Primero pulsa «Simular» y resuelve lo que salga en rojo.", "First press «Simulate» and fix whatever shows up in red.")
             });
         if resp.clicked() {
             st.confirm = Some(match runnable {
@@ -220,9 +235,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(format!(
-                "Analizando… {}",
-                count(job.progress.load(Ordering::Relaxed), "archivo", "archivos")
+            ui.label(tr!(
+                "Analizando… {}", "Analyzing… {}",
+                count(job.progress.load(Ordering::Relaxed), t("archivo", "file"), t("archivos", "files"))
             ));
         });
         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -296,7 +311,7 @@ fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJourn
     let mut cancel = false;
 
     if !expert {
-        egui::Window::new("¿Mover y enlazar?")
+        egui::Window::new(t("¿Mover y enlazar?", "Move and link?"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -305,44 +320,46 @@ fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJourn
                 egui::Grid::new("confirm_grid")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label("Carpeta a mover:");
+                        ui.label(t("Carpeta a mover:", "Folder to move:"));
                         ui.strong(&confirm.inputs.source);
                         ui.end_row();
-                        ui.label("Nueva ubicación:");
+                        ui.label(t("Nueva ubicación:", "New location:"));
                         ui.strong(&confirm.inputs.dest);
                         ui.end_row();
-                        ui.label("Tipo de enlace:");
+                        ui.label(t("Tipo de enlace:", "Link type:"));
                         ui.strong(confirm.inputs.kind.name());
                         ui.end_row();
                     });
                 ui.add_space(8.0);
                 if confirm.same_volume {
-                    ui.label("Mismo disco: se moverá al instante. No se libera espacio.");
+                    ui.label(t("Mismo disco: se moverá al instante. No se libera espacio.", "Same drive: it will move instantly. No space is freed."));
                 } else {
                     let bak = with_suffix(Path::new(&confirm.inputs.source), BACKUP_SUFFIX);
-                    ui.label(format!(
+                    ui.label(tr!(
                         "Se copiarán {} ({}). Después, el original se apartará en {} y \
                      seguirá ocupando espacio hasta que decidas liberarlo.",
-                        count(confirm.files, "archivo", "archivos"),
+                        "{} ({}) will be copied. Then the original will be set aside at {} and \
+                     will keep using space until you decide to free it.",
+                        count(confirm.files, t("archivo", "file"), t("archivos", "files")),
                         human_bytes(confirm.bytes),
                         bak.display()
                     ));
                 }
-                ui.label("Si algo falla en medio, se revertirá todo automáticamente.");
+                ui.label(t("Si algo falla en medio, se revertirá todo automáticamente.", "If something fails midway, everything will be rolled back automatically."));
                 ui.add_space(8.0);
                 ui.checkbox(
                     &mut confirm.closed_app,
-                    "Cerré la aplicación que usa esta carpeta",
+                    t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(t("Cancelar", "Cancel")).clicked() {
                         cancel = true;
                     }
-                    let go = egui::Button::new("📦 Mover y enlazar");
+                    let go = egui::Button::new(t("📦 Mover y enlazar", "📦 Move and link"));
                     if ui
                         .add_enabled(confirm.closed_app, go)
-                        .on_disabled_hover_text("Marca la casilla primero.")
+                        .on_disabled_hover_text(t("Marca la casilla primero.", "Tick the box first."))
                         .clicked()
                     {
                         start = true;
@@ -393,7 +410,7 @@ fn poll_run(st: &mut MoveState) {
         Ok(r) => r,
         Err(mpsc::TryRecvError::Empty) => return,
         Err(mpsc::TryRecvError::Disconnected) => Err(MoveError::Journal(std::io::Error::other(
-            "el proceso de copia se detuvo inesperadamente",
+            t("el proceso de copia se detuvo inesperadamente", "the copy process stopped unexpectedly"),
         ))),
     };
     st.run = None;
@@ -401,8 +418,8 @@ fn poll_run(st: &mut MoveState) {
         Ok(op) => {
             let mut lines = vec![(
                 GREEN,
-                format!(
-                    "✅ Hecho: {} ahora es un enlace a {}. Las aplicaciones seguirán funcionando igual.",
+                tr!(
+                    "✅ Hecho: {} ahora es un enlace a {}. Las aplicaciones seguirán funcionando igual.", "✅ Done: {} is now a link to {}. Applications will keep working the same.",
                     op.source.display(),
                     op.dest.display()
                 ),
@@ -411,9 +428,11 @@ fn poll_run(st: &mut MoveState) {
                 let bak = with_suffix(&op.source, BACKUP_SUFFIX);
                 lines.push((
                     YELLOW,
-                    format!(
+                    tr!(
                         "El original sigue en {} ocupando espacio, por si quieres deshacer. \
                          Cuando compruebes que todo va bien, usa «Liberar espacio» en Gestionar.",
+                        "The original is still at {} using space, in case you want to undo. \
+                         Once you have checked that everything works, use «Free space» in Manage.",
                         bak.display()
                     ),
                 ));
@@ -429,15 +448,15 @@ fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
     if job.same_volume || job.total == 0 {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Moviendo…");
+            ui.label(t("Moviendo…", "Moving…"));
         });
     } else if copied < job.total {
         let fraction = copied as f32 / job.total as f32;
         ui.add(
             egui::ProgressBar::new(fraction)
                 .show_percentage()
-                .text(format!(
-                    "Copiando… {} de {}",
+                .text(tr!(
+                    "Copiando… {} de {}", "Copying… {} of {}",
                     human_bytes(copied),
                     human_bytes(job.total)
                 )),
@@ -445,10 +464,10 @@ fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
     } else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Verificando y creando el enlace…");
+            ui.label(t("Verificando y creando el enlace…", "Verifying and creating the link…"));
         });
     }
-    ui.colored_label(YELLOW, "No cierres PathShift hasta que termine.");
+    ui.colored_label(YELLOW, t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
     ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
@@ -461,13 +480,13 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, editable: bool) -> Option<PathBuf> 
             if let Some(s) = &plan.scan {
                 ui.label(format!(
                     "📁 {} · {} · {}",
-                    count(s.files, "archivo", "archivos"),
-                    count(s.dirs, "carpeta", "carpetas"),
+                    count(s.files, t("archivo", "file"), t("archivos", "files")),
+                    count(s.dirs, t("carpeta", "folder"), t("carpetas", "folders")),
                     human_bytes(s.bytes)
                 ));
                 ui.add_space(6.0);
             }
-            ui.strong("Comprobaciones");
+            ui.strong(t("Comprobaciones", "Checks"));
             for c in &plan.checks {
                 let (color, icon) = match c.level {
                     Level::Ok => (GREEN, "✔"),
@@ -479,14 +498,17 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, editable: bool) -> Option<PathBuf> 
             if let Some(free) = &plan.free_dest {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("💡 Puedes usar otro nombre libre:");
-                    let label = format!("Usar «{}»", free.display());
+                    ui.label(t("💡 Puedes usar otro nombre libre:", "💡 You can use another free name:"));
+                    let label = tr!("Usar «{}»", "Use «{}»", free.display());
                     let resp = ui
                         .add_enabled(editable, egui::Button::new(label))
-                        .on_hover_text(
-                            "Cambia la nueva ubicación a este nombre (la carpeta se creará) \
-                             y vuelve a simular. No toca la carpeta que ya existe.",
-                        );
+                        .on_hover_text(t(
+                            t("Cambia la nueva ubicación a este nombre (la carpeta se creará) \
+                             y vuelve a simular. No toca la carpeta que ya existe.", "Changes the new location to this name (the folder will be created) \
+                             and simulates again. The existing folder is not touched."),
+                            "Changes the new location to this name (the folder will be created) \
+                             and simulates again. The existing folder is not touched.",
+                        ));
                     if resp.clicked() {
                         chosen = Some(free.clone());
                     }
@@ -496,7 +518,7 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, editable: bool) -> Option<PathBuf> 
             if plan.can_execute() {
                 ui.colored_label(
                     GREEN,
-                    "✅ Todo listo. Esto es lo que se hará al pulsar «Mover y enlazar»:",
+                    t("✅ Todo listo. Esto es lo que se hará al pulsar «Mover y enlazar»:", "✅ All set. This is what will happen when you press «Move and link»:"),
                 );
                 for (i, step) in plan.steps.iter().enumerate() {
                     ui.label(format!("   {}. {step}", i + 1));
@@ -504,7 +526,7 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, editable: bool) -> Option<PathBuf> 
             } else {
                 ui.colored_label(
                     RED,
-                    "❌ No se puede ejecutar: resuelve lo marcado en rojo y vuelve a simular.",
+                    t("❌ No se puede ejecutar: resuelve lo marcado en rojo y vuelve a simular.", "❌ It cannot run: fix what is marked in red and simulate again."),
                 );
             }
         });
