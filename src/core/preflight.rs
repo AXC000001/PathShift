@@ -556,7 +556,7 @@ mod tests {
         let pf = PathBuf::from(std::env::var_os("ProgramFiles").unwrap());
         let pd = PathBuf::from(std::env::var_os("ProgramData").unwrap());
         let game = pf.join("UnJuegoQueNoExiste");
-        let dst = Path::new(r"A:\Juegos\UnJuegoQueNoExiste");
+        let dst = Path::new(r"D:\Juegos\UnJuegoQueNoExiste");
 
         // Sin la opción: bloqueado.
         assert!(blocked_with(&plan(&game, dst, LinkKind::Junction), "protegida"));
@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn real_user_profile_is_blocked() {
         let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-        let pl = plan(&profile, Path::new(r"A:\perfil-movido"), LinkKind::Junction);
+        let pl = plan(&profile, Path::new(r"D:\perfil-movido"), LinkKind::Junction);
         assert!(blocked_with(&pl, "protegida"), "{:?}", pl.checks);
     }
 

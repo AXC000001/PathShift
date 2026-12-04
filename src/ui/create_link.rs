@@ -6,7 +6,7 @@ use super::move_link::{self, MoveState};
 use super::{GREEN, RED, YELLOW};
 use crate::app::SharedJournal;
 use crate::core::settings::Settings;
-use crate::core::{self, LinkError, LinkKind};
+use crate::core::{self, detector, LinkError, LinkKind};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -26,6 +26,11 @@ impl CreateLinkState {
     /// Hay una operación en curso que no debe interrumpirse.
     pub fn is_busy(&self) -> bool {
         self.move_state.is_running()
+    }
+
+    /// Aplica el tipo de enlace por defecto (al abrir o al cambiarlo en Configuración).
+    pub fn set_default_kind(&mut self, kind: LinkKind) {
+        self.move_state.set_kind(kind);
     }
 }
 
@@ -78,6 +83,55 @@ pub(super) fn path_row(
     .inner
 }
 
+/// Última carpeta elegida en esta sesión (solo en memoria: al cerrar se olvida).
+static LAST_PICKED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Diálogo «elegir carpeta». Se abre en: la carpeta existente más cercana a lo
+/// escrito en el campo → la última elegida en esta sesión → la carpeta desde
+/// donde se abrió PathShift. La app no supone nada: el usuario navega.
+pub(super) fn pick_folder(title: &str, near: &str) -> Option<PathBuf> {
+    let last = LAST_PICKED.lock().ok().and_then(|g| g.clone());
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some(dir) = start_dir(near, last) {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.pick_folder()?;
+    if let Ok(mut g) = LAST_PICKED.lock() {
+        *g = Some(picked.clone());
+    }
+    Some(picked)
+}
+
+fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {
+    let near = Path::new(near.trim());
+    if near.is_absolute() {
+        if let Some(existing) = near.ancestors().find(|p| p.is_dir()) {
+            return Some(existing.to_path_buf());
+        }
+    }
+    last.filter(|p| p.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_dir_prefers_field_then_last_then_current() {
+        let here = std::env::current_dir().unwrap();
+        let tmp = std::env::temp_dir();
+        // Campo con una ruta que aún no existe: su carpeta existente más cercana.
+        let field = tmp.join("no-existe-aun").join("App");
+        assert_eq!(start_dir(&field.display().to_string(), None), Some(tmp.clone()));
+        // Campo vacío: la última elegida; si no hay, donde se abrió la app.
+        assert_eq!(start_dir("", Some(tmp.clone())), Some(tmp));
+        assert_eq!(start_dir("  ", None), Some(here.clone()));
+        // Una última carpeta que ya no existe se ignora.
+        assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), Some(here));
+    }
+}
+
 /// Selector de tipo de enlace; `enabled` decide qué tipos se pueden elegir.
 pub(super) fn kind_selector(
     ui: &mut egui::Ui,
@@ -96,6 +150,19 @@ pub(super) fn kind_selector(
             }
         }
     });
+    symlink_hint(ui, *kind);
+}
+
+/// Aviso si se eligió Symlink pero este proceso no puede crearlos.
+pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
+    if kind == LinkKind::Symlink && !detector::can_create_symlinks() {
+        ui.colored_label(
+            YELLOW,
+            "⚠ Para usar Symlink activa el Modo de desarrollador (Configuración) o cierra \
+             PathShift y ábrelo con clic derecho > «Ejecutar como administrador». \
+             Junction funciona sin nada de eso.",
+        );
+    }
 }
 
 // ---------- Modo «Solo enlazar» ----------
@@ -122,12 +189,9 @@ fn show_link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         "Ruta donde aparecerá el enlace. No debe existir todavía.\n\
          «Examinar» elige la carpeta padre y usa el nombre de la carpeta real.",
         &mut st.link_path,
-        r"A:\x-enlace",
+        r"C:\Users\X\Juegos\MiJuego",
     ) {
-        if let Some(parent) = rfd::FileDialog::new()
-            .set_title("Carpeta donde se creará el enlace")
-            .pick_folder()
-        {
+        if let Some(parent) = pick_folder("Carpeta donde se creará el enlace", &st.link_path) {
             let name = Path::new(st.target_path.trim())
                 .file_name()
                 .map(PathBuf::from)
@@ -149,12 +213,9 @@ fn show_link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         "Carpeta real:",
         "Carpeta existente a la que apuntará el enlace.",
         &mut st.target_path,
-        r"A:\a",
+        r"D:\Juegos\MiJuego",
     ) {
-        if let Some(p) = rfd::FileDialog::new()
-            .set_title("Carpeta real (existente)")
-            .pick_folder()
-        {
+        if let Some(p) = pick_folder("Carpeta real (existente)", &st.target_path) {
             st.target_path = p.display().to_string();
         }
     }
@@ -206,7 +267,7 @@ fn link_path_hint(ui: &mut egui::Ui, link_path: &mut String) {
     });
 }
 
-/// `A:\x` -> `A:\x-enlace` (o `A:\x-enlace-2`, …) que no exista todavía.
+/// `D:\x` -> `D:\x-enlace` (o `D:\x-enlace-2`, …) que no exista todavía.
 fn free_sibling(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let parent = path.parent()?;

@@ -121,8 +121,15 @@ usuario confirme.
      (`safe_fs::delete_owned`, mismas restricciones que la Papelera), «Carpetas de
      programas» (`preflight::Options`; nunca las raíces ni `windows_component`).
      Rechazado a propósito: quitar el rollback, o permitir Windows / raíz / perfil / Store.
-   - Pendiente: Developer Mode (estado + botón), carpeta destino y tipo por defecto.
+   - 7c: estado de symlinks (Modo desarrollador / admin / prueba real, con
+     «Volver a comprobar»), aviso al elegir Symlink sin permiso, carpeta destino
+     y tipo por defecto (Junction de fábrica).
+   - La app es PÚBLICA: no suponer rutas ni discos del autor. Ejemplos en gris
+     con `C:` / `D:` genéricos. Los «Examinar» (`create_link::pick_folder`) abren
+     en: lo escrito en el campo → la última carpeta elegida EN ESTA SESIÓN (solo
+     memoria, no se guarda) → la carpeta desde donde se abrió PathShift.
    - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
+   - egui: la fuente no tiene «→» (sale □): en textos de UI usar «>» o «->».
 
 Descartado por decisión del usuario: pestaña «Analizar» (ranking de tamaños);
 para eso existen WizTree/WinDirStat.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use super::create_link::path_row;
+use super::create_link::{path_row, pick_folder};
 use super::{GREEN, RED, YELLOW};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
@@ -58,10 +58,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
                 &mut st.root,
                 r"C:\Users\tú\AppData\Roaming",
             ) {
-                if let Some(p) = rfd::FileDialog::new()
-                    .set_title("Carpeta a revisar")
-                    .pick_folder()
-                {
+                if let Some(p) = pick_folder("Carpeta a revisar", &st.root) {
                     st.root = p.display().to_string();
                 }
             }

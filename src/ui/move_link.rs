@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use super::create_link::{kind_selector, path_row};
+use super::create_link::{kind_selector, path_row, pick_folder};
 use super::{GREEN, RED, YELLOW};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Operation;
@@ -27,11 +27,37 @@ pub struct MoveState {
     confirm: Option<Confirm>,
     run: Option<RunJob>,
     outcome: Vec<(egui::Color32, String)>,
+    /// Última «Nueva ubicación» propuesta con la carpeta por defecto. Mientras
+    /// el usuario no la cambie a mano, se actualiza al cambiar el origen.
+    suggested: Option<String>,
 }
 
 impl MoveState {
     pub fn is_running(&self) -> bool {
         self.run.is_some()
+    }
+
+    pub fn set_kind(&mut self, kind: LinkKind) {
+        if !self.is_running() {
+            self.kind = kind;
+        }
+    }
+
+    /// Rellena la nueva ubicación con la carpeta por defecto, sin pisar lo
+    /// que haya escrito el usuario.
+    fn suggest_dest(&mut self, cfg: &Settings) {
+        let untouched = self.dest.trim().is_empty() || self.suggested.as_deref() == Some(self.dest.as_str());
+        if !untouched {
+            self.suggested = None;
+            return;
+        }
+        let new = cfg
+            .suggest_dest(Path::new(self.source.trim()))
+            .map(|p| p.display().to_string());
+        if new != self.suggested {
+            self.dest = new.clone().unwrap_or_default();
+            self.suggested = new;
+        }
     }
 }
 
@@ -93,10 +119,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
             &mut st.source,
             r"C:\Users\X\AppData\Roaming\Discord",
         ) {
-            if let Some(p) = rfd::FileDialog::new()
-                .set_title("Carpeta a mover")
-                .pick_folder()
-            {
+            if let Some(p) = pick_folder("Carpeta a mover", &st.source) {
                 st.source = p.display().to_string();
             }
         }
@@ -109,10 +132,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
             &mut st.dest,
             r"D:\AppData\Discord",
         ) {
-            if let Some(parent) = rfd::FileDialog::new()
-                .set_title("¿En qué carpeta guardar los datos?")
-                .pick_folder()
-            {
+            if let Some(parent) = pick_folder("¿En qué carpeta guardar los datos?", &st.dest) {
                 let name = Path::new(st.source.trim())
                     .file_name()
                     .map(PathBuf::from)
@@ -124,6 +144,9 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         kind_selector(ui, &mut st.kind, |_| true);
     });
 
+    if editable {
+        st.suggest_dest(cfg);
+    }
     poll_simulation(st);
     poll_run(st);
 

@@ -88,8 +88,8 @@ mod tests {
 
     #[test]
     fn root_helpers() {
-        let p = Path::new(r"A:\PruebaPathShift\App");
-        assert_eq!(drive_root(p).unwrap(), PathBuf::from(r"A:\"));
+        let p = Path::new(r"D:\PruebaPathShift\App");
+        assert_eq!(drive_root(p).unwrap(), PathBuf::from(r"D:\"));
         assert_eq!(strip_root(p), PathBuf::from(r"PruebaPathShift\App"));
         assert!(drive_root(Path::new("relativa")).is_none());
     }

@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use super::create_link::{kind_selector, path_row, pick_folder};
 use super::{GREEN, RED, YELLOW};
 use crate::core::settings::Settings;
+use crate::core::{detector, LinkKind};
 
 /// Interruptores que piden confirmación al ENCENDERLOS (apagarlos es inmediato).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,29 +138,79 @@ impl Toggle {
     }
 }
 
+/// Qué permite crear symlinks en este PC (se calcula al abrir y al pulsar «Volver a comprobar»).
+struct SymlinkStatus {
+    developer_mode: bool,
+    admin: bool,
+    can_create: bool,
+}
+
+impl SymlinkStatus {
+    fn check(fresh: bool) -> Self {
+        Self {
+            developer_mode: detector::developer_mode(),
+            admin: detector::is_admin(),
+            can_create: if fresh {
+                detector::recheck_symlinks()
+            } else {
+                detector::can_create_symlinks()
+            },
+        }
+    }
+}
+
 pub struct SettingsState {
     settings: Settings,
+    /// Lo último guardado en disco (para guardar solo cuando algo cambia).
+    saved: Settings,
     path: Option<PathBuf>,
     /// Interruptor esperando confirmación para encenderse.
     asking: Option<Toggle>,
     understood: bool,
     message: Option<(egui::Color32, String)>,
+    symlinks: SymlinkStatus,
+    /// Cambió el tipo por defecto: la app debe aplicarlo en «Crear enlace».
+    kind_changed: bool,
 }
 
 impl SettingsState {
     pub fn load() -> Self {
         let path = Settings::default_path();
+        let settings: Settings = path.as_deref().map(Settings::load).unwrap_or_default();
         Self {
-            settings: path.as_deref().map(Settings::load).unwrap_or_default(),
+            saved: settings.clone(),
+            settings,
             path,
             asking: None,
             understood: false,
             message: None,
+            symlinks: SymlinkStatus::check(false),
+            kind_changed: false,
         }
     }
 
     pub fn get(&self) -> &Settings {
         &self.settings
+    }
+
+    /// `true` una sola vez después de cambiar el tipo de enlace por defecto.
+    pub fn take_kind_changed(&mut self) -> bool {
+        std::mem::take(&mut self.kind_changed)
+    }
+
+    /// Guarda en disco si algo cambió desde la última vez.
+    fn persist(&mut self) -> Result<(), String> {
+        if self.settings == self.saved {
+            return Ok(());
+        }
+        let result = match &self.path {
+            Some(p) => self.settings.save(p).map_err(|e| e.to_string()),
+            None => Err("no se encontró %LOCALAPPDATA%".to_owned()),
+        };
+        if result.is_ok() {
+            self.saved = self.settings.clone();
+        }
+        result
     }
 
     /// Modo experto: sin ventanas de confirmación.
@@ -168,11 +220,7 @@ impl SettingsState {
 
     fn set(&mut self, t: Toggle, on: bool) {
         t.set(&mut self.settings, on);
-        let saved = match &self.path {
-            Some(p) => self.settings.save(p).map_err(|e| e.to_string()),
-            None => Err("no se encontró %LOCALAPPDATA%".to_owned()),
-        };
-        self.message = Some(match saved {
+        self.message = Some(match self.persist() {
             Err(e) => (
                 RED,
                 format!("❌ No se pudo guardar el ajuste ({e}). Vale solo hasta cerrar PathShift."),
@@ -195,8 +243,94 @@ impl SettingsState {
 
 pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
     ui.heading("Configuración");
-    ui.add_space(12.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(12.0);
+            symlink_section(ui, st);
+            ui.add_space(16.0);
+            defaults_section(ui, st);
+            ui.add_space(16.0);
+            expert_section(ui, st);
+        });
+    confirm_window(ui.ctx(), st);
+}
 
+fn symlink_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    ui.strong("Permiso para crear symlinks");
+    ui.weak("Junction no necesita nada de esto. Symlink necesita una de las dos cosas.");
+    ui.add_space(4.0);
+    let s = &st.symlinks;
+    let row = |ui: &mut egui::Ui, ok: bool, yes: &str, no: &str| {
+        if ok {
+            ui.colored_label(GREEN, format!("✔ {yes}"));
+        } else {
+            ui.colored_label(YELLOW, format!("✖ {no}"));
+        }
+    };
+    row(ui, s.developer_mode, "Modo de desarrollador: activo", "Modo de desarrollador: desactivado");
+    row(
+        ui,
+        s.admin,
+        "PathShift está abierto como administrador",
+        "PathShift no está abierto como administrador",
+    );
+    if s.can_create {
+        ui.colored_label(GREEN, "✔ Se pueden crear symlinks.");
+    } else {
+        ui.colored_label(RED, "✖ Ahora mismo NO se pueden crear symlinks (usa Junction).");
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui
+            .button("⚙ Abrir Modo de desarrollador en Windows")
+            .on_hover_text("Configuración de Windows > Sistema > Para programadores.")
+            .clicked()
+        {
+            if let Err(e) = detector::open_developer_settings() {
+                st.message = Some((RED, format!("❌ No se pudo abrir la configuración: {e}")));
+            }
+        }
+        if ui.button("🔄 Volver a comprobar").clicked() {
+            st.symlinks = SymlinkStatus::check(true);
+        }
+    });
+    if !st.symlinks.developer_mode && !st.symlinks.admin {
+        ui.add_space(4.0);
+        ui.weak(
+            "Sin Modo de desarrollador: cierra PathShift y ábrelo con clic derecho > \
+             «Ejecutar como administrador». Ojo: como administrador no se ven las unidades \
+             de red ni las letras creadas con «subst» sin permisos de administrador.",
+        );
+    }
+}
+
+fn defaults_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    ui.strong("Valores por defecto");
+    ui.add_space(4.0);
+    if path_row(
+        ui,
+        "Carpeta de destino:",
+        "Al elegir una carpeta a mover, la «Nueva ubicación» se rellena con esta carpeta \
+         + el nombre de la carpeta. Déjalo vacío para no proponer nada.",
+        &mut st.settings.default_dest,
+        r"D:\AppData",
+    ) {
+        if let Some(p) = pick_folder("Carpeta de destino por defecto", &st.settings.default_dest) {
+            st.settings.default_dest = p.display().to_string();
+        }
+    }
+    let before = st.settings.default_kind;
+    kind_selector(ui, &mut st.settings.default_kind, |k| k != LinkKind::Hardlink);
+    if st.settings.default_kind != before {
+        st.kind_changed = true;
+    }
+    if let Err(e) = st.persist() {
+        st.message = Some((RED, format!("❌ No se pudo guardar el ajuste ({e}).")));
+    }
+}
+
+fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     ui.strong("Modo experto");
     ui.add_space(4.0);
     if st.settings.expert {
@@ -224,11 +358,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
         ui.add_space(6.0);
         ui.colored_label(*color, msg);
     }
-
-    ui.add_space(16.0);
-    ui.weak("Más ajustes (modo de desarrollador, carpeta y tipo por defecto) llegarán pronto.");
-
-    confirm_window(ui.ctx(), st);
 }
 
 fn ask(st: &mut SettingsState, t: Toggle) {

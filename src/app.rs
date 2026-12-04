@@ -45,11 +45,14 @@ impl PathShiftApp {
         if let Ok(j) = &journal {
             manager.refresh(j);
         }
+        let settings = ui::settings::SettingsState::load();
+        let mut create_link = ui::create_link::CreateLinkState::default();
+        create_link.set_default_kind(settings.get().default_kind);
         Self {
             tab: Tab::CreateLink,
-            create_link: Default::default(),
+            create_link,
             manager,
-            settings: ui::settings::SettingsState::load(),
+            settings,
             journal,
             revert: None,
             revert_msg: None,
@@ -218,6 +221,9 @@ impl eframe::App for PathShiftApp {
         self.health_banner(ctx);
 
         let journal = self.journal.as_ref().ok();
+        if self.settings.take_kind_changed() {
+            self.create_link.set_default_kind(self.settings.get().default_kind);
+        }
         let cfg = self.settings.get().clone();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, &cfg),

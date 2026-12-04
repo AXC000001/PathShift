@@ -152,7 +152,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     };
     if ops.is_empty() {
         ui.weak(
-            "Todavía no hay nada. Usa «Crear enlace → Mover y enlazar», o busca enlaces \
+            "Todavía no hay nada. Usa «Crear enlace > Mover y enlazar», o busca enlaces \
              que ya tengas.",
         );
         return;

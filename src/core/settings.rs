@@ -6,8 +6,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+use super::LinkKind;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// Carpeta donde proponer la «Nueva ubicación» (vacío = ninguna).
+    #[serde(default)]
+    pub default_dest: String,
+    /// Tipo de enlace con el que arranca «Crear enlace».
+    #[serde(default = "default_kind")]
+    pub default_kind: LinkKind,
     /// «Modo experto»: sin ventanas de confirmación. Las protecciones del motor
     /// (rutas prohibidas, journal, rollback, Papelera) siguen activas.
     #[serde(default)]
@@ -24,7 +32,34 @@ pub struct Settings {
     pub allow_program_dirs: bool,
 }
 
+/// Junction: funciona sin Modo de desarrollador ni administrador.
+fn default_kind() -> LinkKind {
+    LinkKind::Junction
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_dest: String::new(),
+            default_kind: default_kind(),
+            expert: false,
+            one_click: false,
+            permanent_delete: false,
+            allow_program_dirs: false,
+        }
+    }
+}
+
 impl Settings {
+    /// Nueva ubicación propuesta para mover `source`: carpeta por defecto + nombre.
+    pub fn suggest_dest(&self, source: &Path) -> Option<PathBuf> {
+        let root = self.default_dest.trim();
+        if root.is_empty() {
+            return None;
+        }
+        Some(Path::new(root).join(source.file_name()?))
+    }
+
     // Las opciones peligrosas solo cuentan con el modo experto activo.
     pub fn one_click(&self) -> bool {
         self.expert && self.one_click
@@ -89,10 +124,31 @@ mod tests {
             one_click: true,
             permanent_delete: true,
             allow_program_dirs: true,
+            ..Default::default()
         };
         assert!(!s.one_click() && !s.permanent_delete() && !s.preflight().allow_program_dirs);
         s.expert = true;
         assert!(s.one_click() && s.permanent_delete() && s.preflight().allow_program_dirs);
+    }
+
+    #[test]
+    fn old_settings_file_gets_new_defaults() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"expert": true}"#).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.expert);
+        assert_eq!(s.default_kind, LinkKind::Junction);
+        assert!(s.default_dest.is_empty());
+    }
+
+    #[test]
+    fn suggest_dest_joins_folder_name() {
+        let mut s = Settings::default();
+        let src = Path::new(r"C:\Users\X\AppData\Roaming\Discord");
+        assert_eq!(s.suggest_dest(src), None);
+        s.default_dest = r"D:\AppData ".into();
+        assert_eq!(s.suggest_dest(src), Some(PathBuf::from(r"D:\AppData\Discord")));
     }
 
     #[test]
