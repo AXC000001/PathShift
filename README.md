@@ -2,7 +2,7 @@
 
 # PathShift
 
-*[English version](README.en.md)*
+*[English version](README.en.md)* · 🤖 **Programado con IA** ([Créditos](#créditos))
 
 App de escritorio para **Windows 11** que gestiona enlaces de carpeta (symlinks,
 junctions y hardlinks). Su uso principal es **mover carpetas pesadas** (por
@@ -81,6 +81,17 @@ cargo test
 ```
 
 El icono se genera con `assets/make-icon.ps1`.
+
+## Créditos
+
+> 🤖 **Programado con IA.** Todo el código de PathShift lo escribió
+> **Claude** (modelo de IA de [Anthropic](https://www.anthropic.com)).
+
+- **Idea, diseño, decisiones y pruebas reales**: [JosueXSwat](https://github.com/JosueXSwat)
+- **Programación**: Claude (Anthropic), con [Claude Code](https://claude.com/claude-code)
+
+Cada función se probó en un Windows real antes de darla por terminada. Aun así,
+revisa el código si vas a depender de él: está abierto justamente para eso.
 
 ## Licencia
 
