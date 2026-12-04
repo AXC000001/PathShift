@@ -91,6 +91,16 @@ usuario confirme.
    - Deshacer copia desde el DESTINO (datos más recientes), nunca restaura el `.bak`.
    - Todo borrado de respaldos va a la Papelera (`safe_fs::recycle_owned`, solo
      `*.pathshift-bak` / `*.pathshift-old`).
-6. Gestionar: detectar enlaces rotos fuera del journal, quitar operaciones de la lista
-7. Analizar
-8. Configuración (Developer Mode, disco por defecto)
+6. Vigilar y reparar enlaces (prioridad del usuario):
+   - Detectar: revisar al abrir los enlaces registrados (ok / roto / disco
+     desconectado) y avisar; "Buscar enlaces" en carpetas para registrar los que
+     no creó PathShift.
+   - Reparar: guardar el nº de serie del volumen destino al mover; si cambia la
+     letra (A: -> X:), encontrar el volumen por serie y rehacer SOLO el enlace.
+     Si el disco no está conectado: avisar y no tocar nada.
+   - Prevenir (paso aparte, opcional): enlace a `\\?\Volume{GUID}\...` en vez de
+     a la letra; probar compatibilidad con apps antes de ofrecerlo.
+7. Configuración (Developer Mode, carpeta destino por defecto, tipo por defecto)
+
+Descartado por decisión del usuario: pestaña «Analizar» (ranking de tamaños);
+para eso existen WizTree/WinDirStat.

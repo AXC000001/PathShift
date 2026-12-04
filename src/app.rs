@@ -16,7 +16,6 @@ pub fn lock(journal: &SharedJournal) -> MutexGuard<'_, Journal> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     CreateLink,
-    Analyzer,
     Manager,
     Settings,
 }
@@ -172,7 +171,6 @@ impl eframe::App for PathShiftApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::CreateLink, "🔗 Crear enlace");
-                ui.selectable_value(&mut self.tab, Tab::Analyzer, "📊 Analizar");
                 ui.selectable_value(&mut self.tab, Tab::Manager, "🗂 Gestionar");
                 ui.selectable_value(&mut self.tab, Tab::Settings, "⚙ Configuración");
             });
@@ -183,7 +181,6 @@ impl eframe::App for PathShiftApp {
         let journal = self.journal.as_ref().ok();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal),
-            Tab::Analyzer => placeholder(ui, "Analizar"),
             Tab::Manager => ui::manager::show(ui, &mut self.manager, journal),
             Tab::Settings => placeholder(ui, "Configuración"),
         });
