@@ -5,7 +5,6 @@
 //! - Cada paso se apunta en el journal ANTES de hacerlo.
 //! - Si un paso falla, se revierte todo lo anterior.
 //! - La copia solo se borra cuando el original está de vuelta en su sitio.
-#![cfg_attr(not(test), allow(dead_code))] // se conecta a la UI en el paso 4b
 
 use std::fmt;
 use std::fs;

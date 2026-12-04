@@ -1,5 +1,4 @@
 //! Copia de carpetas que nunca entra en enlaces: los recrea como enlaces.
-#![cfg_attr(not(test), allow(dead_code))] // se conecta a la UI en el paso 4b
 
 use std::fs;
 use std::io;

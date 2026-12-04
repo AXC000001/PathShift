@@ -4,6 +4,7 @@ use eframe::egui;
 
 use super::move_link::{self, MoveState};
 use super::{GREEN, RED, YELLOW};
+use crate::app::SharedJournal;
 use crate::core::{self, LinkError, LinkKind};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,14 @@ pub struct CreateLinkState {
     link_only: LinkOnlyState,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut CreateLinkState) {
+impl CreateLinkState {
+    /// Hay una operación en curso que no debe interrumpirse.
+    pub fn is_busy(&self) -> bool {
+        self.move_state.is_running()
+    }
+}
+
+pub fn show(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&SharedJournal>) {
     ui.heading("Crear enlace");
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -32,7 +40,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut CreateLinkState) {
     ui.separator();
     ui.add_space(4.0);
     match st.mode {
-        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state),
+        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal),
         Mode::LinkOnly => show_link_only(ui, &mut st.link_only),
     }
 }

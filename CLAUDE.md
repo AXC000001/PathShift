@@ -85,7 +85,8 @@ usuario confirme.
    - 4a motor - hecho (`core/copier.rs`, `core/journal.rs`, `core/mover.rs`; tests
      con fallo inyectado en cada paso y "apagón" + recuperación)
    - 4b UI: confirmación, barra de progreso, aviso de operaciones pendientes al abrir
-5. Deshacer
+     - hecho; probado de verdad C: -> A: con 200 MB (hash idéntico)
+5. Deshacer + «Liberar espacio» (mandar el `.bak` a la Papelera, doble confirmación)
 6. Gestionar (incluye detectar enlaces rotos)
 7. Analizar
 8. Configuración (Developer Mode, disco por defecto)

@@ -2,7 +2,6 @@
 //!
 //! Se escribe ANTES de cada paso, para que si la app o el PC se caen a mitad
 //! de una operación se pueda revertir al volver a abrir.
-#![cfg_attr(not(test), allow(dead_code))] // se conecta a la UI en el paso 4b
 
 use std::fs;
 use std::io;
@@ -90,6 +89,7 @@ impl Journal {
         Ok(Self { path, ops })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // la usará la pestaña «Gestionar»
     pub fn ops(&self) -> &[Operation] {
         &self.ops
     }

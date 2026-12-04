@@ -1,6 +1,17 @@
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+
 use eframe::egui;
 
-use crate::ui;
+use crate::core::journal::{Journal, Operation, Stage};
+use crate::core::mover;
+use crate::ui::{self, RED, YELLOW};
+
+/// Journal compartido entre la UI y los hilos que ejecutan operaciones.
+pub type SharedJournal = Arc<Mutex<Journal>>;
+
+pub fn lock(journal: &SharedJournal) -> MutexGuard<'_, Journal> {
+    journal.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -13,20 +24,148 @@ enum Tab {
 pub struct PathShiftApp {
     tab: Tab,
     create_link: ui::create_link::CreateLinkState,
+    /// Error en texto si no se pudo abrir (entonces no se permite mover nada).
+    journal: Result<SharedJournal, String>,
+    /// Reversión de una operación pendiente, corriendo en segundo plano.
+    revert: Option<mpsc::Receiver<Result<(), String>>>,
+    revert_msg: Option<(egui::Color32, String)>,
+    close_blocked: bool,
 }
 
 impl PathShiftApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        let journal = Journal::default_path()
+            .ok_or_else(|| "no se encontró la carpeta %LOCALAPPDATA%".to_owned())
+            .and_then(|path| Journal::open(path).map_err(|e| e.to_string()))
+            .map(|j| Arc::new(Mutex::new(j)));
         Self {
             tab: Tab::CreateLink,
             create_link: Default::default(),
+            journal,
+            revert: None,
+            revert_msg: None,
+            close_blocked: false,
         }
     }
+
+    fn busy(&self) -> bool {
+        self.create_link.is_busy() || self.revert.is_some()
+    }
+
+    /// Aviso de operaciones que quedaron a medias, con botón para revertirlas.
+    fn pending_banner(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.revert {
+            if let Ok(result) = rx.try_recv() {
+                self.revert = None;
+                self.revert_msg = Some(match result {
+                    Ok(()) => (ui::GREEN, "✅ Operación revertida: todo quedó como al principio.".into()),
+                    Err(e) => (RED, format!("❌ No se pudo revertir: {e}. No se borró nada.")),
+                });
+            }
+        }
+
+        let journal = match &self.journal {
+            Ok(j) => j.clone(),
+            Err(e) => {
+                let msg = format!(
+                    "❌ No se pudo abrir el registro de operaciones ({e}). \
+                     «Mover y enlazar» está desactivado por seguridad."
+                );
+                egui::TopBottomPanel::top("journal_error").show(ctx, |ui| {
+                    ui.colored_label(RED, msg);
+                });
+                return;
+            }
+        };
+        // Si hay una operación en marcha el journal está ocupado: no se muestra nada.
+        let pending: Vec<Operation> = match journal.try_lock() {
+            Ok(j) => j.incomplete().cloned().collect(),
+            Err(_) => Vec::new(),
+        };
+        let show_close_warning = self.close_blocked && self.busy();
+        if pending.is_empty() && self.revert_msg.is_none() && !show_close_warning {
+            return;
+        }
+
+        egui::TopBottomPanel::top("pending").show(ctx, |ui| {
+            ui.add_space(4.0);
+            if show_close_warning {
+                ui.colored_label(
+                    YELLOW,
+                    "⚠ Hay una operación en curso. Espera a que termine antes de cerrar PathShift.",
+                );
+            }
+            for op in &pending {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        YELLOW,
+                        format!(
+                            "⚠ Operación a medias: {}  ->  {} (se quedó en «{}»).",
+                            op.source.display(),
+                            op.dest.display(),
+                            op.stage.label()
+                        ),
+                    );
+                    let can_revert = self.revert.is_none() && !self.create_link.is_busy();
+                    let button = ui
+                        .add_enabled(can_revert, egui::Button::new("↩ Revertir"))
+                        .on_hover_text("Deja todo como estaba antes de empezar. No borra datos originales.");
+                    if button.clicked() {
+                        self.revert_msg = None;
+                        self.revert = Some(start_revert(ctx, journal.clone(), op.id));
+                    }
+                });
+                if op.stage == Stage::RollbackFailed {
+                    if let Some(err) = &op.error {
+                        ui.colored_label(RED, format!("   La reversión automática falló: {err}"));
+                    }
+                }
+            }
+            if self.revert.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Revirtiendo…");
+                });
+            }
+            let mut dismiss = false;
+            if let Some((color, msg)) = &self.revert_msg {
+                ui.horizontal(|ui| {
+                    ui.colored_label(*color, msg);
+                    dismiss = ui.small_button("✖").clicked();
+                });
+            }
+            if dismiss {
+                self.revert_msg = None;
+            }
+            ui.add_space(4.0);
+        });
+    }
+}
+
+fn start_revert(
+    ctx: &egui::Context,
+    journal: SharedJournal,
+    id: u64,
+) -> mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = mover::rollback_incomplete(&mut lock(&journal), id).map_err(|e| e.to_string());
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 impl eframe::App for PathShiftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // No dejar cerrar la ventana a mitad de una operación.
+        if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_blocked = true;
+        }
+
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -37,9 +176,11 @@ impl eframe::App for PathShiftApp {
             });
             ui.add_space(4.0);
         });
+        self.pending_banner(ctx);
 
+        let journal = self.journal.as_ref().ok();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link),
+            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal),
             Tab::Analyzer => placeholder(ui, "Analizar"),
             Tab::Manager => placeholder(ui, "Gestionar"),
             Tab::Settings => placeholder(ui, "Configuración"),
