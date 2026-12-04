@@ -63,13 +63,18 @@ usuario confirme.
 - Sin `fs_extra`: copiador propio (control de enlaces internos, progreso, verificación).
 - Sin `sysinfo` para bloqueos: Restart Manager API (`RmGetList`) vía crate `windows`.
 - Hardlinks solo funcionan en el mismo volumen: no sirven para mover a otro disco.
+- "Enlace" = `FileType::is_symlink()` (symlinks y junctions). Otros reparse points
+  (archivos de OneDrive solo en la nube) son datos del usuario, no enlaces.
+- Ojo: `Metadata::is_dir()` es `false` para symlinks/junctions de carpeta; para
+  saber si un enlace es de carpeta mirar `FILE_ATTRIBUTE_DIRECTORY` (0x10).
+- Los enlaces internos de una carpeta a mover se copian como enlaces, sin su contenido.
 - Las dependencias se añaden en el paso que las usa (cargo avisa de las no usadas).
 
 ## Orden de tareas
 
 1. Ventana + pestaña Crear enlace (symlink sobre carpeta existente) - hecho
 2. `safe_fs` + tests - hecho
-3. Preflight + modo simulación
+3. Preflight + modo simulación - hecho (`core/preflight.rs`, `ui/move_link.rs`)
 4. Mover y enlazar con journal
 5. Deshacer
 6. Gestionar (incluye detectar enlaces rotos)

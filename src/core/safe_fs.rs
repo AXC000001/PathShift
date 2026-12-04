@@ -4,6 +4,7 @@
 //! - `remove_link` solo borra enlaces (symlinks / junctions), nunca su contenido.
 //! - `remove_staging` solo borra carpetas temporales propias de la app y, si
 //!   encuentra un enlace dentro, quita el enlace sin entrar en él.
+//! - `remove_empty_dir` solo borra carpetas reales vacías.
 #![allow(clippy::disallowed_methods)]
 
 use std::fmt;
@@ -12,11 +13,7 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
 /// Sufijo de las copias en curso; solo esas carpetas puede borrar `remove_staging`.
-#[allow(dead_code)] // se usa en el paso "Mover y enlazar"
 pub const STAGING_SUFFIX: &str = ".pathshift-partial";
 
 #[derive(Debug)]
@@ -48,10 +45,12 @@ impl From<io::Error> for SafeFsError {
     }
 }
 
-/// `true` si `path` es un symlink o junction (no sigue el enlace).
+/// `true` si `path` es un symlink o una junction (no sigue el enlace).
+///
+/// Otros reparse points (p. ej. archivos de OneDrive que solo están en la nube)
+/// NO cuentan como enlace: son datos del usuario.
 pub fn is_link(path: &Path) -> io::Result<bool> {
-    let attrs = fs::symlink_metadata(path)?.file_attributes();
-    Ok(attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    Ok(fs::symlink_metadata(path)?.file_type().is_symlink())
 }
 
 /// Borra el enlace `path` sin tocar aquello a lo que apunta.
@@ -61,6 +60,15 @@ pub fn remove_link(path: &Path) -> Result<(), SafeFsError> {
         return Err(SafeFsError::NotALink(path.to_path_buf()));
     }
     remove_entry_no_follow(path)?;
+    Ok(())
+}
+
+/// Borra una carpeta real solo si está vacía (si no, falla sin tocar nada).
+pub fn remove_empty_dir(path: &Path) -> Result<(), SafeFsError> {
+    if is_link(path)? {
+        return Err(SafeFsError::Io(io::Error::other("es un enlace, no una carpeta")));
+    }
+    fs::remove_dir(path)?;
     Ok(())
 }
 
@@ -79,8 +87,10 @@ pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
 
 /// Borra una sola entrada. Si es un enlace, borra solo el enlace.
 fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
-    let attrs = fs::symlink_metadata(path)?.file_attributes();
-    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    // Ojo: `Metadata::is_dir()` es `false` para symlinks/junctions de carpeta,
+    // así que se mira el atributo de Windows directamente.
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    if fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
         // Para symlinks de carpeta y junctions, RemoveDirectory quita solo el enlace.
         fs::remove_dir(path)
     } else {
@@ -91,10 +101,8 @@ fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
 /// Borrado recursivo que nunca entra en enlaces: los quita como entradas.
 #[allow(dead_code)] // se usa en el paso "Mover y enlazar"
 fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
-    let attrs = fs::symlink_metadata(path)?.file_attributes();
-    let is_real_dir =
-        attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0;
-    if is_real_dir {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
         for entry in fs::read_dir(path)? {
             remove_tree_no_follow(&entry?.path())?;
         }
@@ -103,43 +111,49 @@ fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_util {
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).
-    struct TempDir(PathBuf);
+    pub struct TempDir(PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let p = std::env::temp_dir().join(format!(
                 "pathshift-test-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
-            fs::create_dir_all(&p).unwrap();
+            std::fs::create_dir_all(&p).unwrap();
             TempDir(p)
         }
-        fn path(&self) -> &Path {
+        pub fn path(&self) -> &Path {
             &self.0
         }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = remove_tree_no_follow(&self.0);
+            let _ = super::remove_tree_no_follow(&self.0);
         }
     }
 
     /// Carpeta con un archivo "valioso" que ningún borrado debe tocar.
-    fn precious_dir(root: &Path) -> (PathBuf, PathBuf) {
+    pub fn precious_dir(root: &Path) -> (PathBuf, PathBuf) {
         let dir = root.join("datos-reales");
-        fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
         let file = dir.join("importante.txt");
-        fs::write(&file, b"no me borres").unwrap();
+        std::fs::write(&file, b"no me borres").unwrap();
         (dir, file)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_util::{precious_dir, TempDir};
+    use super::*;
 
     #[test]
     fn remove_link_refuses_real_dir() {
@@ -170,6 +184,14 @@ mod tests {
 
         assert!(fs::symlink_metadata(&link).is_err(), "el enlace debe desaparecer");
         assert_eq!(fs::read(&file).unwrap(), b"no me borres");
+    }
+
+    #[test]
+    fn remove_empty_dir_refuses_non_empty() {
+        let tmp = TempDir::new();
+        let (dir, file) = precious_dir(tmp.path());
+        assert!(remove_empty_dir(&dir).is_err());
+        assert!(file.exists());
     }
 
     #[test]

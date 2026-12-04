@@ -1,0 +1,578 @@
+//! Paso 0 de "Mover y enlazar": comprobaciones de SOLO LECTURA.
+//!
+//! Produce un `Plan`. La simulación lo muestra tal cual y la ejecución
+//! (próximo paso) ejecutará exactamente esos pasos. Aquí no se escribe nada.
+
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use walkdir::WalkDir;
+
+use super::{detector, human_bytes, safe_fs, LinkKind};
+
+/// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
+pub const BACKUP_SUFFIX: &str = ".pathshift-bak";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
+    Ok,
+    Warn,
+    Block,
+}
+
+#[derive(Debug)]
+pub struct Check {
+    pub level: Level,
+    pub msg: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub bytes: u64,
+    pub files: u64,
+    pub dirs: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub checks: Vec<Check>,
+    /// Pasos que se ejecutarían, en orden. Vacío si algo bloquea.
+    pub steps: Vec<String>,
+    pub scan: Option<Scan>,
+}
+
+impl Plan {
+    pub fn can_execute(&self) -> bool {
+        !self.checks.iter().any(|c| c.level == Level::Block)
+    }
+    fn push(&mut self, level: Level, msg: impl Into<String>) {
+        self.checks.push(Check {
+            level,
+            msg: msg.into(),
+        });
+    }
+    fn ok(&mut self, msg: impl Into<String>) {
+        self.push(Level::Ok, msg);
+    }
+    fn warn(&mut self, msg: impl Into<String>) {
+        self.push(Level::Warn, msg);
+    }
+    fn block(&mut self, msg: impl Into<String>) {
+        self.push(Level::Block, msg);
+    }
+}
+
+/// Revisa todo lo necesario para mover `source` a `dest` y enlazar, sin tocar nada.
+/// `progress` cuenta los archivos analizados (para mostrar avance en la UI).
+pub fn build_plan(source: &Path, dest: &Path, kind: LinkKind, progress: &AtomicU64) -> Plan {
+    let mut plan = Plan::default();
+
+    let (Some(source), Some(dest)) = (full_path(source), full_path(dest)) else {
+        plan.block(r"Las rutas deben ser completas, con letra de unidad (ej: C:\..., D:\...).");
+        return plan;
+    };
+    if source.parent().is_none() || dest.parent().is_none() {
+        plan.block("No se puede usar la raíz de una unidad como origen o destino.");
+        return plan;
+    }
+
+    let protected = protected_paths();
+    for (role, path) in [("origen", &source), ("destino", &dest)] {
+        if let Some(hit) = protected_hit(path, &protected) {
+            plan.block(format!(
+                "El {role} toca una carpeta protegida del sistema ({}). \
+                 Elige la carpeta concreta de una aplicación.",
+                hit.display()
+            ));
+        }
+    }
+    if same_path(&source, &dest) || is_inside(&dest, &source) || is_inside(&source, &dest) {
+        plan.block("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.");
+    }
+
+    let source_ok = check_source(&mut plan, &source);
+    let dest_anchor = check_dest(&mut plan, &dest);
+    check_kind(&mut plan, kind);
+
+    let same_volume = volume(&source) == volume(&dest);
+    if same_volume {
+        plan.warn(
+            "Origen y destino están en el mismo disco: se moverá al instante, \
+             pero no se liberará espacio.",
+        );
+    }
+
+    if source_ok {
+        let scan = scan_source(&mut plan, &source, progress);
+        if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
+            check_space(&mut plan, anchor, scan.bytes);
+        }
+        plan.scan = Some(scan);
+    }
+
+    plan.warn(
+        "Cierra la aplicación que usa esta carpeta antes de mover \
+         (la detección automática de procesos llegará más adelante).",
+    );
+
+    if plan.can_execute() {
+        plan.steps = build_steps(
+            &source,
+            &dest,
+            kind,
+            same_volume,
+            plan.scan.as_ref(),
+            dest_anchor.as_deref(),
+        );
+    }
+    plan
+}
+
+fn check_source(plan: &mut Plan, source: &Path) -> bool {
+    let meta = match fs::symlink_metadata(source) {
+        Ok(m) => m,
+        Err(_) => {
+            plan.block(format!("El origen {} no existe.", source.display()));
+            return false;
+        }
+    };
+    if meta.file_type().is_symlink() {
+        plan.block(format!(
+            "El origen {} ya es un enlace (¿ya se movió antes?).",
+            source.display()
+        ));
+        return false;
+    }
+    if !meta.is_dir() {
+        plan.block("El origen es un archivo; por ahora solo se pueden mover carpetas.");
+        return false;
+    }
+    let bak = with_suffix(source, BACKUP_SUFFIX);
+    if fs::symlink_metadata(&bak).is_ok() {
+        plan.block(format!(
+            "Ya existe {} de una operación anterior. Revísalo antes de continuar.",
+            bak.display()
+        ));
+    }
+    plan.ok(format!("Origen: {} es una carpeta real.", source.display()));
+    true
+}
+
+/// Devuelve la carpeta existente más cercana al destino (para medir espacio libre).
+fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(dest).is_ok() {
+        plan.block(format!(
+            "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.",
+            dest.display()
+        ));
+        return None;
+    }
+    let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
+    if fs::symlink_metadata(&staging).is_ok() {
+        plan.block(format!(
+            "Ya existe {} de una copia anterior. Revísalo antes de continuar.",
+            staging.display()
+        ));
+    }
+    let Some(anchor) = dest
+        .ancestors()
+        .skip(1)
+        .find(|a| fs::symlink_metadata(a).is_ok())
+    else {
+        plan.block("La unidad de destino no existe.");
+        return None;
+    };
+    if !anchor.is_dir() {
+        plan.block(format!("{} no es una carpeta.", anchor.display()));
+        return None;
+    }
+    plan.ok(format!("Destino: {} está libre.", dest.display()));
+    Some(anchor.to_path_buf())
+}
+
+fn check_kind(plan: &mut Plan, kind: LinkKind) {
+    match kind {
+        LinkKind::Hardlink => plan.block(
+            "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.",
+        ),
+        LinkKind::Symlink if !detector::can_create_symlinks() => plan.block(
+            "Sin permiso para crear symlinks: activa Developer Mode o abre PathShift como \
+             administrador. (Junction funciona sin permisos.)",
+        ),
+        LinkKind::Symlink => plan.ok("Permiso para crear symlinks: sí."),
+        LinkKind::Junction => plan.ok("Junction: no requiere permisos especiales."),
+    }
+}
+
+fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
+    let mut scan = Scan::default();
+    let mut links = Vec::new();
+    let mut unreadable = Vec::new();
+
+    // follow_links(false): nunca se entra en enlaces internos.
+    for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                unreadable.push(e.path().unwrap_or(source).to_path_buf());
+                continue;
+            }
+        };
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            links.push(entry.path().to_path_buf());
+        } else if ft.is_dir() {
+            scan.dirs += 1;
+        } else {
+            scan.files += 1;
+            match entry.metadata() {
+                Ok(m) => scan.bytes += m.len(),
+                Err(_) => unreadable.push(entry.path().to_path_buf()),
+            }
+            progress.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    if let Some(first) = unreadable.first() {
+        plan.block(format!(
+            "No se pudieron leer {} elementos (p. ej. {}). Cierra la aplicación que los usa \
+             o abre PathShift como administrador.",
+            unreadable.len(),
+            first.display()
+        ));
+    } else {
+        plan.ok(format!(
+            "Se pudo leer todo: {} archivos, {}.",
+            scan.files,
+            human_bytes(scan.bytes)
+        ));
+    }
+    if let Some(first) = links.first() {
+        plan.warn(format!(
+            "Contiene {} enlaces internos (p. ej. {}). Se copiarán como enlaces, \
+             sin copiar su contenido.",
+            links.len(),
+            first.display()
+        ));
+    }
+    scan
+}
+
+fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
+    let needed = bytes + bytes / 10;
+    match free_space(anchor) {
+        Some(free) if free >= needed => plan.ok(format!(
+            "Espacio libre en destino: {} (se necesitan {}).",
+            human_bytes(free),
+            human_bytes(needed)
+        )),
+        Some(free) => plan.block(format!(
+            "Espacio insuficiente en destino: hay {}, se necesitan {}.",
+            human_bytes(free),
+            human_bytes(needed)
+        )),
+        None => plan.warn("No se pudo comprobar el espacio libre del destino."),
+    }
+}
+
+fn build_steps(
+    source: &Path,
+    dest: &Path,
+    kind: LinkKind,
+    same_volume: bool,
+    scan: Option<&Scan>,
+    anchor: Option<&Path>,
+) -> Vec<String> {
+    let mut steps = Vec::new();
+    if let (Some(parent), Some(anchor)) = (dest.parent(), anchor) {
+        if !same_path(parent, anchor) {
+            steps.push(format!("Crear la carpeta {}", parent.display()));
+        }
+    }
+    let link_step = format!(
+        "Crear un {} en {} que apunte a {}",
+        kind.name(),
+        source.display(),
+        dest.display()
+    );
+    if same_volume {
+        steps.push(format!(
+            "Renombrar {} -> {} (mismo disco: instantáneo, no se copia nada)",
+            source.display(),
+            dest.display()
+        ));
+        steps.push(link_step);
+        steps.push(
+            "Verificar que el enlace funciona; si falla, quitar el enlace y deshacer el renombrado"
+                .into(),
+        );
+    } else {
+        let (files, bytes) = scan.map_or((0, 0), |s| (s.files, s.bytes));
+        let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
+        let bak = with_suffix(source, BACKUP_SUFFIX);
+        steps.push(format!(
+            "Copiar {files} archivos ({}) a {}",
+            human_bytes(bytes),
+            staging.display()
+        ));
+        steps.push("Verificar la copia (número de archivos y bytes)".into());
+        steps.push(format!("Renombrar la copia a {}", dest.display()));
+        steps.push(format!(
+            "Apartar el original: {} -> {}",
+            source.display(),
+            bak.display()
+        ));
+        steps.push(link_step);
+        steps.push(
+            "Verificar que el enlace funciona; si falla, quitarlo y restaurar el original".into(),
+        );
+        steps.push(format!(
+            "El original queda en {} hasta que pulses «Liberar espacio» (liberará {}).",
+            bak.display(),
+            human_bytes(bytes)
+        ));
+    }
+    steps
+}
+
+// ---------- Rutas ----------
+
+/// Ruta absoluta normalizada; solo se aceptan rutas con letra de unidad (C:\...).
+fn full_path(p: &Path) -> Option<PathBuf> {
+    let has_drive = matches!(
+        p.components().next(),
+        Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_))
+    );
+    if !has_drive || !p.is_absolute() {
+        return None;
+    }
+    std::path::absolute(p).ok()
+}
+
+/// Componentes en minúsculas: Windows no distingue mayúsculas en rutas.
+fn key(p: &Path) -> Vec<String> {
+    p.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    key(a) == key(b)
+}
+
+/// `true` si `child` está estrictamente dentro de `parent` (por componentes).
+fn is_inside(child: &Path, parent: &Path) -> bool {
+    let (c, p) = (key(child), key(parent));
+    c.len() > p.len() && c.starts_with(&p)
+}
+
+fn volume(p: &Path) -> String {
+    key(p).into_iter().next().unwrap_or_default()
+}
+
+fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+    let mut name = p.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    p.with_file_name(name)
+}
+
+fn free_space(path: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` es UTF-16 terminado en 0; los punteros de salida son válidos o nulos.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+// ---------- Lista negra ----------
+
+struct Protected {
+    path: PathBuf,
+    /// `true`: también todo lo que haya dentro. `false`: solo la carpeta exacta.
+    tree: bool,
+}
+
+fn protected_paths() -> Vec<Protected> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let mut list = Vec::new();
+    for k in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ] {
+        if let Some(path) = env(k) {
+            list.push(Protected { path, tree: true });
+        }
+    }
+    for k in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP"] {
+        if let Some(path) = env(k) {
+            list.push(Protected { path, tree: false });
+        }
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        if let Some(appdata) = local.parent() {
+            list.push(Protected {
+                path: appdata.to_path_buf(),
+                tree: false,
+            });
+            list.push(Protected {
+                path: appdata.join("LocalLow"),
+                tree: false,
+            });
+        }
+        // Apps de la Microsoft Store: no toleran enlaces.
+        list.push(Protected {
+            path: local.join("Packages"),
+            tree: true,
+        });
+        list.push(Protected {
+            path: local.join("PathShift"),
+            tree: true,
+        });
+    }
+    list
+}
+
+/// Bloquea la ruta exacta, lo de dentro (si `tree`) y cualquier carpeta que
+/// contenga una ruta protegida (p. ej. `C:\Users` contiene el perfil).
+fn protected_hit<'a>(p: &Path, list: &'a [Protected]) -> Option<&'a Path> {
+    list.iter()
+        .find(|x| same_path(p, &x.path) || (x.tree && is_inside(p, &x.path)) || is_inside(&x.path, p))
+        .map(|x| x.path.as_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+
+    fn plan(src: &Path, dst: &Path, kind: LinkKind) -> Plan {
+        build_plan(src, dst, kind, &AtomicU64::new(0))
+    }
+
+    fn blocked_with(plan: &Plan, needle: &str) -> bool {
+        plan.checks
+            .iter()
+            .any(|c| c.level == Level::Block && c.msg.contains(needle))
+    }
+
+    #[test]
+    fn inside_is_by_component_and_case_insensitive() {
+        assert!(is_inside(Path::new(r"C:\Users\X\AppData"), Path::new(r"c:\users")));
+        assert!(!is_inside(Path::new(r"C:\ab"), Path::new(r"C:\a")));
+        assert!(!is_inside(Path::new(r"C:\a"), Path::new(r"C:\a\")));
+        assert!(same_path(Path::new(r"C:\a\"), Path::new(r"c:\A")));
+    }
+
+    #[test]
+    fn protected_blocks_exact_ancestor_and_tree() {
+        let list = vec![
+            Protected {
+                path: r"C:\Users\X".into(),
+                tree: false,
+            },
+            Protected {
+                path: r"C:\Windows".into(),
+                tree: true,
+            },
+        ];
+        assert!(protected_hit(Path::new(r"C:\Users\X"), &list).is_some());
+        assert!(protected_hit(Path::new(r"C:\Users"), &list).is_some());
+        assert!(protected_hit(Path::new(r"C:\Windows\System32"), &list).is_some());
+        assert!(protected_hit(Path::new(r"C:\Users\X\AppData\Roaming\Discord"), &list).is_none());
+        assert!(protected_hit(Path::new(r"D:\Juegos"), &list).is_none());
+    }
+
+    #[test]
+    fn real_user_profile_is_blocked() {
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let pl = plan(&profile, Path::new(r"A:\perfil-movido"), LinkKind::Junction);
+        assert!(blocked_with(&pl, "protegida"), "{:?}", pl.checks);
+    }
+
+    #[test]
+    fn relative_paths_are_blocked() {
+        let pl = plan(Path::new("carpeta"), Path::new(r"D:\x"), LinkKind::Junction);
+        assert!(blocked_with(&pl, "completas"));
+    }
+
+    #[test]
+    fn blocks_missing_source_and_existing_dest() {
+        let tmp = TempDir::new();
+        let (existing, _) = precious_dir(tmp.path());
+        let pl = plan(&tmp.path().join("no-existe"), &existing, LinkKind::Junction);
+        assert!(blocked_with(&pl, "no existe"));
+        assert!(blocked_with(&pl, "ya existe"));
+        assert!(pl.steps.is_empty());
+    }
+
+    #[test]
+    fn blocks_source_that_is_already_a_link() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let link = tmp.path().join("enlace");
+        junction::create(&dir, &link).unwrap();
+        let pl = plan(&link, &tmp.path().join("nuevo"), LinkKind::Junction);
+        assert!(blocked_with(&pl, "ya es un enlace"));
+    }
+
+    #[test]
+    fn blocks_nested_paths() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let pl = plan(&dir, &dir.join("dentro"), LinkKind::Junction);
+        assert!(blocked_with(&pl, "uno dentro del otro"));
+    }
+
+    #[test]
+    fn blocks_hardlink_for_folders() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let pl = plan(&dir, &tmp.path().join("nuevo"), LinkKind::Hardlink);
+        assert!(blocked_with(&pl, "Hardlink"));
+    }
+
+    #[test]
+    fn valid_plan_is_read_only_and_complete() {
+        let tmp = TempDir::new();
+        let (outside, _) = precious_dir(tmp.path());
+        let src = tmp.path().join("App");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"12345").unwrap();
+        fs::write(src.join("sub").join("b.bin"), b"678").unwrap();
+        junction::create(&outside, src.join("sub").join("enlace")).unwrap();
+        let dst = tmp.path().join("nuevo").join("App");
+
+        let pl = plan(&src, &dst, LinkKind::Junction);
+
+        assert!(pl.can_execute(), "{:?}", pl.checks);
+        let scan = pl.scan.as_ref().unwrap();
+        assert_eq!((scan.files, scan.dirs, scan.bytes), (2, 1, 8));
+        let warns: Vec<_> = pl.checks.iter().filter(|c| c.level == Level::Warn).collect();
+        assert!(warns.iter().any(|c| c.msg.contains("enlaces internos")));
+        assert!(warns.iter().any(|c| c.msg.contains("mismo disco")));
+        assert!(pl.steps[0].contains("Crear la carpeta"));
+        assert!(pl.steps.iter().any(|s| s.contains("Renombrar")));
+        // Solo lectura: nada cambió en disco.
+        assert!(src.join("a.txt").exists());
+        assert!(fs::symlink_metadata(&dst).is_err());
+        assert!(fs::symlink_metadata(dst.parent().unwrap()).is_err());
+    }
+}

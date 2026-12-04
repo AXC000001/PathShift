@@ -2335,6 +2335,8 @@ dependencies = [
  "eframe",
  "junction",
  "rfd",
+ "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

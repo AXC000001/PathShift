@@ -1,3 +1,5 @@
+pub mod detector;
+pub mod preflight;
 pub mod safe_fs;
 pub mod symlink;
 
@@ -24,6 +26,15 @@ impl LinkKind {
             LinkKind::Symlink => "⭐ Symlink",
             LinkKind::Junction => "Junction",
             LinkKind::Hardlink => "Hardlink",
+        }
+    }
+
+    /// Nombre en minúsculas, sin icono, para usar dentro de frases.
+    pub fn name(self) -> &'static str {
+        match self {
+            LinkKind::Symlink => "symlink",
+            LinkKind::Junction => "junction",
+            LinkKind::Hardlink => "hardlink",
         }
     }
 
@@ -88,6 +99,22 @@ impl From<io::Error> for LinkError {
         } else {
             LinkError::Io(e)
         }
+    }
+}
+
+/// Tamaño legible: 1536 -> "1.5 KB".
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
