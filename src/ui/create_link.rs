@@ -5,6 +5,7 @@ use eframe::egui;
 use super::move_link::{self, MoveState};
 use super::{GREEN, RED, YELLOW};
 use crate::app::SharedJournal;
+use crate::core::settings::Settings;
 use crate::core::{self, LinkError, LinkKind};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub fn show(
     ui: &mut egui::Ui,
     st: &mut CreateLinkState,
     journal: Option<&SharedJournal>,
-    expert: bool,
+    cfg: &Settings,
 ) {
     ui.heading("Crear enlace");
     ui.add_space(6.0);
@@ -45,7 +46,7 @@ pub fn show(
     ui.separator();
     ui.add_space(4.0);
     match st.mode {
-        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal, expert),
+        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal, cfg),
         Mode::LinkOnly => show_link_only(ui, &mut st.link_only),
     }
 }

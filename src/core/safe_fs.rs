@@ -8,6 +8,8 @@
 //! - `recycle_owned` solo manda a la Papelera respaldos propios
 //!   (`*.pathshift-bak`, `*.pathshift-old`); nunca borra de forma definitiva sin
 //!   que Windows lo pregunte.
+//! - `delete_owned` (modo experto) borra para siempre, pero solo esos mismos
+//!   respaldos propios y sin entrar en enlaces.
 #![allow(clippy::disallowed_methods)]
 
 use std::fmt;
@@ -94,10 +96,8 @@ pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
     Ok(())
 }
 
-/// Manda a la Papelera un respaldo propio (`*.pathshift-bak` / `*.pathshift-old`).
-///
-/// Si no cabe en la Papelera, Windows avisa antes de borrarlo de forma definitiva.
-pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
+/// Solo los respaldos propios (`*.pathshift-bak` / `*.pathshift-old`), nunca un enlace.
+fn check_owned_backup(path: &Path) -> Result<(), SafeFsError> {
     let owned = path.file_name().is_some_and(|n| {
         let n = n.to_string_lossy();
         n.ends_with(BACKUP_SUFFIX) || n.ends_with(OLD_SUFFIX)
@@ -105,6 +105,31 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
     if !owned || is_link(path)? {
         return Err(SafeFsError::NotStaging(path.to_path_buf()));
     }
+    Ok(())
+}
+
+/// Se deshace de un respaldo propio: a la Papelera, o borrado definitivo si
+/// `permanent` (opción del modo experto). Mismas restricciones en ambos casos.
+pub fn dispose_owned(path: &Path, permanent: bool) -> Result<(), SafeFsError> {
+    if permanent {
+        delete_owned(path)
+    } else {
+        recycle_owned(path)
+    }
+}
+
+/// Borra para siempre un respaldo propio, sin entrar en enlaces internos.
+pub fn delete_owned(path: &Path) -> Result<(), SafeFsError> {
+    check_owned_backup(path)?;
+    remove_tree_no_follow(path)?;
+    Ok(())
+}
+
+/// Manda a la Papelera un respaldo propio (`*.pathshift-bak` / `*.pathshift-old`).
+///
+/// Si no cabe en la Papelera, Windows avisa antes de borrarlo de forma definitiva.
+pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
+    check_owned_backup(path)?;
     shell_recycle(path)?;
     if fs::symlink_metadata(path).is_ok() {
         return Err(SafeFsError::Io(io::Error::other(
@@ -268,6 +293,26 @@ mod tests {
         junction::create(&dir, &link).unwrap();
         assert!(matches!(recycle_owned(&link), Err(SafeFsError::NotStaging(_))));
         assert!(file.exists());
+    }
+
+    #[test]
+    fn delete_owned_only_deletes_own_backups_and_not_through_links() {
+        let tmp = TempDir::new();
+        let (dir, file) = precious_dir(tmp.path());
+        // Carpeta ajena y enlace con sufijo: se niega.
+        assert!(matches!(delete_owned(&dir), Err(SafeFsError::NotStaging(_))));
+        let link = tmp.path().join(format!("x{BACKUP_SUFFIX}"));
+        junction::create(&dir, &link).unwrap();
+        assert!(matches!(delete_owned(&link), Err(SafeFsError::NotStaging(_))));
+
+        // Respaldo propio con un enlace dentro: se borra, sin entrar en el enlace.
+        let bak = tmp.path().join(format!("App{BACKUP_SUFFIX}"));
+        fs::create_dir(&bak).unwrap();
+        fs::write(bak.join("viejo.txt"), b"copia").unwrap();
+        junction::create(&dir, bak.join("enlace-interno")).unwrap();
+        dispose_owned(&bak, true).unwrap();
+        assert!(fs::symlink_metadata(&bak).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"no me borres");
     }
 
     #[test]

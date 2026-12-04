@@ -13,6 +13,7 @@ use crate::app::{lock, SharedJournal};
 use crate::core::journal::Operation;
 use crate::core::mover::{self, MoveError};
 use crate::core::preflight::{self, with_suffix, Level, Plan, BACKUP_SUFFIX};
+use crate::core::settings::Settings;
 use crate::core::{count, human_bytes, LinkKind};
 
 #[derive(Default)]
@@ -39,6 +40,8 @@ struct Inputs {
     source: String,
     dest: String,
     kind: LinkKind,
+    /// Opciones del modo experto (si cambian, la simulación ya no vale).
+    opts: preflight::Options,
 }
 
 /// Simulación corriendo en segundo plano (analizar carpetas grandes tarda).
@@ -65,12 +68,20 @@ struct RunJob {
     same_volume: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, expert: bool) {
+pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, cfg: &Settings) {
     ui.weak(
         "Mueve una carpeta a otro disco y deja un enlace en su lugar, \
          para que las aplicaciones no noten el cambio.",
     );
-    ui.weak("Primero pulsa «Simular»: revisa todo sin tocar nada y te muestra el plan.");
+    if cfg.one_click() {
+        ui.colored_label(
+            YELLOW,
+            "⚡ Un clic: «Mover y enlazar» comprueba todo y mueve de una vez. «Simular» sigue \
+             disponible si quieres ver el plan antes.",
+        );
+    } else {
+        ui.weak("Primero pulsa «Simular»: revisa todo sin tocar nada y te muestra el plan.");
+    }
     ui.add_space(12.0);
 
     let editable = st.run.is_none();
@@ -120,6 +131,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         source: st.source.trim().to_owned(),
         dest: st.dest.trim().to_owned(),
         kind: st.kind,
+        opts: cfg.preflight(),
     };
     // Si cambió algo, la simulación anterior ya no vale.
     if st.result.as_ref().is_some_and(|(i, _)| *i != inputs) {
@@ -145,7 +157,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
             .result
             .as_ref()
             .and_then(|(i, plan)| plan.spec.as_ref().map(|spec| (i, plan, spec)));
-        let can_run = idle && journal.is_some() && runnable.is_some();
+        // En «un clic» no hace falta simular antes: el motor comprueba todo igual
+        // y, si algo bloquea, no toca nada y lo explica.
+        let one_click = cfg.one_click() && ready;
+        let can_run = idle && journal.is_some() && (runnable.is_some() || one_click);
         let run = egui::Button::new("📦 Mover y enlazar").min_size(egui::vec2(180.0, 34.0));
         let resp = ui
             .add_enabled(can_run, run)
@@ -155,16 +170,26 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
                 "Primero pulsa «Simular» y resuelve lo que salga en rojo."
             });
         if resp.clicked() {
-            if let Some((i, plan, spec)) = runnable {
-                let scan = plan.scan.as_ref();
-                st.confirm = Some(Confirm {
-                    inputs: i.clone(),
-                    files: scan.map_or(0, |s| s.files),
-                    bytes: scan.map_or(0, |s| s.bytes),
-                    same_volume: spec.same_volume,
+            st.confirm = Some(match runnable {
+                Some((i, plan, spec)) => {
+                    let scan = plan.scan.as_ref();
+                    Confirm {
+                        inputs: i.clone(),
+                        files: scan.map_or(0, |s| s.files),
+                        bytes: scan.map_or(0, |s| s.bytes),
+                        same_volume: spec.same_volume,
+                        closed_app: false,
+                    }
+                }
+                // Sin simulación: no se sabe el tamaño (la barra mostrará solo actividad).
+                None => Confirm {
+                    inputs: inputs.clone(),
+                    files: 0,
+                    bytes: 0,
+                    same_volume: false,
                     closed_app: false,
-                });
-            }
+                },
+            });
         }
     });
 
@@ -196,7 +221,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
     }
 
     if let Some(journal) = journal {
-        confirm_window(ui.ctx(), st, journal, expert);
+        confirm_window(ui.ctx(), st, journal, cfg.expert);
     }
 }
 
@@ -206,7 +231,7 @@ fn start_simulation(ctx: &egui::Context, inputs: Inputs) -> SimJob {
     let (counter, ctx, i) = (progress.clone(), ctx.clone(), inputs.clone());
     std::thread::spawn(move || {
         let plan =
-            preflight::build_plan(Path::new(&i.source), Path::new(&i.dest), i.kind, &counter);
+            preflight::build_plan(Path::new(&i.source), Path::new(&i.dest), i.kind, i.opts, &counter);
         let _ = tx.send(plan);
         ctx.request_repaint();
     });
@@ -314,6 +339,7 @@ fn start_run(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> RunJob
             Path::new(&i.source),
             Path::new(&i.dest),
             i.kind,
+            i.opts,
             &mut lock(&journal),
             &counter,
             &mover::no_fault,

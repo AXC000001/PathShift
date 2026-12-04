@@ -218,10 +218,10 @@ impl eframe::App for PathShiftApp {
         self.health_banner(ctx);
 
         let journal = self.journal.as_ref().ok();
-        let expert = self.settings.expert();
+        let cfg = self.settings.get().clone();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, expert),
-            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, expert),
+            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, &cfg),
+            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, &cfg),
             Tab::Settings => ui::settings::show(ui, &mut self.settings),
         });
     }

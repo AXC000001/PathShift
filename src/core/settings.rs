@@ -12,9 +12,32 @@ pub struct Settings {
     /// (rutas prohibidas, journal, rollback, Papelera) siguen activas.
     #[serde(default)]
     pub expert: bool,
+    /// Modo experto: «Mover y enlazar» sin pulsar «Simular» antes (el motor
+    /// repite las comprobaciones igualmente).
+    #[serde(default)]
+    pub one_click: bool,
+    /// Modo experto: borrar respaldos para siempre en vez de a la Papelera.
+    #[serde(default)]
+    pub permanent_delete: bool,
+    /// Modo experto: permitir subcarpetas de Program Files / ProgramData.
+    #[serde(default)]
+    pub allow_program_dirs: bool,
 }
 
 impl Settings {
+    // Las opciones peligrosas solo cuentan con el modo experto activo.
+    pub fn one_click(&self) -> bool {
+        self.expert && self.one_click
+    }
+    pub fn permanent_delete(&self) -> bool {
+        self.expert && self.permanent_delete
+    }
+    pub fn preflight(&self) -> super::preflight::Options {
+        super::preflight::Options {
+            allow_program_dirs: self.expert && self.allow_program_dirs,
+        }
+    }
+
     pub fn default_path() -> Option<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join("PathShift").join("settings.json"))
@@ -50,9 +73,26 @@ mod tests {
         let tmp = TempDir::new();
         let path = tmp.path().join("sub").join("settings.json");
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { expert: true };
+        let s = Settings {
+            expert: true,
+            permanent_delete: true,
+            ..Default::default()
+        };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+    }
+
+    #[test]
+    fn dangerous_options_need_expert_mode() {
+        let mut s = Settings {
+            expert: false,
+            one_click: true,
+            permanent_delete: true,
+            allow_program_dirs: true,
+        };
+        assert!(!s.one_click() && !s.permanent_delete() && !s.preflight().allow_program_dirs);
+        s.expert = true;
+        assert!(s.one_click() && s.permanent_delete() && s.preflight().allow_program_dirs);
     }
 
     #[test]

@@ -78,11 +78,12 @@ pub fn execute(
     source: &Path,
     dest: &Path,
     kind: LinkKind,
+    opts: preflight::Options,
     journal: &mut Journal,
     copied_bytes: &AtomicU64,
     fault: Fault,
 ) -> Result<Operation, MoveError> {
-    let plan = preflight::build_plan(source, dest, kind, &AtomicU64::new(0));
+    let plan = preflight::build_plan(source, dest, kind, opts, &AtomicU64::new(0));
     let Some(spec) = plan.spec else {
         let reasons = plan
             .checks
@@ -235,7 +236,8 @@ pub fn superseded(journal: &Journal, id: u64) -> bool {
 
 /// «Liberar espacio»: manda a la Papelera el original apartado (`.bak`).
 /// Solo si la operación está completa y el enlace funciona.
-pub fn release_space(journal: &mut Journal, id: u64) -> io::Result<()> {
+/// Con `permanent` (modo experto) se borra para siempre en vez de a la Papelera.
+pub fn release_space(journal: &mut Journal, id: u64, permanent: bool) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Done || op.same_volume || op.registered {
         return Err(io::Error::other("esta operación no tiene respaldo que liberar"));
@@ -245,7 +247,7 @@ pub fn release_space(journal: &mut Journal, id: u64) -> io::Result<()> {
     if !is_real_dir(&bak) {
         return Err(io::Error::other(format!("no se encontró {}", bak.display())));
     }
-    safe_fs::recycle_owned(&bak).map_err(io::Error::other)?;
+    safe_fs::dispose_owned(&bak, permanent).map_err(io::Error::other)?;
     op.space_released = true;
     journal.put(&op)
 }
@@ -330,7 +332,8 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
 
 /// Tras deshacer: manda a la Papelera la copia del destino y el `.bak`.
 /// Solo si el original está de vuelta como carpeta real.
-pub fn discard_leftovers(journal: &mut Journal, id: u64) -> io::Result<()> {
+/// Con `permanent` (modo experto) se borra para siempre en vez de a la Papelera.
+pub fn discard_leftovers(journal: &mut Journal, id: u64, permanent: bool) -> io::Result<()> {
     let mut op = get_op(journal, id)?;
     if op.stage != Stage::Undone || !is_real_dir(&op.source) {
         return Err(io::Error::other(
@@ -347,7 +350,7 @@ pub fn discard_leftovers(journal: &mut Journal, id: u64) -> io::Result<()> {
         fs::rename(&op.dest, with_suffix(&op.dest, OLD_SUFFIX))?;
     }
     for path in leftovers(&op) {
-        safe_fs::recycle_owned(&path).map_err(io::Error::other)?;
+        safe_fs::dispose_owned(&path, permanent).map_err(io::Error::other)?;
     }
     op.space_released = true;
     journal.put(&op)
@@ -865,6 +868,7 @@ mod tests {
             &f.src,
             &f.dst,
             LinkKind::Junction,
+            preflight::Options::default(),
             &mut f.journal,
             &AtomicU64::new(0),
             &no_fault,
@@ -963,11 +967,29 @@ mod tests {
         let id = moved(&mut f, false);
         // Enlace roto: no se puede liberar el respaldo.
         safe_fs::remove_link(&f.src).unwrap();
-        assert!(release_space(&mut f.journal, id).is_err());
+        assert!(release_space(&mut f.journal, id, true).is_err());
         assert_eq!(snapshot(&with_suffix(&f.src, BACKUP_SUFFIX)), f.original);
         // Operación sin deshacer: no hay sobrantes que descartar.
-        assert!(discard_leftovers(&mut f.journal, id).is_err());
+        assert!(discard_leftovers(&mut f.journal, id, true).is_err());
         assert!(is_real_dir(&f.dst));
+    }
+
+    #[test]
+    fn permanent_release_and_discard_delete_only_backups() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        let bak = with_suffix(&f.src, BACKUP_SUFFIX);
+        release_space(&mut f.journal, id, true).unwrap();
+        assert!(!present(&bak), "respaldo borrado para siempre");
+        check_link(f.journal.get(id).unwrap()).unwrap();
+        assert_eq!(snapshot(&f.src), f.original, "los datos siguen accesibles por el enlace");
+
+        undo(&mut f.journal, id, &AtomicU64::new(0), &no_fault).unwrap();
+        discard_leftovers(&mut f.journal, id, true).unwrap();
+        assert!(!present(&f.dst));
+        assert!(!present(&with_suffix(&f.dst, OLD_SUFFIX)));
+        assert_eq!(snapshot(&f.src), f.original, "los datos volvieron y siguen ahí");
+        assert_eq!(fs::read(&f.outside_file).unwrap(), b"no me borres");
     }
 
     #[test]
@@ -988,7 +1010,7 @@ mod tests {
 
         assert!(superseded(&f.journal, id));
         assert!(!superseded(&f.journal, 2));
-        assert!(discard_leftovers(&mut f.journal, id).is_err());
+        assert!(discard_leftovers(&mut f.journal, id, true).is_err());
         assert!(is_real_dir(&bak), "no se tocó el respaldo de la operación nueva");
         assert!(is_real_dir(&f.dst));
     }
@@ -1008,7 +1030,7 @@ mod tests {
         check_link(&op).unwrap();
 
         assert!(undo(&mut journal, id, &AtomicU64::new(0), &no_fault).is_err());
-        assert!(release_space(&mut journal, id).is_err());
+        assert!(release_space(&mut journal, id, true).is_err());
         assert!(safe_fs::is_link(&link).unwrap());
 
         unregister(&mut journal, id).unwrap();
@@ -1033,6 +1055,7 @@ mod tests {
             &f.src,
             &f.dst,
             LinkKind::Junction,
+            preflight::Options::default(),
             &mut f.journal,
             &AtomicU64::new(0),
             &no_fault,

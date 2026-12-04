@@ -74,9 +74,23 @@ impl Plan {
     }
 }
 
+/// Opciones del modo experto que afectan a las comprobaciones.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Options {
+    /// Permitir subcarpetas de Program Files / ProgramData (no sus raíces ni
+    /// los componentes de Windows que hay dentro).
+    pub allow_program_dirs: bool,
+}
+
 /// Revisa todo lo necesario para mover `source` a `dest` y enlazar, sin tocar nada.
 /// `progress` cuenta los archivos analizados (para mostrar avance en la UI).
-pub fn build_plan(source: &Path, dest: &Path, kind: LinkKind, progress: &AtomicU64) -> Plan {
+pub fn build_plan(
+    source: &Path,
+    dest: &Path,
+    kind: LinkKind,
+    opts: Options,
+    progress: &AtomicU64,
+) -> Plan {
     let mut plan = Plan::default();
 
     let (Some(source), Some(dest)) = (full_path(source), full_path(dest)) else {
@@ -88,13 +102,25 @@ pub fn build_plan(source: &Path, dest: &Path, kind: LinkKind, progress: &AtomicU
         return plan;
     }
 
-    let protected = protected_paths();
+    let protected = protected_paths(opts);
+    let roots = program_roots();
     for (role, path) in [("origen", &source), ("destino", &dest)] {
         if let Some(hit) = protected_hit(path, &protected) {
             plan.block(format!(
                 "El {role} toca una carpeta protegida del sistema ({}). \
                  Elige la carpeta concreta de una aplicación.",
                 hit.display()
+            ));
+        } else if let Some(hit) = windows_component(path, &roots) {
+            plan.block(format!(
+                "El {role} es un componente de Windows ({}). Esto no se puede mover \
+                 ni en modo experto.",
+                hit.display()
+            ));
+        } else if opts.allow_program_dirs && roots.iter().any(|r| is_inside(path, r)) {
+            plan.warn(format!(
+                "⚡ El {role} está en una carpeta de programas. Algunos programas, \
+                 actualizaciones o antivirus pueden fallar con un enlace ahí."
             ));
         }
     }
@@ -432,19 +458,45 @@ struct Protected {
     tree: bool,
 }
 
-fn protected_paths() -> Vec<Protected> {
+/// Program Files (las tres variantes) y ProgramData.
+fn program_roots() -> Vec<PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
+        .into_iter()
+        .filter_map(|k| std::env::var_os(k).map(PathBuf::from))
+        .collect()
+}
+
+/// Subcarpetas de Program Files / ProgramData que son parte de Windows: siempre
+/// bloqueadas, aunque el modo experto permita carpetas de programas.
+fn windows_component(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    roots.iter().find_map(|root| {
+        if !is_inside(p, root) {
+            return None;
+        }
+        // Primera carpeta por debajo de la raíz (is_inside ya compara sin mayúsculas).
+        let first = p.components().nth(root.components().count())?;
+        let name = first.as_os_str().to_string_lossy().to_lowercase();
+        let system = name.starts_with("windows")
+            || matches!(
+                name.as_str(),
+                "common files" | "microsoft" | "internet explorer" | "modifiablewindowsapps" | "packages"
+            );
+        system.then(|| root.join(first))
+    })
+}
+
+fn protected_paths(opts: Options) -> Vec<Protected> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut list = Vec::new();
-    for k in [
-        "SystemRoot",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramW6432",
-        "ProgramData",
-    ] {
-        if let Some(path) = env(k) {
-            list.push(Protected { path, tree: true });
-        }
+    if let Some(path) = env("SystemRoot") {
+        list.push(Protected { path, tree: true });
+    }
+    // Modo experto: se permiten subcarpetas de programas, pero nunca la raíz.
+    for path in program_roots() {
+        list.push(Protected {
+            path,
+            tree: !opts.allow_program_dirs,
+        });
     }
     for k in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP"] {
         if let Some(path) = env(k) {
@@ -489,7 +541,49 @@ mod tests {
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};
 
     fn plan(src: &Path, dst: &Path, kind: LinkKind) -> Plan {
-        build_plan(src, dst, kind, &AtomicU64::new(0))
+        build_plan(src, dst, kind, Options::default(), &AtomicU64::new(0))
+    }
+
+    fn expert_plan(src: &Path, dst: &Path) -> Plan {
+        let opts = Options {
+            allow_program_dirs: true,
+        };
+        build_plan(src, dst, LinkKind::Junction, opts, &AtomicU64::new(0))
+    }
+
+    #[test]
+    fn program_dirs_need_expert_option_and_windows_parts_never_move() {
+        let pf = PathBuf::from(std::env::var_os("ProgramFiles").unwrap());
+        let pd = PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        let game = pf.join("UnJuegoQueNoExiste");
+        let dst = Path::new(r"A:\Juegos\UnJuegoQueNoExiste");
+
+        // Sin la opción: bloqueado.
+        assert!(blocked_with(&plan(&game, dst, LinkKind::Junction), "protegida"));
+        // Con la opción: ya no está protegido (falla solo porque no existe) y avisa.
+        let pl = expert_plan(&game, dst);
+        assert!(!blocked_with(&pl, "protegida"), "{:?}", pl.checks);
+        assert!(blocked_with(&pl, "no existe"));
+        assert!(pl.checks.iter().any(|c| c.level == Level::Warn && c.msg.contains("programas")));
+
+        // Nunca: la raíz, ni componentes de Windows, ni Windows mismo.
+        for never in [
+            pf.clone(),
+            pd.clone(),
+            pf.join("WindowsApps"),
+            pf.join("Common Files").join("algo"),
+            pf.join("Windows Defender"),
+            pd.join("Microsoft").join("Windows"),
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Fonts"),
+        ] {
+            let pl = expert_plan(&never, dst);
+            assert!(
+                blocked_with(&pl, "protegida") || blocked_with(&pl, "componente de Windows"),
+                "{}: {:?}",
+                never.display(),
+                pl.checks
+            );
+        }
     }
 
     fn blocked_with(plan: &Plan, needle: &str) -> bool {

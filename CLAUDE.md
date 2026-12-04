@@ -115,6 +115,12 @@ usuario confirme.
      ventanas de confirmación (mover, liberar, deshacer, sobrantes, reparar).
      NUNCA quita: rutas prohibidas, simulación obligatoria, journal/rollback,
      Papelera en vez de borrado definitivo. Activarlo pide confirmación una vez.
+   - 7b hecho y probado: opciones peligrosas (solo con modo experto, cada una con
+     su advertencia; al volver la niñera se apagan): «Mover en un clic» (el motor
+     repite el preflight igual), «Borrar respaldos para siempre»
+     (`safe_fs::delete_owned`, mismas restricciones que la Papelera), «Carpetas de
+     programas» (`preflight::Options`; nunca las raíces ni `windows_component`).
+     Rechazado a propósito: quitar el rollback, o permitir Windows / raíz / perfil / Store.
    - Pendiente: Developer Mode (estado + botón), carpeta destino y tipo por defecto.
    - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
 

@@ -13,6 +13,7 @@ use crate::app::{lock, SharedJournal};
 use crate::core::health::{self, Health};
 use crate::core::journal::{Operation, Stage};
 use crate::core::preflight::{with_suffix, BACKUP_SUFFIX};
+use crate::core::settings::Settings;
 use crate::core::{human_bytes, mover, volume};
 
 #[derive(Default)]
@@ -90,9 +91,10 @@ struct Job {
     rx: mpsc::Receiver<Result<String, String>>,
     copied: Arc<AtomicU64>,
     total: u64,
+    permanent: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, expert: bool) {
+pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings) {
     ui.horizontal(|ui| {
         ui.heading("Gestionar");
         ui.add_space(12.0);
@@ -161,7 +163,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (op, superseded) in &ops {
-                if op_card(ui, st, op, *superseded) {
+                if op_card(ui, st, op, *superseded, cfg.permanent_delete()) {
                     forget = Some(op.id);
                 }
                 ui.add_space(6.0);
@@ -178,11 +180,17 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         st.checked = false;
     }
 
-    confirm_window(ui.ctx(), st, journal, expert);
+    confirm_window(ui.ctx(), st, journal, cfg);
 }
 
 /// Devuelve `true` si se pulsó «Dejar de vigilar».
-fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded: bool) -> bool {
+fn op_card(
+    ui: &mut egui::Ui,
+    st: &mut ManagerState,
+    op: &Operation,
+    superseded: bool,
+    permanent: bool,
+) -> bool {
     let mut forget = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -199,7 +207,7 @@ fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded:
         }
 
         match op.stage {
-            Stage::Done => forget = done_card(ui, st, op),
+            Stage::Done => forget = done_card(ui, st, op, permanent),
             Stage::Undone => {
                 ui.colored_label(
                     GREEN,
@@ -214,7 +222,12 @@ fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, superseded:
                         YELLOW,
                         format!("Quedan copias sobrantes ocupando espacio: {}", list.join(", ")),
                     );
-                    if ui.button("🗑 Mandar sobrantes a la Papelera").clicked() {
+                    let label = if permanent {
+                        "🔥 Borrar sobrantes para siempre"
+                    } else {
+                        "🗑 Mandar sobrantes a la Papelera"
+                    };
+                    if ui.button(label).clicked() {
                         st.confirm = Some(Confirm::new(Action::DiscardLeftovers, op));
                     }
                 }
@@ -311,7 +324,7 @@ fn show_health(ui: &mut egui::Ui, op: &Operation, health: &Health) {
 }
 
 /// Devuelve `true` si se pulsó «Dejar de vigilar» (solo enlaces registrados).
-fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) -> bool {
+fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent: bool) -> bool {
     let health = st
         .health
         .get(&op.id)
@@ -354,10 +367,15 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) -> bool {
 
     ui.horizontal(|ui| {
         let ok = health.is_ok();
+        let (label, hover) = if permanent {
+            ("🔥 Liberar espacio", "Borra para siempre el original apartado (.bak).")
+        } else {
+            ("🗑 Liberar espacio", "Manda el original apartado (.bak) a la Papelera.")
+        };
         if has_bak
             && ui
-                .add_enabled(ok, egui::Button::new("🗑 Liberar espacio"))
-                .on_hover_text("Manda el original apartado (.bak) a la Papelera.")
+                .add_enabled(ok, egui::Button::new(label))
+                .on_hover_text(hover)
                 .clicked()
         {
             st.confirm = Some(Confirm::new(Action::ReleaseSpace, op));
@@ -381,12 +399,13 @@ fn drive_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJournal, expert: bool) {
-    if expert {
+fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJournal, cfg: &Settings) {
+    let permanent = cfg.permanent_delete();
+    if cfg.expert {
         // Modo experto: sin ventana, se hace al momento.
         if let Some(c) = st.confirm.take() {
             st.message = None;
-            st.job = Some(start_job(ctx, journal.clone(), &c));
+            st.job = Some(start_job(ctx, journal.clone(), &c, permanent));
         }
         return;
     }
@@ -501,12 +520,13 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
     } else if start {
         if let Some(c) = st.confirm.take() {
             st.message = None;
-            st.job = Some(start_job(ctx, journal.clone(), &c));
+            st.job = Some(start_job(ctx, journal.clone(), &c, permanent));
         }
     }
 }
 
-fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> Job {
+/// `permanent`: borrar respaldos para siempre en vez de a la Papelera (modo experto).
+fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm, permanent: bool) -> Job {
     let (tx, rx) = mpsc::channel();
     let copied = Arc::new(AtomicU64::new(0));
     let (counter, ctx, action, op) = (copied.clone(), ctx.clone(), c.action, c.op.clone());
@@ -514,11 +534,18 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> Job {
     std::thread::spawn(move || {
         let mut j = lock(&journal);
         let result = match action {
-            Action::ReleaseSpace => mover::release_space(&mut j, op.id).map(|()| {
-                format!(
-                    "✅ Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.",
-                    drive_of(&op.source)
-                )
+            Action::ReleaseSpace => mover::release_space(&mut j, op.id, permanent).map(|()| {
+                if permanent {
+                    format!(
+                        "✅ Respaldo borrado para siempre: espacio liberado en {}.",
+                        drive_of(&op.source)
+                    )
+                } else {
+                    format!(
+                        "✅ Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.",
+                        drive_of(&op.source)
+                    )
+                }
             }),
             Action::Undo => mover::undo(&mut j, op.id, &counter, &mover::no_fault).map(|()| {
                 format!(
@@ -526,8 +553,13 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> Job {
                     op.source.display()
                 )
             }),
-            Action::DiscardLeftovers => mover::discard_leftovers(&mut j, op.id)
-                .map(|()| "✅ Sobrantes enviados a la Papelera.".to_owned()),
+            Action::DiscardLeftovers => mover::discard_leftovers(&mut j, op.id, permanent).map(|()| {
+                if permanent {
+                    "✅ Sobrantes borrados para siempre.".to_owned()
+                } else {
+                    "✅ Sobrantes enviados a la Papelera.".to_owned()
+                }
+            }),
             Action::Repair => health::repair(&mut j, op.id, &target).map(|()| {
                 format!(
                     "✅ Enlace reparado: {} ahora apunta a {}.",
@@ -544,6 +576,7 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> Job {
         rx,
         copied,
         total: c.op.bytes,
+        permanent,
     }
 }
 
@@ -582,6 +615,7 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
             ui.label(match job.action {
                 Action::Undo => "Terminando de deshacer…",
                 Action::Repair => "Reparando el enlace…",
+                _ if job.permanent => "Borrando…",
                 _ => "Enviando a la Papelera…",
             });
         });
