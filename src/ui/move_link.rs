@@ -65,7 +65,7 @@ struct RunJob {
     same_volume: bool,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>) {
+pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, expert: bool) {
     ui.weak(
         "Mueve una carpeta a otro disco y deja un enlace en su lugar, \
          para que las aplicaciones no noten el cambio.",
@@ -147,11 +147,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
             .and_then(|(i, plan)| plan.spec.as_ref().map(|spec| (i, plan, spec)));
         let can_run = idle && journal.is_some() && runnable.is_some();
         let run = egui::Button::new("📦 Mover y enlazar").min_size(egui::vec2(180.0, 34.0));
-        let resp = ui.add_enabled(can_run, run).on_disabled_hover_text(if journal.is_none() {
-            "Desactivado: no se pudo abrir el registro de operaciones."
-        } else {
-            "Primero pulsa «Simular» y resuelve lo que salga en rojo."
-        });
+        let resp = ui
+            .add_enabled(can_run, run)
+            .on_disabled_hover_text(if journal.is_none() {
+                "Desactivado: no se pudo abrir el registro de operaciones."
+            } else {
+                "Primero pulsa «Simular» y resuelve lo que salga en rojo."
+            });
         if resp.clicked() {
             if let Some((i, plan, spec)) = runnable {
                 let scan = plan.scan.as_ref();
@@ -194,7 +196,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
     }
 
     if let Some(journal) = journal {
-        confirm_window(ui.ctx(), st, journal);
+        confirm_window(ui.ctx(), st, journal, expert);
     }
 }
 
@@ -203,7 +205,8 @@ fn start_simulation(ctx: &egui::Context, inputs: Inputs) -> SimJob {
     let progress = Arc::new(AtomicU64::new(0));
     let (counter, ctx, i) = (progress.clone(), ctx.clone(), inputs.clone());
     std::thread::spawn(move || {
-        let plan = preflight::build_plan(Path::new(&i.source), Path::new(&i.dest), i.kind, &counter);
+        let plan =
+            preflight::build_plan(Path::new(&i.source), Path::new(&i.dest), i.kind, &counter);
         let _ = tx.send(plan);
         ctx.request_repaint();
     });
@@ -227,63 +230,69 @@ fn poll_simulation(st: &mut MoveState) {
     }
 }
 
-/// Ventana «¿Seguro?» antes de mover de verdad.
-fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJournal) {
-    let Some(confirm) = &mut st.confirm else { return };
-    let mut start = false;
+/// Ventana «¿Seguro?» antes de mover de verdad (en modo experto se salta).
+fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJournal, expert: bool) {
+    let Some(confirm) = &mut st.confirm else {
+        return;
+    };
+    let mut start = expert;
     let mut cancel = false;
 
-    egui::Window::new("¿Mover y enlazar?")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            egui::Grid::new("confirm_grid").num_columns(2).show(ui, |ui| {
-                ui.label("Carpeta a mover:");
-                ui.strong(&confirm.inputs.source);
-                ui.end_row();
-                ui.label("Nueva ubicación:");
-                ui.strong(&confirm.inputs.dest);
-                ui.end_row();
-                ui.label("Tipo de enlace:");
-                ui.strong(confirm.inputs.kind.name());
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            if confirm.same_volume {
-                ui.label("Mismo disco: se moverá al instante. No se libera espacio.");
-            } else {
-                let bak = with_suffix(Path::new(&confirm.inputs.source), BACKUP_SUFFIX);
-                ui.label(format!(
-                    "Se copiarán {} ({}). Después, el original se apartará en {} y \
+    if !expert {
+        egui::Window::new("¿Mover y enlazar?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(560.0); // ancho fijo: con un máximo, la ventana "tiembla"
+                egui::Grid::new("confirm_grid")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Carpeta a mover:");
+                        ui.strong(&confirm.inputs.source);
+                        ui.end_row();
+                        ui.label("Nueva ubicación:");
+                        ui.strong(&confirm.inputs.dest);
+                        ui.end_row();
+                        ui.label("Tipo de enlace:");
+                        ui.strong(confirm.inputs.kind.name());
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                if confirm.same_volume {
+                    ui.label("Mismo disco: se moverá al instante. No se libera espacio.");
+                } else {
+                    let bak = with_suffix(Path::new(&confirm.inputs.source), BACKUP_SUFFIX);
+                    ui.label(format!(
+                        "Se copiarán {} ({}). Después, el original se apartará en {} y \
                      seguirá ocupando espacio hasta que decidas liberarlo.",
-                    count(confirm.files, "archivo", "archivos"),
-                    human_bytes(confirm.bytes),
-                    bak.display()
-                ));
-            }
-            ui.label("Si algo falla en medio, se revertirá todo automáticamente.");
-            ui.add_space(8.0);
-            ui.checkbox(
-                &mut confirm.closed_app,
-                "Cerré la aplicación que usa esta carpeta",
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
-                    cancel = true;
+                        count(confirm.files, "archivo", "archivos"),
+                        human_bytes(confirm.bytes),
+                        bak.display()
+                    ));
                 }
-                let go = egui::Button::new("📦 Mover y enlazar");
-                if ui
-                    .add_enabled(confirm.closed_app, go)
-                    .on_disabled_hover_text("Marca la casilla primero.")
-                    .clicked()
-                {
-                    start = true;
-                }
+                ui.label("Si algo falla en medio, se revertirá todo automáticamente.");
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut confirm.closed_app,
+                    "Cerré la aplicación que usa esta carpeta",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                    let go = egui::Button::new("📦 Mover y enlazar");
+                    if ui
+                        .add_enabled(confirm.closed_app, go)
+                        .on_disabled_hover_text("Marca la casilla primero.")
+                        .clicked()
+                    {
+                        start = true;
+                    }
+                });
             });
-        });
+    }
 
     if cancel {
         st.confirm = None;
@@ -366,11 +375,15 @@ fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
         });
     } else if copied < job.total {
         let fraction = copied as f32 / job.total as f32;
-        ui.add(egui::ProgressBar::new(fraction).show_percentage().text(format!(
-            "Copiando… {} de {}",
-            human_bytes(copied),
-            human_bytes(job.total)
-        )));
+        ui.add(
+            egui::ProgressBar::new(fraction)
+                .show_percentage()
+                .text(format!(
+                    "Copiando… {} de {}",
+                    human_bytes(copied),
+                    human_bytes(job.total)
+                )),
+        );
     } else {
         ui.horizontal(|ui| {
             ui.spinner();

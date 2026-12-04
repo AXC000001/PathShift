@@ -24,6 +24,7 @@ pub struct PathShiftApp {
     tab: Tab,
     create_link: ui::create_link::CreateLinkState,
     manager: ui::manager::ManagerState,
+    settings: ui::settings::SettingsState,
     /// Error en texto si no se pudo abrir (entonces no se permite mover nada).
     journal: Result<SharedJournal, String>,
     /// Reversión de una operación pendiente, corriendo en segundo plano.
@@ -48,6 +49,7 @@ impl PathShiftApp {
             tab: Tab::CreateLink,
             create_link: Default::default(),
             manager,
+            settings: ui::settings::SettingsState::load(),
             journal,
             revert: None,
             revert_msg: None,
@@ -204,6 +206,11 @@ impl eframe::App for PathShiftApp {
                 ui.selectable_value(&mut self.tab, Tab::CreateLink, "🔗 Crear enlace");
                 ui.selectable_value(&mut self.tab, Tab::Manager, "🗂 Gestionar");
                 ui.selectable_value(&mut self.tab, Tab::Settings, "⚙ Configuración");
+                if self.settings.expert() {
+                    ui.add_space(12.0);
+                    ui.colored_label(YELLOW, "⚡ Modo experto")
+                        .on_hover_text("Sin confirmaciones. Se cambia en Configuración.");
+                }
             });
             ui.add_space(4.0);
         });
@@ -211,16 +218,11 @@ impl eframe::App for PathShiftApp {
         self.health_banner(ctx);
 
         let journal = self.journal.as_ref().ok();
+        let expert = self.settings.expert();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal),
-            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal),
-            Tab::Settings => placeholder(ui, "Configuración"),
+            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, expert),
+            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, expert),
+            Tab::Settings => ui::settings::show(ui, &mut self.settings),
         });
     }
-}
-
-fn placeholder(ui: &mut egui::Ui, title: &str) {
-    ui.heading(title);
-    ui.add_space(8.0);
-    ui.weak("Próximamente.");
 }

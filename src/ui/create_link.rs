@@ -28,7 +28,12 @@ impl CreateLinkState {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&SharedJournal>) {
+pub fn show(
+    ui: &mut egui::Ui,
+    st: &mut CreateLinkState,
+    journal: Option<&SharedJournal>,
+    expert: bool,
+) {
     ui.heading("Crear enlace");
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -40,7 +45,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&Shared
     ui.separator();
     ui.add_space(4.0);
     match st.mode {
-        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal),
+        Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal, expert),
         Mode::LinkOnly => show_link_only(ui, &mut st.link_only),
     }
 }

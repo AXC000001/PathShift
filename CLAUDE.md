@@ -110,7 +110,13 @@ usuario confirme.
      Si el disco no está conectado: avisar y no tocar nada.
    - Prevenir (paso aparte, opcional): enlace a `\\?\Volume{GUID}\...` en vez de
      a la letra; probar compatibilidad con apps antes de ofrecerlo.
-7. Configuración (Developer Mode, carpeta destino por defecto, tipo por defecto)
+7. Configuración (`core/settings.rs` -> `%LOCALAPPDATA%\PathShift\settings.json`)
+   - 7a hecho y probado: «Despedir a la niñera» = modo experto. Quita SOLO las
+     ventanas de confirmación (mover, liberar, deshacer, sobrantes, reparar).
+     NUNCA quita: rutas prohibidas, simulación obligatoria, journal/rollback,
+     Papelera en vez de borrado definitivo. Activarlo pide confirmación una vez.
+   - Pendiente: Developer Mode (estado + botón), carpeta destino y tipo por defecto.
+   - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
 
 Descartado por decisión del usuario: pestaña «Analizar» (ranking de tamaños);
 para eso existen WizTree/WinDirStat.

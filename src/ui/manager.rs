@@ -92,7 +92,7 @@ struct Job {
     total: u64,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>) {
+pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, expert: bool) {
     ui.horizontal(|ui| {
         ui.heading("Gestionar");
         ui.add_space(12.0);
@@ -178,7 +178,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         st.checked = false;
     }
 
-    confirm_window(ui.ctx(), st, journal);
+    confirm_window(ui.ctx(), st, journal, expert);
 }
 
 /// Devuelve `true` si se pulsó «Dejar de vigilar».
@@ -381,7 +381,15 @@ fn drive_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJournal) {
+fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJournal, expert: bool) {
+    if expert {
+        // Modo experto: sin ventana, se hace al momento.
+        if let Some(c) = st.confirm.take() {
+            st.message = None;
+            st.job = Some(start_job(ctx, journal.clone(), &c));
+        }
+        return;
+    }
     let Some(c) = &mut st.confirm else { return };
     let (title, checkbox, go_label) = match c.action {
         Action::ReleaseSpace => (
@@ -412,7 +420,7 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_max_width(560.0);
+            ui.set_width(560.0); // ancho fijo: con un máximo, la ventana "tiembla"
             let op = &c.op;
             match c.action {
                 Action::ReleaseSpace => {

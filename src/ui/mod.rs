@@ -1,5 +1,6 @@
 pub mod create_link;
 mod find_links;
+pub mod settings;
 pub mod manager;
 mod move_link;
 

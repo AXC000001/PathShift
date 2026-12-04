@@ -6,6 +6,7 @@ pub mod mover;
 pub mod preflight;
 pub mod safe_fs;
 pub mod scan;
+pub mod settings;
 pub mod symlink;
 pub mod volume;
 
