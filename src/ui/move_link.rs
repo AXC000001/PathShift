@@ -238,9 +238,18 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         ui.colored_label(*color, msg);
     }
 
+    let mut use_free = None;
     if let Some((_, plan)) = &st.result {
         ui.add_space(12.0);
-        show_plan(ui, plan);
+        use_free = show_plan(ui, plan, st.run.is_none());
+    }
+    // «Usar «X (2)»»: cambia la nueva ubicación y vuelve a simular con ella.
+    if let Some(free) = use_free {
+        st.dest = free.display().to_string();
+        st.outcome.clear();
+        let inputs = Inputs { dest: st.dest.clone(), ..inputs };
+        st.result = None;
+        st.simulation = Some(start_simulation(ui.ctx(), inputs));
     }
 
     if let Some(journal) = journal {
@@ -443,7 +452,9 @@ fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
     ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
-fn show_plan(ui: &mut egui::Ui, plan: &Plan) {
+/// Muestra el plan. Devuelve el nombre libre propuesto si el usuario pulsa «Usar».
+fn show_plan(ui: &mut egui::Ui, plan: &Plan, editable: bool) -> Option<PathBuf> {
+    let mut chosen = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -465,6 +476,22 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan) {
                 };
                 ui.colored_label(color, format!("{icon} {}", c.msg));
             }
+            if let Some(free) = &plan.free_dest {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("💡 Puedes usar otro nombre libre:");
+                    let label = format!("Usar «{}»", free.display());
+                    let resp = ui
+                        .add_enabled(editable, egui::Button::new(label))
+                        .on_hover_text(
+                            "Cambia la nueva ubicación a este nombre (la carpeta se creará) \
+                             y vuelve a simular. No toca la carpeta que ya existe.",
+                        );
+                    if resp.clicked() {
+                        chosen = Some(free.clone());
+                    }
+                });
+            }
             ui.add_space(10.0);
             if plan.can_execute() {
                 ui.colored_label(
@@ -481,4 +508,5 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan) {
                 );
             }
         });
+    chosen
 }

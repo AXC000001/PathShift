@@ -51,6 +51,9 @@ pub struct Plan {
     pub scan: Option<Scan>,
     /// Solo presente si no hay bloqueos.
     pub spec: Option<MoveSpec>,
+    /// Si el destino ya existe: un nombre libre junto a él para proponer
+    /// («Google» -> «Google (2)»).
+    pub free_dest: Option<PathBuf>,
 }
 
 impl Plan {
@@ -207,6 +210,18 @@ fn check_source(plan: &mut Plan, source: &Path) -> bool {
     true
 }
 
+/// Primer nombre libre junto a `dest`: «X (2)», «X (3)»… Libre = no existe ni
+/// él ni su copia parcial. `None` si no hay nombre o están todos ocupados.
+pub fn free_dest(dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?.to_string_lossy().into_owned();
+    (2..=99)
+        .map(|n| dest.with_file_name(format!("{name} ({n})")))
+        .find(|p| {
+            fs::symlink_metadata(p).is_err()
+                && fs::symlink_metadata(with_suffix(p, safe_fs::STAGING_SUFFIX)).is_err()
+        })
+}
+
 /// Devuelve la carpeta existente más cercana al destino (para medir espacio libre).
 fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
     if fs::symlink_metadata(dest).is_ok() {
@@ -214,6 +229,7 @@ fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
             "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.",
             dest.display()
         ));
+        plan.free_dest = free_dest(dest);
         return None;
     }
     let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
@@ -661,6 +677,30 @@ mod tests {
         assert!(blocked_with(&pl, "no existe"));
         assert!(blocked_with(&pl, "ya existe"));
         assert!(pl.steps.is_empty());
+    }
+
+    #[test]
+    fn existing_dest_suggests_a_free_name() {
+        let tmp = TempDir::new();
+        let (src, _) = precious_dir(tmp.path());
+        let taken = tmp.path().join("Google");
+        fs::create_dir(&taken).unwrap();
+        // «Google (2)» está ocupado y de «Google (3)» queda una copia parcial.
+        fs::create_dir(tmp.path().join("Google (2)")).unwrap();
+        fs::create_dir(with_suffix(&tmp.path().join("Google (3)"), safe_fs::STAGING_SUFFIX))
+            .unwrap();
+
+        let pl = plan(&src, &taken, LinkKind::Junction);
+        assert!(blocked_with(&pl, "ya existe"));
+        let free = pl.free_dest.expect("propone un nombre");
+        assert_eq!(free, tmp.path().join("Google (4)"));
+        // El nombre propuesto pasa la comprobación del destino.
+        let ok = plan(&src, &free, LinkKind::Junction);
+        assert!(ok.can_execute(), "{:?}", ok.checks);
+        assert!(ok.free_dest.is_none());
+
+        // Sin nombre (raíz de disco) no hay propuesta.
+        assert!(free_dest(Path::new(r"C:\")).is_none());
     }
 
     #[test]
