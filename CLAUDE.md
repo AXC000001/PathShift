@@ -15,7 +15,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   PATH de la shell: `$env:Path += ";$env:USERPROFILE\.cargo\bin"`.
 - Si la app está abierta, el `.exe` está bloqueado y el build falla con
   "Acceso denegado": hay que pedir al usuario que la cierre.
-- El usuario habla español; textos de UI y mensajes en español.
+- Idioma del proyecto: español (textos de UI, mensajes y notas).
 
 ## Reglas de seguridad (invariantes, no negociables)
 
@@ -88,15 +88,16 @@ usuario confirme.
    - 4a motor - hecho (`core/copier.rs`, `core/journal.rs`, `core/mover.rs`; tests
      con fallo inyectado en cada paso y "apagón" + recuperación)
    - 4b UI: confirmación, barra de progreso, aviso de operaciones pendientes al abrir
-     - hecho; probado de verdad C: -> A: con 200 MB (hash idéntico)
+     - hecho; probado de verdad C: -> otro disco con 200 MB (hash idéntico)
 5. Deshacer + «Liberar espacio» + pestaña Gestionar (lista, estado del enlace) - hecho;
-   probado de verdad (liberar -> Papelera, deshacer A: -> C: con hash idéntico)
+   probado de verdad (liberar -> Papelera, deshacer de vuelta a C: con hash idéntico)
    - Deshacer copia desde el DESTINO (datos más recientes), nunca restaura el `.bak`.
    - Todo borrado de respaldos va a la Papelera (`safe_fs::recycle_owned`, solo
      `*.pathshift-bak` / `*.pathshift-old`).
 6. Vigilar y reparar enlaces (prioridad del usuario):
    - 6a hecho (`core/volume.rs`, `core/health.rs`, Gestionar + aviso al abrir);
-     probado de verdad con `subst` P: -> Q: sobre `A:\PSDisco`: detectó y reparó.
+     probado de verdad simulando el cambio de letra con `subst` (P: -> Q: sobre la
+     misma carpeta): detectó y reparó.
      Una operación deshecha no reclama los respaldos de otra posterior
      (`mover::superseded`).
    - 6b hecho y probado: «Buscar enlaces» en Gestionar (`core/scan.rs`,
@@ -109,7 +110,7 @@ usuario confirme.
      desconectado) y avisar; "Buscar enlaces" en carpetas para registrar los que
      no creó PathShift.
    - Reparar: guardar el nº de serie del volumen destino al mover; si cambia la
-     letra (A: -> X:), encontrar el volumen por serie y rehacer SOLO el enlace.
+     letra (D: -> X:), encontrar el volumen por serie y rehacer SOLO el enlace.
      Si el disco no está conectado: avisar y no tocar nada.
    - Prevenir (paso aparte, opcional): enlace a `\\?\Volume{GUID}\...` en vez de
      a la letra; probar compatibilidad con apps antes de ofrecerlo.

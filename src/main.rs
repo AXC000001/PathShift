@@ -8,9 +8,13 @@ mod ui;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default().with_title("PathShift");
+    // Icono de la ventana y la barra de tareas (el del .exe lo pone build.rs).
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("PathShift")
+        viewport: viewport
             .with_inner_size([900.0, 650.0])
             .with_min_inner_size([640.0, 480.0]),
         ..Default::default()

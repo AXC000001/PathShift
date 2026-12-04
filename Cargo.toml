@@ -3,6 +3,10 @@ name = "pathshift"
 version = "0.1.0"
 edition = "2021"
 description = "Gestor de symlinks, junctions y hardlinks para Windows 11"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+keywords = ["symlink", "junction", "windows", "appdata"]
+categories = ["filesystem"]
 
 [dependencies]
 eframe = "0.29"
@@ -17,6 +21,9 @@ windows-sys = { version = "0.61", features = [
 junction = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3
