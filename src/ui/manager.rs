@@ -14,7 +14,7 @@ use crate::core::health::{self, Health};
 use crate::core::journal::{Operation, Stage};
 use crate::core::preflight::{with_suffix, BACKUP_SUFFIX};
 use crate::core::settings::Settings;
-use crate::core::{human_bytes, mover, volume};
+use crate::core::{count, human_bytes, mover, volume};
 
 #[derive(Default)]
 pub struct ManagerState {
@@ -158,40 +158,94 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         return;
     }
 
+    // Operaciones terminadas que ya no dejan nada en disco: se pueden quitar.
+    let finished: Vec<u64> = ops
+        .iter()
+        .filter(|(op, _)| mover::can_forget(op))
+        .map(|(op, _)| op.id)
+        .collect();
     let mut forget = None;
+    if !finished.is_empty() {
+        let label = format!("🧹 Limpiar historial ({})", finished.len());
+        if ui
+            .button(label)
+            .on_hover_text(
+                "Quita de la lista las operaciones deshechas o revertidas que ya no dejan \
+                 nada en disco. No toca tus archivos.",
+            )
+            .clicked()
+        {
+            forget = Some(Forget::All(finished));
+        }
+        ui.add_space(6.0);
+    }
+
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (op, superseded) in &ops {
-                if op_card(ui, st, op, *superseded, cfg.permanent_delete()) {
-                    forget = Some(op.id);
+                if let Some(f) = op_card(ui, st, op, *superseded, cfg.permanent_delete()) {
+                    forget = Some(f);
                 }
                 ui.add_space(6.0);
             }
         });
-    if let Some(id) = forget {
-        st.message = Some(match mover::unregister(&mut lock(journal), id) {
-            Ok(()) => (
-                GREEN,
-                "✅ Ya no se vigila ese enlace. El enlace y tus datos siguen igual.".to_owned(),
-            ),
-            Err(e) => (RED, format!("❌ {e}")),
-        });
-        st.checked = false;
+    match forget {
+        Some(Forget::Unregister(id)) => {
+            st.message = Some(match mover::unregister(&mut lock(journal), id) {
+                Ok(()) => (
+                    GREEN,
+                    "✅ Ya no se vigila ese enlace. El enlace y tus datos siguen igual.".to_owned(),
+                ),
+                Err(e) => (RED, format!("❌ {e}")),
+            });
+            st.checked = false;
+        }
+        Some(Forget::All(ids)) => {
+            let mut j = lock(journal);
+            let result = ids.iter().try_for_each(|id| mover::forget(&mut j, *id));
+            st.message = Some(match result {
+                Ok(()) => (
+                    GREEN,
+                    format!(
+                        "✅ Historial limpio: se quitaron {}. Tus archivos no se tocaron.",
+                        count(ids.len() as u64, "operación", "operaciones")
+                    ),
+                ),
+                Err(e) => (RED, format!("❌ {e}")),
+            });
+        }
+        Some(Forget::One(id)) => {
+            st.message = Some(match mover::forget(&mut lock(journal), id) {
+                Ok(()) => (GREEN, "✅ Quitada del historial. Tus archivos no se tocaron.".to_owned()),
+                Err(e) => (RED, format!("❌ {e}")),
+            });
+        }
+        None => {}
     }
 
     confirm_window(ui.ctx(), st, journal, cfg);
 }
 
-/// Devuelve `true` si se pulsó «Dejar de vigilar».
+/// Entradas que el usuario pidió sacar del registro.
+enum Forget {
+    /// «Dejar de vigilar» un enlace registrado.
+    Unregister(u64),
+    /// «Quitar del historial» una operación terminada.
+    One(u64),
+    /// «Limpiar historial».
+    All(Vec<u64>),
+}
+
+/// Devuelve qué quitar del registro, si se pulsó alguno de esos botones.
 fn op_card(
     ui: &mut egui::Ui,
     st: &mut ManagerState,
     op: &Operation,
     superseded: bool,
     permanent: bool,
-) -> bool {
-    let mut forget = false;
+) -> Option<Forget> {
+    let mut forget = None;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.strong(format!("{}  ->  {}", op.source.display(), op.dest.display()));
@@ -207,7 +261,11 @@ fn op_card(
         }
 
         match op.stage {
-            Stage::Done => forget = done_card(ui, st, op, permanent),
+            Stage::Done => {
+                if done_card(ui, st, op, permanent) {
+                    forget = Some(Forget::Unregister(op.id));
+                }
+            }
             Stage::Undone => {
                 ui.colored_label(
                     GREEN,
@@ -241,6 +299,14 @@ fn op_card(
                     "⚠ Quedó a medias. Usa «Revertir» en el aviso de arriba.",
                 );
             }
+        }
+        if mover::can_forget(op)
+            && ui
+                .small_button("🧹 Quitar del historial")
+                .on_hover_text("Solo la quita de esta lista. No toca tus archivos.")
+                .clicked()
+        {
+            forget = Some(Forget::One(op.id));
         }
     });
     forget

@@ -169,6 +169,23 @@ pub fn unregister(journal: &mut Journal, id: u64) -> io::Result<()> {
     journal.remove(id)
 }
 
+/// ¿Se puede quitar del historial? Solo operaciones terminadas que ya no dejan
+/// nada que gestionar: revertidas o deshechas, y sin copias en disco. Una
+/// operación completada nunca (su enlace se vigila y se puede deshacer).
+pub fn can_forget(op: &Operation) -> bool {
+    matches!(op.stage, Stage::RolledBack | Stage::Undone) && leftovers(op).is_empty()
+}
+
+/// «Quitar del historial»: borra la entrada del registro. No toca el disco.
+pub fn forget(journal: &mut Journal, id: u64) -> io::Result<()> {
+    if !can_forget(&get_op(journal, id)?) {
+        return Err(io::Error::other(
+            "esta operación todavía tiene algo que gestionar (un enlace o copias sobrantes)",
+        ));
+    }
+    journal.remove(id)
+}
+
 pub(crate) fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
     journal
         .get(id)
@@ -1013,6 +1030,32 @@ mod tests {
         assert!(discard_leftovers(&mut f.journal, id, true).is_err());
         assert!(is_real_dir(&bak), "no se tocó el respaldo de la operación nueva");
         assert!(is_real_dir(&f.dst));
+    }
+
+    #[test]
+    fn only_finished_ops_without_leftovers_leave_the_history() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        // Completada: tiene un enlace vivo, no se olvida.
+        assert!(forget(&mut f.journal, id).is_err());
+        undo(&mut f.journal, id, &AtomicU64::new(0), &no_fault).unwrap();
+        // Deshecha pero con copias sobrantes en disco: tampoco.
+        assert!(!mover_leftovers_empty(&f, id));
+        assert!(forget(&mut f.journal, id).is_err());
+        discard_leftovers(&mut f.journal, id, true).unwrap();
+        // Ya no queda nada: se quita del registro y el disco no cambia.
+        let before = snapshot(&f.src);
+        forget(&mut f.journal, id).unwrap();
+        assert!(f.journal.get(id).is_none());
+        assert_eq!(snapshot(&f.src), before);
+        assert_eq!(fs::read(&f.outside_file).unwrap(), b"no me borres");
+        // Y se guardó: al reabrir el registro sigue sin estar.
+        let reopened = Journal::open(f.journal_path()).unwrap();
+        assert!(reopened.get(id).is_none());
+    }
+
+    fn mover_leftovers_empty(f: &Fixture, id: u64) -> bool {
+        leftovers(f.journal.get(id).unwrap()).is_empty()
     }
 
     #[test]

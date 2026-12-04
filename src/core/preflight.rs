@@ -269,10 +269,61 @@ fn check_kind(plan: &mut Plan, kind: LinkKind) {
     }
 }
 
+/// Programas que sabemos que se llevan mal con estar detrás de un enlace.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Risk {
+    /// Los navegadores atan sesiones y contraseñas a la ruta de su programa.
+    Browser,
+    /// Algunos antitrampas se niegan a arrancar si sus archivos están enlazados.
+    AntiCheat,
+}
+
+/// ¿Este nombre de archivo o carpeta delata un programa con riesgo conocido?
+fn risk_of(name: &std::ffi::OsStr) -> Option<Risk> {
+    let name = name.to_string_lossy().to_lowercase();
+    match name.as_str() {
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "firefox.exe" | "opera.exe"
+        | "vivaldi.exe" => Some(Risk::Browser),
+        "easyanticheat" | "easyanticheat_eos" | "battleye" | "riot vanguard"
+        | "start_protected_game.exe" | "vgc.exe" => Some(Risk::AntiCheat),
+        _ => None,
+    }
+}
+
+fn warn_risks(plan: &mut Plan, risks: &[(Risk, PathBuf)]) {
+    for (risk, path) in risks {
+        plan.warn(match risk {
+            Risk::Browser => format!(
+                "Aquí hay un navegador ({}). Los navegadores atan tus sesiones y contraseñas \
+                 guardadas a la ubicación de su programa: al moverlo es muy probable que se \
+                 cierren todas tus sesiones, y sus actualizaciones pueden fallar. Si algo va \
+                 mal, «Deshacer» en Gestionar lo devuelve a su sitio.",
+                path.display()
+            ),
+            Risk::AntiCheat => format!(
+                "Aquí hay un sistema antitrampas ({}). Algunos (EasyAntiCheat, BattlEye, \
+                 Vanguard) no dejan arrancar el juego si sus archivos están detrás de un \
+                 enlace. Si el juego deja de abrir, usa «Deshacer» en Gestionar.",
+                path.display()
+            ),
+        });
+    }
+}
+
 fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
     let mut scan = Scan::default();
     let mut links = Vec::new();
     let mut unreadable = Vec::new();
+    // Primer hallazgo de cada riesgo (la propia carpeta también cuenta).
+    let mut risks: Vec<(Risk, PathBuf)> = Vec::new();
+    let mut note_risk = |name: Option<&std::ffi::OsStr>, path: &Path| {
+        if let Some(r) = name.and_then(risk_of) {
+            if !risks.iter().any(|(seen, _)| *seen == r) {
+                risks.push((r, path.to_path_buf()));
+            }
+        }
+    };
+    note_risk(source.file_name(), source);
 
     // follow_links(false): nunca se entra en enlaces internos.
     for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
@@ -283,6 +334,7 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
                 continue;
             }
         };
+        note_risk(Some(entry.file_name()), entry.path());
         let ft = entry.file_type();
         if ft.is_symlink() {
             links.push(entry.path().to_path_buf());
@@ -298,6 +350,7 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
         }
     }
 
+    warn_risks(plan, &risks);
     if let Some(first) = unreadable.first() {
         plan.block(format!(
             "No se pudieron leer {} (p. ej. {}). Cierra la aplicación que los usa \
@@ -677,6 +730,29 @@ mod tests {
         assert!(blocked_with(&pl, "no existe"));
         assert!(blocked_with(&pl, "ya existe"));
         assert!(pl.steps.is_empty());
+    }
+
+    #[test]
+    fn warns_about_browsers_and_anticheat_but_does_not_block() {
+        let tmp = TempDir::new();
+        let src = tmp.path().join("Google");
+        fs::create_dir_all(src.join("Chrome").join("Application")).unwrap();
+        fs::write(src.join("Chrome").join("Application").join("Chrome.EXE"), b"x").unwrap();
+        fs::create_dir_all(src.join("Juego").join("EasyAntiCheat")).unwrap();
+
+        let pl = plan(&src, &tmp.path().join("nuevo"), LinkKind::Junction);
+        assert!(pl.can_execute(), "solo avisa: {:?}", pl.checks);
+        let warned = |needle: &str| {
+            pl.checks.iter().filter(|c| c.level == Level::Warn && c.msg.contains(needle)).count()
+        };
+        assert_eq!(warned("navegador"), 1);
+        assert_eq!(warned("antitrampas"), 1);
+
+        // Una carpeta normal no avisa de nada de eso.
+        fs::create_dir(tmp.path().join("otra")).unwrap();
+        let (normal, _) = precious_dir(&tmp.path().join("otra"));
+        let pl = plan(&normal, &tmp.path().join("nuevo2"), LinkKind::Junction);
+        assert!(!pl.checks.iter().any(|c| c.msg.contains("navegador") || c.msg.contains("antitrampas")));
     }
 
     #[test]

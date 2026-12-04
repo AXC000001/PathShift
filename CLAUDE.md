@@ -131,7 +131,18 @@ usuario confirme.
    - La app es PÚBLICA: no suponer rutas ni discos del autor. Ejemplos en gris
      con `C:` / `D:` genéricos. Los «Examinar» (`create_link::pick_folder`) abren
      en: lo escrito en el campo → la última carpeta elegida EN ESTA SESIÓN (solo
-     memoria, no se guarda) → la carpeta desde donde se abrió PathShift.
+     memoria, no se guarda) → lo que recuerde Windows (sin `set_directory`).
+     NO usar la carpeta desde donde se lanzó la app (salía `target\debug`).
+8. Mejoras tras publicar (v0.1.0 en GitHub):
+   - Destino ocupado: el plan propone un nombre libre (`preflight::free_dest`,
+     «X (2)») con botón «Usar» que vuelve a simular.
+   - «Quitar del historial» / «Limpiar historial» en Gestionar
+     (`mover::can_forget` / `forget`): solo operaciones deshechas o revertidas
+     SIN copias en disco; solo borra la entrada del journal, nunca archivos.
+   - Avisos (no bloqueos) de riesgos conocidos al recorrer el origen
+     (`preflight::risk_of`): navegadores (sesiones atadas a la ruta del .exe:
+     probado de verdad, mover `Program Files\Google` cerró las sesiones de
+     Chrome) y antitrampas (EasyAntiCheat, BattlEye, Vanguard).
    - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
    - egui: la fuente no tiene «→» (sale □): en textos de UI usar «>» o «->».
 

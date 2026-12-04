@@ -87,8 +87,8 @@ pub(super) fn path_row(
 static LAST_PICKED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 /// Diálogo «elegir carpeta». Se abre en: la carpeta existente más cercana a lo
-/// escrito en el campo → la última elegida en esta sesión → la carpeta desde
-/// donde se abrió PathShift. La app no supone nada: el usuario navega.
+/// escrito en el campo → la última elegida en esta sesión → lo que recuerde
+/// Windows (la última carpeta usada en este diálogo). La app no supone nada.
 pub(super) fn pick_folder(title: &str, near: &str) -> Option<PathBuf> {
     let last = LAST_PICKED.lock().ok().and_then(|g| g.clone());
     let mut dialog = rfd::FileDialog::new().set_title(title);
@@ -109,8 +109,9 @@ fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {
             return Some(existing.to_path_buf());
         }
     }
+    // Sin nada: que decida Windows (no la carpeta desde donde se lanzó la app,
+    // que suele ser Descargas o la carpeta del .exe).
     last.filter(|p| p.is_dir())
-        .or_else(|| std::env::current_dir().ok())
 }
 
 #[cfg(test)]
@@ -118,17 +119,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_dir_prefers_field_then_last_then_current() {
-        let here = std::env::current_dir().unwrap();
+    fn start_dir_prefers_field_then_last_then_windows() {
         let tmp = std::env::temp_dir();
         // Campo con una ruta que aún no existe: su carpeta existente más cercana.
         let field = tmp.join("no-existe-aun").join("App");
         assert_eq!(start_dir(&field.display().to_string(), None), Some(tmp.clone()));
-        // Campo vacío: la última elegida; si no hay, donde se abrió la app.
+        // Campo vacío: la última elegida; si no hay, nada (decide Windows).
         assert_eq!(start_dir("", Some(tmp.clone())), Some(tmp));
-        assert_eq!(start_dir("  ", None), Some(here.clone()));
-        // Una última carpeta que ya no existe se ignora.
-        assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), Some(here));
+        assert_eq!(start_dir("  ", None), None);
+        // Una ruta relativa o una última carpeta que ya no existe se ignoran.
+        assert_eq!(start_dir("x", None), None);
+        assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), None);
     }
 }
 
