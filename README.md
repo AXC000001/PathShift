@@ -84,8 +84,8 @@ El icono se genera con `assets/make-icon.ps1`.
 
 ## Créditos
 
-> 🤖 **Programado con IA.** Todo el código de PathShift lo escribió
-> **Claude** (modelo de IA de [Anthropic](https://www.anthropic.com)).
+> 🤖 **Programado con IA.** Todo el código de PathShift es escrito por
+> **Claude** (modelo IA de [Anthropic](https://www.anthropic.com)).
 
 - **Idea, diseño, decisiones y pruebas reales**: [JosueXSwat](https://github.com/JosueXSwat)
 - **Programación**: Claude (Anthropic), con [Claude Code](https://claude.com/claude-code)
