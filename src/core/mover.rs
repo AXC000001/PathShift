@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
-use super::{copier, count, human_bytes, LinkKind};
+use super::{copier, count, human_bytes, volume, LinkKind};
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
 /// para simular un fallo en un paso concreto.
@@ -100,8 +100,6 @@ pub fn execute(
     }
     let op = Operation {
         id,
-        source: spec.source,
-        dest: spec.dest,
         kind,
         same_volume: spec.same_volume,
         stage: Stage::Planned,
@@ -109,11 +107,14 @@ pub fn execute(
         error: None,
         bytes: plan.scan.map_or(0, |s| s.bytes),
         space_released: false,
+        dest_volume: volume::volume_of(&spec.dest),
+        source: spec.source,
+        dest: spec.dest,
     };
     perform(op, journal, copied_bytes, fault)
 }
 
-fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
+pub(crate) fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
     journal
         .get(id)
         .cloned()
@@ -158,6 +159,24 @@ pub fn leftovers(op: &Operation) -> Vec<std::path::PathBuf> {
         }
     }
     found
+}
+
+/// ¿Hay una operación POSTERIOR que usa las mismas carpetas? Entonces los
+/// `.bak` / copias que se ven en disco son de esa, no de esta.
+pub fn superseded(journal: &Journal, id: u64) -> bool {
+    let ops = journal.ops();
+    let Some(pos) = ops.iter().position(|o| o.id == id) else {
+        return false;
+    };
+    let op = &ops[pos];
+    ops[pos + 1..]
+        .iter()
+        .filter(|n| n.stage != Stage::RolledBack)
+        .any(|n| {
+            [&n.source, &n.dest]
+                .iter()
+                .any(|p| same_path(p, &op.source) || same_path(p, &op.dest))
+        })
 }
 
 /// «Liberar espacio»: manda a la Papelera el original apartado (`.bak`).
@@ -257,6 +276,11 @@ pub fn discard_leftovers(journal: &mut Journal, id: u64) -> io::Result<()> {
     if op.stage != Stage::Undone || !is_real_dir(&op.source) {
         return Err(io::Error::other(
             "solo se pueden descartar sobrantes de una operación deshecha",
+        ));
+    }
+    if superseded(journal, id) {
+        return Err(io::Error::other(
+            "una operación más reciente usa estas carpetas; sus copias se gestionan allí",
         ));
     }
     if !op.same_volume && is_real_dir(&op.dest) {
@@ -396,7 +420,7 @@ fn run_steps(
     Ok(())
 }
 
-fn create_link(kind: LinkKind, link: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn create_link(kind: LinkKind, link: &Path, target: &Path) -> io::Result<()> {
     match kind {
         LinkKind::Symlink => std::os::windows::fs::symlink_dir(target, link),
         LinkKind::Junction => junction::create(target, link),
@@ -405,7 +429,7 @@ fn create_link(kind: LinkKind, link: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// El enlace existe, apunta exactamente al destino y se puede leer a través de él.
-fn verify_link(link: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn verify_link(link: &Path, target: &Path) -> io::Result<()> {
     if !safe_fs::is_link(link)? {
         return Err(io::Error::other(format!("{} no es un enlace", link.display())));
     }
@@ -492,11 +516,11 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
     Ok(())
 }
 
-fn present(p: &Path) -> bool {
+pub(crate) fn present(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
-fn is_real_dir(p: &Path) -> bool {
+pub(crate) fn is_real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
@@ -580,6 +604,7 @@ mod tests {
             error: None,
             bytes: 0,
             space_released: false,
+            dest_volume: None,
         }
     }
 
@@ -882,6 +907,29 @@ mod tests {
         assert_eq!(snapshot(&with_suffix(&f.src, BACKUP_SUFFIX)), f.original);
         // Operación sin deshacer: no hay sobrantes que descartar.
         assert!(discard_leftovers(&mut f.journal, id).is_err());
+        assert!(is_real_dir(&f.dst));
+    }
+
+    #[test]
+    fn old_undone_op_does_not_claim_newer_backups() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        undo(&mut f.journal, id, &AtomicU64::new(0), &no_fault).unwrap();
+        // El usuario vuelve a mover la misma carpeta a otro sitio.
+        let dst2 = f.tmp.path().join("OtroDisco").join("App");
+        let mut o2 = op(&f, false);
+        o2.id = 2;
+        o2.dest = dst2;
+        let bak = with_suffix(&f.src, BACKUP_SUFFIX);
+        let old_bak = f.tmp.path().join("bak-viejo");
+        fs::rename(&bak, &old_bak).unwrap(); // que el .bak viejo no estorbe
+        perform(o2, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        assert!(is_real_dir(&bak), "el .bak ahora es de la operación 2");
+
+        assert!(superseded(&f.journal, id));
+        assert!(!superseded(&f.journal, 2));
+        assert!(discard_leftovers(&mut f.journal, id).is_err());
+        assert!(is_real_dir(&bak), "no se tocó el respaldo de la operación nueva");
         assert!(is_real_dir(&f.dst));
     }
 

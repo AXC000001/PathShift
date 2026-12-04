@@ -1,7 +1,7 @@
 //! Paso 0 de "Mover y enlazar": comprobaciones de SOLO LECTURA.
 //!
 //! Produce un `Plan`. La simulación lo muestra tal cual y la ejecución
-//! (próximo paso) ejecutará exactamente esos pasos. Aquí no se escribe nada.
+//! (`mover::execute`) ejecuta exactamente esos pasos. Aquí no se escribe nada.
 
 use std::fs;
 use std::os::windows::ffi::OsStrExt;

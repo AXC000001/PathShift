@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use eframe::egui;
 
 use crate::core::journal::{Journal, Operation, Stage};
-use crate::core::mover;
+use crate::core::{count, mover};
 use crate::ui::{self, RED, YELLOW};
 
 /// Journal compartido entre la UI y los hilos que ejecutan operaciones.
@@ -39,10 +39,15 @@ impl PathShiftApp {
             .ok_or_else(|| "no se encontró la carpeta %LOCALAPPDATA%".to_owned())
             .and_then(|path| Journal::open(path).map_err(|e| e.to_string()))
             .map(|j| Arc::new(Mutex::new(j)));
+        // Revisar los enlaces al abrir, para avisar si alguno se rompió.
+        let mut manager = ui::manager::ManagerState::default();
+        if let Ok(j) = &journal {
+            manager.refresh(j);
+        }
         Self {
             tab: Tab::CreateLink,
             create_link: Default::default(),
-            manager: Default::default(),
+            manager,
             journal,
             revert: None,
             revert_msg: None,
@@ -144,6 +149,32 @@ impl PathShiftApp {
     }
 }
 
+impl PathShiftApp {
+    /// Aviso si algún enlace registrado está roto (fuera de la pestaña Gestionar).
+    fn health_banner(&mut self, ctx: &egui::Context) {
+        let problems = self.manager.problems() as u64;
+        if problems == 0 || self.tab == Tab::Manager {
+            return;
+        }
+        egui::TopBottomPanel::top("health_alert").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    YELLOW,
+                    format!(
+                        "⚠ {} con problemas.",
+                        count(problems, "enlace", "enlaces")
+                    ),
+                );
+                if ui.button("Ver en Gestionar").clicked() {
+                    self.tab = Tab::Manager;
+                }
+            });
+            ui.add_space(4.0);
+        });
+    }
+}
+
 fn start_revert(
     ctx: &egui::Context,
     journal: SharedJournal,
@@ -177,6 +208,7 @@ impl eframe::App for PathShiftApp {
             ui.add_space(4.0);
         });
         self.pending_banner(ctx);
+        self.health_banner(ctx);
 
         let journal = self.journal.as_ref().ok();
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {

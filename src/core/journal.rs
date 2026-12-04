@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::volume::VolumeId;
 use super::LinkKind;
 
 /// Paso en curso de una operación. El orden importa: el rollback compara etapas.
@@ -76,6 +77,9 @@ pub struct Operation {
     /// Ya se mandaron a la Papelera los respaldos (`.bak` / copia sobrante).
     #[serde(default)]
     pub space_released: bool,
+    /// Disco de destino, para encontrarlo si cambia de letra.
+    #[serde(default)]
+    pub dest_volume: Option<VolumeId>,
 }
 
 pub struct Journal {
@@ -152,6 +156,7 @@ mod tests {
             error: None,
             bytes: 0,
             space_released: false,
+            dest_volume: None,
         }
     }
 

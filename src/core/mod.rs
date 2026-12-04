@@ -1,10 +1,12 @@
 pub mod copier;
 pub mod detector;
+pub mod health;
 pub mod journal;
 pub mod mover;
 pub mod preflight;
 pub mod safe_fs;
 pub mod symlink;
+pub mod volume;
 
 use std::fmt;
 use std::io;

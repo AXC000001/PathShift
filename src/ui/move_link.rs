@@ -346,7 +346,7 @@ fn poll_run(st: &mut MoveState) {
                     YELLOW,
                     format!(
                         "El original sigue en {} ocupando espacio, por si quieres deshacer. \
-                         «Liberar espacio» llegará en el próximo paso.",
+                         Cuando compruebes que todo va bien, usa «Liberar espacio» en Gestionar.",
                         bak.display()
                     ),
                 ));

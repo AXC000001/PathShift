@@ -92,6 +92,10 @@ usuario confirme.
    - Todo borrado de respaldos va a la Papelera (`safe_fs::recycle_owned`, solo
      `*.pathshift-bak` / `*.pathshift-old`).
 6. Vigilar y reparar enlaces (prioridad del usuario):
+   - 6a hecho en código (`core/volume.rs`, `core/health.rs`, Gestionar + aviso al
+     abrir); falta la prueba real con `subst` (P: -> Q: sobre `A:\PSDisco`).
+     Ojo: las letras de `subst` son por sesión; una app abierta como admin no ve
+     las creadas en una shell normal (y al revés).
    - Detectar: revisar al abrir los enlaces registrados (ok / roto / disco
      desconectado) y avisar; "Buscar enlaces" en carpetas para registrar los que
      no creó PathShift.
