@@ -86,7 +86,11 @@ usuario confirme.
      con fallo inyectado en cada paso y "apagón" + recuperación)
    - 4b UI: confirmación, barra de progreso, aviso de operaciones pendientes al abrir
      - hecho; probado de verdad C: -> A: con 200 MB (hash idéntico)
-5. Deshacer + «Liberar espacio» (mandar el `.bak` a la Papelera, doble confirmación)
-6. Gestionar (incluye detectar enlaces rotos)
+5. Deshacer + «Liberar espacio» + pestaña Gestionar (lista, estado del enlace) - hecho;
+   probado de verdad (liberar -> Papelera, deshacer A: -> C: con hash idéntico)
+   - Deshacer copia desde el DESTINO (datos más recientes), nunca restaura el `.bak`.
+   - Todo borrado de respaldos va a la Papelera (`safe_fs::recycle_owned`, solo
+     `*.pathshift-bak` / `*.pathshift-old`).
+6. Gestionar: detectar enlaces rotos fuera del journal, quitar operaciones de la lista
 7. Analizar
 8. Configuración (Developer Mode, disco por defecto)

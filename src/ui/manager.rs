@@ -1,0 +1,376 @@
+//! Pestaña «Gestionar»: operaciones hechas, estado del enlace, liberar espacio y deshacer.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use eframe::egui;
+
+use super::{GREEN, RED, YELLOW};
+use crate::app::{lock, SharedJournal};
+use crate::core::journal::{Operation, Stage};
+use crate::core::mover;
+use crate::core::preflight::{with_suffix, BACKUP_SUFFIX};
+use crate::core::human_bytes;
+
+#[derive(Default)]
+pub struct ManagerState {
+    confirm: Option<Confirm>,
+    job: Option<Job>,
+    message: Option<(egui::Color32, String)>,
+}
+
+impl ManagerState {
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    ReleaseSpace,
+    Undo,
+    DiscardLeftovers,
+}
+
+struct Confirm {
+    action: Action,
+    op: Operation,
+    checked: bool,
+}
+
+struct Job {
+    action: Action,
+    rx: mpsc::Receiver<Result<String, String>>,
+    copied: Arc<AtomicU64>,
+    total: u64,
+}
+
+pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>) {
+    ui.heading("Gestionar");
+    ui.weak("Carpetas que moviste con PathShift. Desde aquí puedes liberar espacio o deshacer.");
+    ui.add_space(8.0);
+
+    poll_job(st);
+    let Some(journal) = journal else {
+        ui.colored_label(RED, "No se pudo abrir el registro de operaciones.");
+        return;
+    };
+
+    if let Some(job) = &st.job {
+        show_progress(ui, job);
+        return; // el journal está ocupado mientras tanto
+    }
+    if let Some((color, msg)) = &st.message {
+        ui.colored_label(*color, msg);
+        ui.add_space(8.0);
+    }
+
+    let ops: Vec<Operation> = match journal.try_lock() {
+        Ok(j) => j.ops().iter().rev().cloned().collect(),
+        Err(_) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Hay otra operación en curso…");
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+    };
+    if ops.is_empty() {
+        ui.weak("Todavía no hay operaciones. Usa «Crear enlace → Mover y enlazar».");
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for op in &ops {
+                op_card(ui, st, op);
+                ui.add_space(6.0);
+            }
+        });
+
+    confirm_window(ui.ctx(), st, journal);
+}
+
+fn op_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.strong(format!("{}  ->  {}", op.source.display(), op.dest.display()));
+        ui.weak(format!(
+            "{} · {} · {}",
+            op.kind.name(),
+            human_bytes(op.bytes),
+            op.stage.label()
+        ));
+
+        match op.stage {
+            Stage::Done => done_card(ui, st, op),
+            Stage::Undone => {
+                ui.colored_label(
+                    GREEN,
+                    format!("↩ Deshecha: los datos volvieron a {}.", op.source.display()),
+                );
+                let left = mover::leftovers(op);
+                if !left.is_empty() {
+                    let list: Vec<String> = left.iter().map(|p| p.display().to_string()).collect();
+                    ui.colored_label(
+                        YELLOW,
+                        format!("Quedan copias sobrantes ocupando espacio: {}", list.join(", ")),
+                    );
+                    if ui.button("🗑 Mandar sobrantes a la Papelera").clicked() {
+                        st.confirm = Some(Confirm {
+                            action: Action::DiscardLeftovers,
+                            op: op.clone(),
+                            checked: false,
+                        });
+                    }
+                }
+            }
+            Stage::RolledBack => {
+                ui.weak("Se revirtió: no se movió nada.");
+            }
+            _ => {
+                ui.colored_label(
+                    YELLOW,
+                    "⚠ Quedó a medias. Usa «Revertir» en el aviso de arriba.",
+                );
+            }
+        }
+    });
+}
+
+fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation) {
+    let health = mover::check_link(op);
+    match &health {
+        Ok(()) => ui.colored_label(GREEN, "✔ El enlace funciona."),
+        Err(e) => ui.colored_label(RED, format!("✖ El enlace tiene un problema: {e}")),
+    };
+    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+    let has_bak = !op.same_volume && bak.is_dir();
+    if has_bak {
+        ui.colored_label(
+            YELLOW,
+            format!(
+                "El original sigue en {} ocupando unos {}.",
+                bak.display(),
+                human_bytes(op.bytes)
+            ),
+        );
+    } else if !op.same_volume {
+        ui.weak("Respaldo ya liberado.");
+    }
+
+    ui.horizontal(|ui| {
+        let ok = health.is_ok();
+        if has_bak
+            && ui
+                .add_enabled(ok, egui::Button::new("🗑 Liberar espacio"))
+                .on_hover_text("Manda el original apartado (.bak) a la Papelera.")
+                .clicked()
+        {
+            st.confirm = Some(Confirm {
+                action: Action::ReleaseSpace,
+                op: op.clone(),
+                checked: false,
+            });
+        }
+        if ui
+            .add_enabled(ok, egui::Button::new("↩ Deshacer"))
+            .on_hover_text("Devuelve los datos a su sitio original y quita el enlace.")
+            .clicked()
+        {
+            st.confirm = Some(Confirm {
+                action: Action::Undo,
+                op: op.clone(),
+                checked: false,
+            });
+        }
+    });
+}
+
+fn drive_of(p: &Path) -> String {
+    p.components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJournal) {
+    let Some(c) = &mut st.confirm else { return };
+    let (title, checkbox, go_label) = match c.action {
+        Action::ReleaseSpace => (
+            "¿Liberar espacio?",
+            "Comprobé que la aplicación funciona bien con los datos movidos",
+            "🗑 Mandar a la Papelera",
+        ),
+        Action::Undo => (
+            "¿Deshacer?",
+            "Cerré la aplicación que usa esta carpeta",
+            "↩ Deshacer",
+        ),
+        Action::DiscardLeftovers => (
+            "¿Mandar sobrantes a la Papelera?",
+            "Comprobé que la aplicación funciona bien tras deshacer",
+            "🗑 Mandar a la Papelera",
+        ),
+    };
+    let (mut start, mut cancel) = (false, false);
+
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            let op = &c.op;
+            match c.action {
+                Action::ReleaseSpace => {
+                    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+                    ui.label(format!(
+                        "Se enviará {} (unos {}) a la Papelera de reciclaje.",
+                        bak.display(),
+                        human_bytes(op.bytes)
+                    ));
+                    ui.colored_label(
+                        YELLOW,
+                        format!(
+                            "Ojo: mientras esté en la Papelera sigue ocupando espacio en {}. \
+                             Vacía la Papelera para liberarlo de verdad.",
+                            drive_of(&op.source)
+                        ),
+                    );
+                    ui.label(format!(
+                        "Podrás seguir deshaciendo: los datos se copiarían de vuelta desde {}.",
+                        op.dest.display()
+                    ));
+                }
+                Action::Undo => {
+                    if op.same_volume {
+                        ui.label("Mismo disco: los datos volverán a su sitio al instante.");
+                    } else {
+                        ui.label(format!(
+                            "Se copiarán los datos (unos {}) de {} de vuelta a {}, y se quitará el enlace.",
+                            human_bytes(op.bytes),
+                            op.dest.display(),
+                            op.source.display()
+                        ));
+                        ui.label(
+                            "Se copia desde el destino porque tiene lo más reciente \
+                             (lo que la aplicación haya guardado después de mover).",
+                        );
+                        ui.label(
+                            "Las copias que sobren no se borran: podrás mandarlas a la Papelera después.",
+                        );
+                    }
+                    ui.label("Si algo falla, el enlace queda como está y no se pierde nada.");
+                }
+                Action::DiscardLeftovers => {
+                    let list: Vec<String> = mover::leftovers(op)
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    ui.label(format!("Se enviará a la Papelera: {}", list.join(", ")));
+                    ui.label(format!(
+                        "Tus datos están a salvo en {}.",
+                        op.source.display()
+                    ));
+                }
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut c.checked, checkbox);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancelar").clicked();
+                start = ui
+                    .add_enabled(c.checked, egui::Button::new(go_label))
+                    .on_disabled_hover_text("Marca la casilla primero.")
+                    .clicked();
+            });
+        });
+
+    if cancel {
+        st.confirm = None;
+    } else if start {
+        if let Some(c) = st.confirm.take() {
+            st.message = None;
+            st.job = Some(start_job(ctx, journal.clone(), &c));
+        }
+    }
+}
+
+fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> Job {
+    let (tx, rx) = mpsc::channel();
+    let copied = Arc::new(AtomicU64::new(0));
+    let (counter, ctx, action, op) = (copied.clone(), ctx.clone(), c.action, c.op.clone());
+    std::thread::spawn(move || {
+        let mut j = lock(&journal);
+        let result = match action {
+            Action::ReleaseSpace => mover::release_space(&mut j, op.id).map(|()| {
+                format!(
+                    "✅ Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.",
+                    drive_of(&op.source)
+                )
+            }),
+            Action::Undo => mover::undo(&mut j, op.id, &counter, &mover::no_fault).map(|()| {
+                format!(
+                    "✅ Deshecho: {} vuelve a ser una carpeta normal con tus datos.",
+                    op.source.display()
+                )
+            }),
+            Action::DiscardLeftovers => mover::discard_leftovers(&mut j, op.id)
+                .map(|()| "✅ Sobrantes enviados a la Papelera.".to_owned()),
+        };
+        let _ = tx.send(result.map_err(|e| e.to_string()));
+        ctx.request_repaint();
+    });
+    Job {
+        action: c.action,
+        rx,
+        copied,
+        total: c.op.bytes,
+    }
+}
+
+fn poll_job(st: &mut ManagerState) {
+    let Some(job) = &st.job else { return };
+    let result = match job.rx.try_recv() {
+        Ok(r) => r,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Err("la operación se detuvo inesperadamente".to_owned())
+        }
+    };
+    st.job = None;
+    st.message = Some(match result {
+        Ok(msg) => (GREEN, msg),
+        Err(e) => (RED, format!("❌ {e}. No se borró nada.")),
+    });
+}
+
+fn show_progress(ui: &mut egui::Ui, job: &Job) {
+    let copied = job.copied.load(Ordering::Relaxed);
+    if job.action == Action::Undo && job.total > 0 && copied < job.total {
+        ui.add(
+            egui::ProgressBar::new(copied as f32 / job.total as f32)
+                .show_percentage()
+                .text(format!(
+                    "Copiando de vuelta… {} de {}",
+                    human_bytes(copied),
+                    human_bytes(job.total)
+                )),
+        );
+    } else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(match job.action {
+                Action::Undo => "Terminando de deshacer…",
+                _ => "Enviando a la Papelera…",
+            });
+        });
+    }
+    ui.colored_label(YELLOW, "No cierres PathShift hasta que termine.");
+    ui.ctx().request_repaint_after(Duration::from_millis(100));
+}

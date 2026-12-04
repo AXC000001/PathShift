@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 use super::{count, detector, human_bytes, safe_fs, LinkKind};
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
-pub const BACKUP_SUFFIX: &str = ".pathshift-bak";
+pub use super::safe_fs::BACKUP_SUFFIX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {

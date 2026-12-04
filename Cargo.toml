@@ -8,7 +8,11 @@ description = "Gestor de symlinks, junctions y hardlinks para Windows 11"
 eframe = "0.29"
 rfd = "0.15"
 walkdir = "2.5"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+] }
 junction = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

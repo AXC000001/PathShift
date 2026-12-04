@@ -1,4 +1,5 @@
 pub mod create_link;
+pub mod manager;
 mod move_link;
 
 use eframe::egui::Color32;

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
-use super::safe_fs::{self, STAGING_SUFFIX};
+use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
 use super::{copier, count, human_bytes, LinkKind};
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
@@ -107,17 +107,193 @@ pub fn execute(
         stage: Stage::Planned,
         created_dirs: Vec::new(),
         error: None,
+        bytes: plan.scan.map_or(0, |s| s.bytes),
+        space_released: false,
     };
     perform(op, journal, copied_bytes, fault)
 }
 
-/// Revierte una operación que quedó a medias (p. ej. la app se cerró en medio).
-pub fn rollback_incomplete(journal: &mut Journal, id: u64) -> io::Result<()> {
-    let mut op = journal
+fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
+    journal
         .get(id)
         .cloned()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operación no encontrada"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "operación no encontrada"))
+}
+
+/// Deja en un estado coherente una operación que quedó a medias
+/// (p. ej. la app se cerró en medio de mover o de deshacer).
+pub fn rollback_incomplete(journal: &mut Journal, id: u64) -> io::Result<()> {
+    let mut op = get_op(journal, id)?;
+    if op.stage == Stage::Undoing {
+        return recover_undo(&mut op, journal);
+    }
     rollback(&mut op, journal)
+}
+
+/// El enlace de una operación completada funciona: está en el origen, apunta
+/// al destino, se puede leer, y el destino es una carpeta real.
+pub fn check_link(op: &Operation) -> io::Result<()> {
+    verify_link(&op.source, &op.dest)?;
+    if !is_real_dir(&op.dest) {
+        return Err(io::Error::other(format!(
+            "{} no es una carpeta real",
+            op.dest.display()
+        )));
+    }
+    Ok(())
+}
+
+/// ¿Quedan respaldos de esta operación ocupando espacio?
+pub fn leftovers(op: &Operation) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+    if is_real_dir(&bak) {
+        found.push(bak);
+    }
+    if op.stage == Stage::Undone {
+        for p in [op.dest.clone(), with_suffix(&op.dest, OLD_SUFFIX)] {
+            if is_real_dir(&p) {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+/// «Liberar espacio»: manda a la Papelera el original apartado (`.bak`).
+/// Solo si la operación está completa y el enlace funciona.
+pub fn release_space(journal: &mut Journal, id: u64) -> io::Result<()> {
+    let mut op = get_op(journal, id)?;
+    if op.stage != Stage::Done || op.same_volume {
+        return Err(io::Error::other("esta operación no tiene respaldo que liberar"));
+    }
+    check_link(&op)?;
+    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+    if !is_real_dir(&bak) {
+        return Err(io::Error::other(format!("no se encontró {}", bak.display())));
+    }
+    safe_fs::recycle_owned(&bak).map_err(io::Error::other)?;
+    op.space_released = true;
+    journal.put(&op)
+}
+
+/// «Deshacer»: devuelve los datos MÁS RECIENTES (los del destino) a su sitio
+/// original y quita el enlace. No toca los sobrantes (`discard_leftovers`).
+///
+/// Si algo falla, el enlace queda como estaba y la operación sigue «completada».
+pub fn undo(
+    journal: &mut Journal,
+    id: u64,
+    copied_bytes: &AtomicU64,
+    fault: Fault,
+) -> io::Result<()> {
+    let mut op = get_op(journal, id)?;
+    if op.stage != Stage::Done {
+        return Err(io::Error::other("solo se puede deshacer una operación completada"));
+    }
+    check_link(&op)?;
+    let restore = with_suffix(&op.source, STAGING_SUFFIX);
+    if present(&restore) {
+        return Err(io::Error::other(format!(
+            "ya existe {}; revísalo antes de deshacer",
+            restore.display()
+        )));
+    }
+
+    op.stage = Stage::Undoing;
+    journal.put(&op)?;
+    let result = undo_steps(&op, &restore, copied_bytes, fault);
+    op.stage = if result.is_ok() { Stage::Undone } else { Stage::Done };
+    if let Err(e) = &result {
+        op.error = Some(format!("no se pudo deshacer: {e}"));
+    }
+    journal.put(&op)?;
+    result
+}
+
+fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: Fault) -> io::Result<()> {
+    let (src, dst) = (&op.source, &op.dest);
+    if op.same_volume {
+        fault(Stage::Undoing)?;
+        safe_fs::remove_link(src).map_err(io::Error::other)?;
+        if let Err(e) = fs::rename(dst, src) {
+            create_link(op.kind, src, dst)?;
+            return Err(e);
+        }
+        return Ok(());
+    }
+
+    // Copiar de vuelta y verificar, con el enlace todavía en su sitio.
+    let prepared = copier::copy_tree(dst, restore, copied_bytes).and_then(|copied| {
+        let found = copier::tally(restore)?;
+        if found != copied {
+            return Err(io::Error::other(
+                "la copia de vuelta no coincide (¿alguna aplicación está escribiendo ahí?)",
+            ));
+        }
+        fault(Stage::Undoing)
+    });
+    if let Err(e) = prepared {
+        if present(restore) {
+            safe_fs::remove_staging(restore).map_err(io::Error::other)?;
+        }
+        return Err(e);
+    }
+
+    // Cambiar el enlace por la copia.
+    safe_fs::remove_link(src).map_err(io::Error::other)?;
+    if let Err(e) = fs::rename(restore, src) {
+        create_link(op.kind, src, dst)?;
+        safe_fs::remove_staging(restore).map_err(io::Error::other)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Tras deshacer: manda a la Papelera la copia del destino y el `.bak`.
+/// Solo si el original está de vuelta como carpeta real.
+pub fn discard_leftovers(journal: &mut Journal, id: u64) -> io::Result<()> {
+    let mut op = get_op(journal, id)?;
+    if op.stage != Stage::Undone || !is_real_dir(&op.source) {
+        return Err(io::Error::other(
+            "solo se pueden descartar sobrantes de una operación deshecha",
+        ));
+    }
+    if !op.same_volume && is_real_dir(&op.dest) {
+        // Se renombra para que en la Papelera quede claro qué es.
+        fs::rename(&op.dest, with_suffix(&op.dest, OLD_SUFFIX))?;
+    }
+    for path in leftovers(&op) {
+        safe_fs::recycle_owned(&path).map_err(io::Error::other)?;
+    }
+    op.space_released = true;
+    journal.put(&op)
+}
+
+/// Recuperación tras un apagón en medio de «Deshacer».
+fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Result<()> {
+    let restore = with_suffix(&op.source, STAGING_SUFFIX);
+    if safe_fs::is_link(&op.source).unwrap_or(false) {
+        // No se llegó a cambiar el enlace: se descarta la copia a medias.
+        if present(&restore) {
+            safe_fs::remove_staging(&restore).map_err(io::Error::other)?;
+        }
+        op.stage = Stage::Done;
+    } else if is_real_dir(&op.source) {
+        op.stage = Stage::Undone; // ya había terminado
+    } else if !op.same_volume && is_real_dir(&restore) {
+        // Se quitó el enlace pero no se llegó a renombrar la copia (ya verificada).
+        fs::rename(&restore, &op.source)?;
+        op.stage = Stage::Undone;
+    } else if op.same_volume && is_real_dir(&op.dest) {
+        fs::rename(&op.dest, &op.source)?;
+        op.stage = Stage::Undone;
+    } else {
+        // Volver a dejar el enlace: los datos siguen en el destino.
+        create_link(op.kind, &op.source, &op.dest)?;
+        op.stage = Stage::Done;
+    }
+    journal.put(op)
 }
 
 fn perform(
@@ -402,7 +578,23 @@ mod tests {
             stage: Stage::Planned,
             created_dirs: Vec::new(),
             error: None,
+            bytes: 0,
+            space_released: false,
         }
+    }
+
+    /// Mueve con éxito y devuelve el id (1).
+    fn moved(f: &mut Fixture, same_volume: bool) -> u64 {
+        let o = op(f, same_volume);
+        perform(o, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        1
+    }
+
+    /// Simula que la app escribió datos nuevos después de mover (van al destino).
+    fn app_writes_after_move(f: &Fixture) -> BTreeMap<String, String> {
+        fs::write(f.src.join("config.json"), br#"{"tema":"claro"}"#).unwrap();
+        fs::write(f.src.join("nuevo.txt"), b"escrito tras mover").unwrap();
+        snapshot(&f.dst)
     }
 
     fn fail_at(stage: Stage) -> impl Fn(Stage) -> io::Result<()> {
@@ -596,6 +788,101 @@ mod tests {
         assert!(matches!(err, MoveError::Blocked(_)), "{err}");
         assert!(f.journal.ops().is_empty());
         assert_eq!(snapshot(&f.src), f.original);
+    }
+
+    #[test]
+    fn undo_brings_back_the_latest_data() {
+        for same_volume in [false, true] {
+            let mut f = fixture();
+            let id = moved(&mut f, same_volume);
+            let latest = app_writes_after_move(&f);
+            assert_ne!(latest, f.original);
+
+            undo(&mut f.journal, id, &AtomicU64::new(0), &no_fault).unwrap();
+
+            assert!(!safe_fs::is_link(&f.src).unwrap(), "ya no es un enlace");
+            assert_eq!(snapshot(&f.src), latest, "volvieron los datos MÁS RECIENTES");
+            assert!(!present(&with_suffix(&f.src, STAGING_SUFFIX)));
+            assert_eq!(f.journal.get(id).unwrap().stage, Stage::Undone);
+            if !same_volume {
+                // Los sobrantes siguen ahí hasta que el usuario los mande a la Papelera.
+                assert_eq!(snapshot(&f.dst), latest);
+                let found = leftovers(f.journal.get(id).unwrap());
+                assert_eq!(found.len(), 2, "{found:?}"); // .bak + copia del destino
+            }
+            assert_eq!(fs::read(&f.outside_file).unwrap(), b"no me borres");
+        }
+    }
+
+    #[test]
+    fn failed_undo_keeps_the_link_working() {
+        for same_volume in [false, true] {
+            let mut f = fixture();
+            let id = moved(&mut f, same_volume);
+            let latest = app_writes_after_move(&f);
+
+            let r = undo(&mut f.journal, id, &AtomicU64::new(0), &fail_at(Stage::Undoing));
+
+            assert!(r.is_err());
+            let o = f.journal.get(id).unwrap().clone();
+            assert_eq!(o.stage, Stage::Done);
+            check_link(&o).unwrap();
+            assert_eq!(snapshot(&f.src), latest);
+            assert!(!present(&with_suffix(&f.src, STAGING_SUFFIX)), "sin restos");
+        }
+    }
+
+    #[test]
+    fn crash_during_undo_before_switching_keeps_link() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        // Apagón mientras se copiaba de vuelta: copia a medias, enlace intacto.
+        let restore = with_suffix(&f.src, STAGING_SUFFIX);
+        fs::create_dir_all(&restore).unwrap();
+        fs::write(restore.join("trozo"), b"12").unwrap();
+        let mut o = f.journal.get(id).unwrap().clone();
+        o.stage = Stage::Undoing;
+        f.journal.put(&o).unwrap();
+
+        rollback_incomplete(&mut f.journal, id).unwrap();
+
+        let o = f.journal.get(id).unwrap().clone();
+        assert_eq!(o.stage, Stage::Done);
+        check_link(&o).unwrap();
+        assert!(!present(&restore));
+    }
+
+    #[test]
+    fn crash_during_undo_after_removing_link_finishes_undo() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        let latest = app_writes_after_move(&f);
+        // Apagón justo después de quitar el enlace (la copia ya estaba verificada).
+        let restore = with_suffix(&f.src, STAGING_SUFFIX);
+        copier::copy_tree(&f.dst, &restore, &AtomicU64::new(0)).unwrap();
+        safe_fs::remove_link(&f.src).unwrap();
+        let mut o = f.journal.get(id).unwrap().clone();
+        o.stage = Stage::Undoing;
+        f.journal.put(&o).unwrap();
+
+        rollback_incomplete(&mut f.journal, id).unwrap();
+
+        assert_eq!(f.journal.get(id).unwrap().stage, Stage::Undone);
+        assert!(is_real_dir(&f.src));
+        assert_eq!(snapshot(&f.src), latest);
+    }
+
+    #[test]
+    fn release_and_discard_refuse_unsafe_states() {
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        // Enlace roto: no se puede liberar el respaldo.
+        safe_fs::remove_link(&f.src).unwrap();
+        assert!(release_space(&mut f.journal, id).is_err());
+        assert_eq!(snapshot(&with_suffix(&f.src, BACKUP_SUFFIX)), f.original);
+        // Operación sin deshacer: no hay sobrantes que descartar.
+        assert!(discard_leftovers(&mut f.journal, id).is_err());
+        assert!(is_real_dir(&f.dst));
     }
 
     #[test]

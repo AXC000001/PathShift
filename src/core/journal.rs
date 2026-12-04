@@ -28,11 +28,15 @@ pub enum Stage {
     RolledBack,
     /// El rollback no pudo terminar: hace falta revisión manual.
     RollbackFailed,
+    /// Deshaciendo una operación completada (copiando de vuelta).
+    Undoing,
+    /// Deshecha: los datos volvieron a su sitio original.
+    Undone,
 }
 
 impl Stage {
     pub fn is_finished(self) -> bool {
-        matches!(self, Stage::Done | Stage::RolledBack)
+        matches!(self, Stage::Done | Stage::RolledBack | Stage::Undone)
     }
 
     pub fn label(self) -> &'static str {
@@ -49,6 +53,8 @@ impl Stage {
             Stage::Done => "completada",
             Stage::RolledBack => "revertida",
             Stage::RollbackFailed => "reversión fallida",
+            Stage::Undoing => "deshacer",
+            Stage::Undone => "deshecha",
         }
     }
 }
@@ -64,6 +70,12 @@ pub struct Operation {
     /// Carpetas padre que creó la operación (la más profunda primero).
     pub created_dirs: Vec<PathBuf>,
     pub error: Option<String>,
+    /// Tamaño de los datos al moverlos.
+    #[serde(default)]
+    pub bytes: u64,
+    /// Ya se mandaron a la Papelera los respaldos (`.bak` / copia sobrante).
+    #[serde(default)]
+    pub space_released: bool,
 }
 
 pub struct Journal {
@@ -89,7 +101,6 @@ impl Journal {
         Ok(Self { path, ops })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // la usará la pestaña «Gestionar»
     pub fn ops(&self) -> &[Operation] {
         &self.ops
     }
@@ -139,6 +150,8 @@ mod tests {
             stage,
             created_dirs: vec![],
             error: None,
+            bytes: 0,
+            space_released: false,
         }
     }
 

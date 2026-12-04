@@ -5,16 +5,24 @@
 //! - `remove_staging` solo borra carpetas temporales propias de la app y, si
 //!   encuentra un enlace dentro, quita el enlace sin entrar en él.
 //! - `remove_empty_dir` solo borra carpetas reales vacías.
+//! - `recycle_owned` solo manda a la Papelera respaldos propios
+//!   (`*.pathshift-bak`, `*.pathshift-old`); nunca borra de forma definitiva sin
+//!   que Windows lo pregunte.
 #![allow(clippy::disallowed_methods)]
 
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Sufijo de las copias en curso; solo esas carpetas puede borrar `remove_staging`.
 pub const STAGING_SUFFIX: &str = ".pathshift-partial";
+/// Original apartado tras mover (mismo valor que `preflight::BACKUP_SUFFIX`).
+pub const BACKUP_SUFFIX: &str = ".pathshift-bak";
+/// Copia que sobró tras deshacer.
+pub const OLD_SUFFIX: &str = ".pathshift-old";
 
 #[derive(Debug)]
 pub enum SafeFsError {
@@ -83,6 +91,54 @@ pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
         return Err(SafeFsError::NotStaging(path.to_path_buf()));
     }
     remove_tree_no_follow(path)?;
+    Ok(())
+}
+
+/// Manda a la Papelera un respaldo propio (`*.pathshift-bak` / `*.pathshift-old`).
+///
+/// Si no cabe en la Papelera, Windows avisa antes de borrarlo de forma definitiva.
+pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
+    let owned = path.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy();
+        n.ends_with(BACKUP_SUFFIX) || n.ends_with(OLD_SUFFIX)
+    });
+    if !owned || is_link(path)? {
+        return Err(SafeFsError::NotStaging(path.to_path_buf()));
+    }
+    shell_recycle(path)?;
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(SafeFsError::Io(io::Error::other(
+            "no se envió a la Papelera (¿se canceló?)",
+        )));
+    }
+    Ok(())
+}
+
+fn shell_recycle(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+    // Lista terminada en doble 0, como exige la API.
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    from.extend([0, 0]);
+    // SAFETY: estructura C simple; todo a cero es un valor válido (punteros nulos).
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    // ALLOWUNDO = Papelera. WANTNUKEWARNING = si no cabe, Windows pregunta antes
+    // de borrar definitivamente (anula NOCONFIRMATION para ese caso).
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING) as _;
+    // SAFETY: `op` está inicializada y `from` vive hasta después de la llamada.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(io::Error::other(format!(
+            "la Papelera rechazó la operación (código {code})"
+        )));
+    }
+    if op.fAnyOperationsAborted != 0 {
+        return Err(io::Error::other("operación cancelada"));
+    }
     Ok(())
 }
 
@@ -200,6 +256,17 @@ mod tests {
         let tmp = TempDir::new();
         let (dir, file) = precious_dir(tmp.path());
         assert!(remove_empty_dir(&dir).is_err());
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn recycle_refuses_foreign_folders_and_links() {
+        let tmp = TempDir::new();
+        let (dir, file) = precious_dir(tmp.path());
+        assert!(matches!(recycle_owned(&dir), Err(SafeFsError::NotStaging(_))));
+        let link = tmp.path().join(format!("x{BACKUP_SUFFIX}"));
+        junction::create(&dir, &link).unwrap();
+        assert!(matches!(recycle_owned(&link), Err(SafeFsError::NotStaging(_))));
         assert!(file.exists());
     }
 

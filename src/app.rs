@@ -24,6 +24,7 @@ enum Tab {
 pub struct PathShiftApp {
     tab: Tab,
     create_link: ui::create_link::CreateLinkState,
+    manager: ui::manager::ManagerState,
     /// Error en texto si no se pudo abrir (entonces no se permite mover nada).
     journal: Result<SharedJournal, String>,
     /// Reversión de una operación pendiente, corriendo en segundo plano.
@@ -42,6 +43,7 @@ impl PathShiftApp {
         Self {
             tab: Tab::CreateLink,
             create_link: Default::default(),
+            manager: Default::default(),
             journal,
             revert: None,
             revert_msg: None,
@@ -50,7 +52,7 @@ impl PathShiftApp {
     }
 
     fn busy(&self) -> bool {
-        self.create_link.is_busy() || self.revert.is_some()
+        self.create_link.is_busy() || self.manager.is_busy() || self.revert.is_some()
     }
 
     /// Aviso de operaciones que quedaron a medias, con botón para revertirlas.
@@ -107,7 +109,7 @@ impl PathShiftApp {
                             op.stage.label()
                         ),
                     );
-                    let can_revert = self.revert.is_none() && !self.create_link.is_busy();
+                    let can_revert = !self.busy();
                     let button = ui
                         .add_enabled(can_revert, egui::Button::new("↩ Revertir"))
                         .on_hover_text("Deja todo como estaba antes de empezar. No borra datos originales.");
@@ -182,7 +184,7 @@ impl eframe::App for PathShiftApp {
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal),
             Tab::Analyzer => placeholder(ui, "Analizar"),
-            Tab::Manager => placeholder(ui, "Gestionar"),
+            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal),
             Tab::Settings => placeholder(ui, "Configuración"),
         });
     }
