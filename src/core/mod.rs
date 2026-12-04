@@ -1,4 +1,7 @@
+pub mod copier;
 pub mod detector;
+pub mod journal;
+pub mod mover;
 pub mod preflight;
 pub mod safe_fs;
 pub mod symlink;
@@ -7,10 +10,12 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 /// Código de Windows ERROR_PRIVILEGE_NOT_HELD (falta Developer Mode o admin).
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum LinkKind {
     #[default]
     Symlink,
@@ -115,6 +120,15 @@ pub fn human_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// "1 archivo", "3 archivos".
+pub fn count(n: u64, singular: &str, plural: &str) -> String {
+    if n == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{n} {plural}")
     }
 }
 

@@ -10,7 +10,7 @@ use eframe::egui;
 use super::create_link::{kind_selector, path_row};
 use super::{GREEN, RED, YELLOW};
 use crate::core::preflight::{self, Level, Plan};
-use crate::core::{human_bytes, LinkKind};
+use crate::core::{count, human_bytes, LinkKind};
 
 #[derive(Default)]
 pub struct MoveState {
@@ -163,9 +163,9 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan) {
         .show(ui, |ui| {
             if let Some(s) = &plan.scan {
                 ui.label(format!(
-                    "📁 {} archivos · {} carpetas · {}",
-                    s.files,
-                    s.dirs,
+                    "📁 {} · {} · {}",
+                    count(s.files, "archivo", "archivos"),
+                    count(s.dirs, "carpeta", "carpetas"),
                     human_bytes(s.bytes)
                 ));
                 ui.add_space(6.0);

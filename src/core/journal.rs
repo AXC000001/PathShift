@@ -1,0 +1,175 @@
+//! Registro persistente de operaciones (`%LOCALAPPDATA%\PathShift\journal.json`).
+//!
+//! Se escribe ANTES de cada paso, para que si la app o el PC se caen a mitad
+//! de una operación se pueda revertir al volver a abrir.
+#![cfg_attr(not(test), allow(dead_code))] // se conecta a la UI en el paso 4b
+
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::LinkKind;
+
+/// Paso en curso de una operación. El orden importa: el rollback compara etapas.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Planned,
+    CreatingParent,
+    Copying,
+    Verifying,
+    RenamingCopy,
+    /// Solo en el mismo disco: renombrar origen -> destino.
+    Moving,
+    SettingAside,
+    Linking,
+    VerifyingLink,
+    Done,
+    RolledBack,
+    /// El rollback no pudo terminar: hace falta revisión manual.
+    RollbackFailed,
+}
+
+impl Stage {
+    pub fn is_finished(self) -> bool {
+        matches!(self, Stage::Done | Stage::RolledBack)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Stage::Planned => "planificada",
+            Stage::CreatingParent => "crear carpeta de destino",
+            Stage::Copying => "copiar",
+            Stage::Verifying => "verificar copia",
+            Stage::RenamingCopy => "renombrar copia",
+            Stage::Moving => "mover",
+            Stage::SettingAside => "apartar original",
+            Stage::Linking => "crear enlace",
+            Stage::VerifyingLink => "verificar enlace",
+            Stage::Done => "completada",
+            Stage::RolledBack => "revertida",
+            Stage::RollbackFailed => "reversión fallida",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Operation {
+    pub id: u64,
+    pub source: PathBuf,
+    pub dest: PathBuf,
+    pub kind: LinkKind,
+    pub same_volume: bool,
+    pub stage: Stage,
+    /// Carpetas padre que creó la operación (la más profunda primero).
+    pub created_dirs: Vec<PathBuf>,
+    pub error: Option<String>,
+}
+
+pub struct Journal {
+    path: PathBuf,
+    ops: Vec<Operation>,
+}
+
+impl Journal {
+    /// Ubicación por defecto: `%LOCALAPPDATA%\PathShift\journal.json`.
+    pub fn default_path() -> Option<PathBuf> {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("PathShift").join("journal.json"))
+    }
+
+    /// Abre el journal. Si está dañado devuelve error y NO lo sobrescribe.
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let ops = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, ops })
+    }
+
+    pub fn ops(&self) -> &[Operation] {
+        &self.ops
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Operation> {
+        self.ops.iter().find(|o| o.id == id)
+    }
+
+    /// Operaciones a medias (la app se cerró en medio, o el rollback falló).
+    pub fn incomplete(&self) -> impl Iterator<Item = &Operation> {
+        self.ops.iter().filter(|o| !o.stage.is_finished())
+    }
+
+    /// Inserta o reemplaza la operación (por `id`) y guarda en disco.
+    pub fn put(&mut self, op: &Operation) -> io::Result<()> {
+        match self.ops.iter_mut().find(|o| o.id == op.id) {
+            Some(existing) => *existing = op.clone(),
+            None => self.ops.push(op.clone()),
+        }
+        self.save()
+    }
+
+    /// Escritura atómica: archivo temporal + renombrar encima.
+    fn save(&self) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec_pretty(&self.ops).map_err(io::Error::other)?;
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::safe_fs::test_util::TempDir;
+
+    fn op(id: u64, stage: Stage) -> Operation {
+        Operation {
+            id,
+            source: r"C:\a".into(),
+            dest: r"D:\a".into(),
+            kind: LinkKind::Junction,
+            same_volume: false,
+            stage,
+            created_dirs: vec![],
+            error: None,
+        }
+    }
+
+    #[test]
+    fn persists_and_reloads() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("sub").join("journal.json");
+        let mut j = Journal::open(path.clone()).unwrap();
+        j.put(&op(1, Stage::Copying)).unwrap();
+        j.put(&op(2, Stage::Done)).unwrap();
+        j.put(&op(1, Stage::Linking)).unwrap();
+
+        let j = Journal::open(path).unwrap();
+        assert_eq!(j.ops().len(), 2);
+        assert_eq!(j.get(1).unwrap().stage, Stage::Linking);
+        let pending: Vec<u64> = j.incomplete().map(|o| o.id).collect();
+        assert_eq!(pending, vec![1]);
+    }
+
+    #[test]
+    fn default_path_is_in_local_appdata() {
+        let p = Journal::default_path().unwrap();
+        assert!(p.ends_with(r"PathShift\journal.json"));
+    }
+
+    #[test]
+    fn corrupt_journal_is_an_error_and_is_kept() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("journal.json");
+        fs::write(&path, b"{ esto no es json").unwrap();
+        assert!(Journal::open(path.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{ esto no es json");
+    }
+}

@@ -68,6 +68,12 @@ usuario confirme.
 - Ojo: `Metadata::is_dir()` es `false` para symlinks/junctions de carpeta; para
   saber si un enlace es de carpeta mirar `FILE_ATTRIBUTE_DIRECTORY` (0x10).
 - Los enlaces internos de una carpeta a mover se copian como enlaces, sin su contenido.
+- El rollback mira el estado REAL del disco (no solo la etapa del journal), así
+  sirve tanto tras un fallo como tras un apagón. Recuperación = solo revertir
+  (no "retomar hacia delante").
+- `mover::execute` repite el preflight antes de tocar nada.
+- La copia no conserva ACLs (los archivos heredan permisos del destino); sí
+  atributos y fecha de modificación (CopyFileEx).
 - Las dependencias se añaden en el paso que las usa (cargo avisa de las no usadas).
 
 ## Orden de tareas
@@ -76,6 +82,9 @@ usuario confirme.
 2. `safe_fs` + tests - hecho
 3. Preflight + modo simulación - hecho (`core/preflight.rs`, `ui/move_link.rs`)
 4. Mover y enlazar con journal
+   - 4a motor - hecho (`core/copier.rs`, `core/journal.rs`, `core/mover.rs`; tests
+     con fallo inyectado en cada paso y "apagón" + recuperación)
+   - 4b UI: confirmación, barra de progreso, aviso de operaciones pendientes al abrir
 5. Deshacer
 6. Gestionar (incluye detectar enlaces rotos)
 7. Analizar

@@ -39,6 +39,8 @@ impl fmt::Display for SafeFsError {
     }
 }
 
+impl std::error::Error for SafeFsError {}
+
 impl From<io::Error> for SafeFsError {
     fn from(e: io::Error) -> Self {
         SafeFsError::Io(e)
@@ -73,7 +75,6 @@ pub fn remove_empty_dir(path: &Path) -> Result<(), SafeFsError> {
 }
 
 /// Borra una copia temporal propia (`*.pathshift-partial`) sin seguir enlaces.
-#[allow(dead_code)] // se usa en el paso "Mover y enlazar"
 pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
     let is_staging = path
         .file_name()
@@ -99,13 +100,21 @@ fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
 }
 
 /// Borrado recursivo que nunca entra en enlaces: los quita como entradas.
-#[allow(dead_code)] // se usa en el paso "Mover y enlazar"
+/// Solo se usa sobre copias temporales propias, así que puede quitar el
+/// atributo de solo lectura de los archivos copiados para poder borrarlos.
 fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() && !meta.file_type().is_symlink() {
+    let is_link = meta.file_type().is_symlink();
+    if meta.is_dir() && !is_link {
         for entry in fs::read_dir(path)? {
             remove_tree_no_follow(&entry?.path())?;
         }
+    } else if !is_link && meta.permissions().readonly() {
+        // Nunca sobre un enlace: set_permissions seguiría el enlace.
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // en Windows es solo el atributo
+        perms.set_readonly(false);
+        fs::set_permissions(path, perms)?;
     }
     remove_entry_no_follow(path)
 }
@@ -210,6 +219,21 @@ mod tests {
         junction::create(&dir, &link).unwrap();
         assert!(matches!(remove_staging(&link), Err(SafeFsError::NotStaging(_))));
         assert!(file.exists());
+    }
+
+    #[test]
+    fn remove_staging_handles_readonly_files() {
+        let tmp = TempDir::new();
+        let staging = tmp.path().join(format!("App{STAGING_SUFFIX}"));
+        fs::create_dir(&staging).unwrap();
+        let file = staging.join("solo-lectura.txt");
+        fs::write(&file, b"x").unwrap();
+        let mut perms = fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).unwrap();
+
+        remove_staging(&staging).unwrap();
+        assert!(!staging.exists());
     }
 
     #[test]

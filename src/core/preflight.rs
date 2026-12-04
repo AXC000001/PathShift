@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use walkdir::WalkDir;
 
-use super::{detector, human_bytes, safe_fs, LinkKind};
+use super::{count, detector, human_bytes, safe_fs, LinkKind};
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
 pub const BACKUP_SUFFIX: &str = ".pathshift-bak";
@@ -35,12 +35,22 @@ pub struct Scan {
     pub dirs: u64,
 }
 
+/// Lo que necesita el ejecutor: rutas ya normalizadas.
+#[derive(Debug, Clone)]
+pub struct MoveSpec {
+    pub source: PathBuf,
+    pub dest: PathBuf,
+    pub same_volume: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Plan {
     pub checks: Vec<Check>,
     /// Pasos que se ejecutarían, en orden. Vacío si algo bloquea.
     pub steps: Vec<String>,
     pub scan: Option<Scan>,
+    /// Solo presente si no hay bloqueos.
+    pub spec: Option<MoveSpec>,
 }
 
 impl Plan {
@@ -126,6 +136,11 @@ pub fn build_plan(source: &Path, dest: &Path, kind: LinkKind, progress: &AtomicU
             plan.scan.as_ref(),
             dest_anchor.as_deref(),
         );
+        plan.spec = Some(MoveSpec {
+            source,
+            dest,
+            same_volume,
+        });
     }
     plan
 }
@@ -237,23 +252,22 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
 
     if let Some(first) = unreadable.first() {
         plan.block(format!(
-            "No se pudieron leer {} elementos (p. ej. {}). Cierra la aplicación que los usa \
+            "No se pudieron leer {} (p. ej. {}). Cierra la aplicación que los usa \
              o abre PathShift como administrador.",
-            unreadable.len(),
+            count(unreadable.len() as u64, "elemento", "elementos"),
             first.display()
         ));
     } else {
         plan.ok(format!(
-            "Se pudo leer todo: {} archivos, {}.",
-            scan.files,
+            "Se pudo leer todo: {}, {}.",
+            count(scan.files, "archivo", "archivos"),
             human_bytes(scan.bytes)
         ));
     }
     if let Some(first) = links.first() {
         plan.warn(format!(
-            "Contiene {} enlaces internos (p. ej. {}). Se copiarán como enlaces, \
-             sin copiar su contenido.",
-            links.len(),
+            "Contiene {} (p. ej. {}). Se copiarán como enlaces, sin copiar su contenido.",
+            count(links.len() as u64, "enlace interno", "enlaces internos"),
             first.display()
         ));
     }
@@ -313,7 +327,8 @@ fn build_steps(
         let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
         let bak = with_suffix(source, BACKUP_SUFFIX);
         steps.push(format!(
-            "Copiar {files} archivos ({}) a {}",
+            "Copiar {} ({}) a {}",
+            count(files, "archivo", "archivos"),
             human_bytes(bytes),
             staging.display()
         ));
@@ -359,8 +374,8 @@ fn key(p: &Path) -> Vec<String> {
         .collect()
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    key(a) == key(b)
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    key(&strip_verbatim(a)) == key(&strip_verbatim(b))
 }
 
 /// `true` si `child` está estrictamente dentro de `parent` (por componentes).
@@ -373,10 +388,20 @@ fn volume(p: &Path) -> String {
     key(p).into_iter().next().unwrap_or_default()
 }
 
-fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+/// `D:\x` + `.pathshift-bak` -> `D:\x.pathshift-bak`.
+pub(crate) fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut name = p.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     p.with_file_name(name)
+}
+
+/// Quita los prefijos `\\?\` y `\??\` que Windows añade al leer enlaces.
+pub(crate) fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    match s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
 }
 
 fn free_space(path: &Path) -> Option<u64> {
@@ -566,7 +591,8 @@ mod tests {
         let scan = pl.scan.as_ref().unwrap();
         assert_eq!((scan.files, scan.dirs, scan.bytes), (2, 1, 8));
         let warns: Vec<_> = pl.checks.iter().filter(|c| c.level == Level::Warn).collect();
-        assert!(warns.iter().any(|c| c.msg.contains("enlaces internos")));
+        assert!(warns.iter().any(|c| c.msg.contains("1 enlace interno")));
+        assert!(pl.checks.iter().any(|c| c.msg.contains("2 archivos")));
         assert!(warns.iter().any(|c| c.msg.contains("mismo disco")));
         assert!(pl.steps[0].contains("Crear la carpeta"));
         assert!(pl.steps.iter().any(|s| s.contains("Renombrar")));
