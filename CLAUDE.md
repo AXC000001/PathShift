@@ -1,0 +1,77 @@
+# PathShift
+
+App de escritorio para Windows 11 en Rust (eframe/egui 0.29) para gestionar
+symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
+`%APPDATA%` / `%LOCALAPPDATA%` a otro disco y dejar un enlace en su lugar.
+
+## Cómo trabajar
+
+- **Iterativo**: una tarea pequeña por vez, mostrar el resultado y esperar
+  confirmación del usuario antes de avanzar.
+- Nada se da por terminado si `cargo build`, `cargo clippy --all-targets` o
+  `cargo test` tienen errores **o warnings**.
+- Al final de cada paso: qué se hizo, qué archivos cambiaron y qué sigue.
+- Toolchain: rustup + MSVC (VS 2022 Build Tools). Si `cargo` no está en el
+  PATH de la shell: `$env:Path += ";$env:USERPROFILE\.cargo\bin"`.
+- Si la app está abierta, el `.exe` está bloqueado y el build falla con
+  "Acceso denegado": hay que pedir al usuario que la cierre.
+- El usuario habla español; textos de UI y mensajes en español.
+
+## Reglas de seguridad (invariantes, no negociables)
+
+1. **Solo `core/safe_fs.rs` puede borrar.** `remove_dir_all`, `remove_dir` y
+   `remove_file` están prohibidos en el resto del código vía `clippy.toml`
+   (`disallowed-methods`). No usar `fs_extra` para borrar.
+   - `remove_link(p)`: se niega si `p` no es un reparse point; borra solo el enlace.
+   - `remove_staging(p)`: solo borra carpetas con sufijo `.pathshift-partial`
+     y nunca entra en enlaces internos (los quita sin seguirlos).
+2. **Ningún recorrido sigue enlaces** (`walkdir` con `follow_links(false)`).
+3. **Nunca borrar datos del usuario hasta haber verificado**, y siempre con
+   confirmación explícita (doble para borrado definitivo). Preferir Papelera.
+4. **Lista negra de rutas**: raíz de disco, `C:\Windows`, `Program Files*`,
+   raíz del perfil, `AppData\Local\Packages` (apps de la Store), la carpeta
+   de la propia app.
+5. **Modo simulación = mismo código**: el preflight produce un `Plan`; la
+   simulación lo muestra y la ejecución lo ejecuta.
+
+## Flujo "Mover y enlazar" (máquina de estados con journal)
+
+El estado se escribe en `%LOCALAPPDATA%\PathShift\journal.json` **antes** de
+cada paso, para poder retomar o revertir si la app se cae.
+
+| Paso | Acción | Rollback si falla aquí |
+|---|---|---|
+| 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink, procesos bloqueando (Restart Manager API) | nada |
+| 1 Copiar | origen -> `destino.pathshift-partial` | borrar copia parcial |
+| 2 Verificar copia | nº de archivos + bytes (estricto: hash) | borrar copia |
+| 3 Renombrar copia | `...-partial` -> destino | borrar copia |
+| 4 Apartar original | origen -> `origen.pathshift-bak` (rename atómico) | borrar copia; original intacto |
+| 5 Crear enlace | en ruta de origen -> destino | renombrar `.bak` de vuelta |
+| 6 Verificar enlace | es reparse point, apunta a destino, se puede leer | `remove_link` + restaurar `.bak` |
+| 7 Commit | estado = Enlazado | - |
+
+El `.bak` **no** se borra solo: "Liberar espacio" es una acción aparte con
+doble confirmación (idealmente a la Papelera).
+
+**Deshacer**: verificar que origen es enlace al destino registrado -> copiar
+destino a `origen.pathshift-restore` y verificar -> `remove_link(origen)` ->
+renombrar `-restore` a origen. Los datos en destino se conservan hasta que el
+usuario confirme.
+
+## Decisiones de stack
+
+- Sin `fs_extra`: copiador propio (control de enlaces internos, progreso, verificación).
+- Sin `sysinfo` para bloqueos: Restart Manager API (`RmGetList`) vía crate `windows`.
+- Hardlinks solo funcionan en el mismo volumen: no sirven para mover a otro disco.
+- Las dependencias se añaden en el paso que las usa (cargo avisa de las no usadas).
+
+## Orden de tareas
+
+1. Ventana + pestaña Crear enlace (symlink sobre carpeta existente) - hecho
+2. `safe_fs` + tests - hecho
+3. Preflight + modo simulación
+4. Mover y enlazar con journal
+5. Deshacer
+6. Gestionar (incluye detectar enlaces rotos)
+7. Analizar
+8. Configuración (Developer Mode, disco por defecto)

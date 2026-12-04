@@ -1,0 +1,6 @@
+# Regla de seguridad n.º 1: solo core/safe_fs.rs puede borrar del disco.
+disallowed-methods = [
+    { path = "std::fs::remove_dir_all", reason = "usa core::safe_fs (nunca sigue enlaces)" },
+    { path = "std::fs::remove_dir", reason = "usa core::safe_fs::remove_link" },
+    { path = "std::fs::remove_file", reason = "usa core::safe_fs" },
+]
