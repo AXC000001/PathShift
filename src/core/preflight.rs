@@ -56,6 +56,39 @@ pub struct Plan {
     /// Si el destino ya existe: un nombre libre junto a él para proponer
     /// («Google» -> «Google (2)»).
     pub free_dest: Option<PathBuf>,
+    /// Cómo quedan los dos discos (solo entre discos distintos, si se pudo medir).
+    pub space: Option<SpaceForecast>,
+}
+
+/// Espacio libre de cada disco ahora y después de mover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceForecast {
+    pub source_drive: String,
+    pub source_free: u64,
+    pub dest_drive: String,
+    pub dest_free: u64,
+    pub bytes: u64,
+}
+
+impl SpaceForecast {
+    /// Libre en el origen cuando se libere el respaldo (`.bak`).
+    pub fn source_after(&self) -> u64 {
+        self.source_free.saturating_add(self.bytes)
+    }
+    /// Libre en el destino tras copiar.
+    pub fn dest_after(&self) -> u64 {
+        self.dest_free.saturating_sub(self.bytes)
+    }
+}
+
+/// «C:» de `C:\Users\…` (vacío si la ruta no empieza por una unidad).
+pub fn drive_label(p: &Path) -> String {
+    match strip_verbatim(p).components().next() {
+        Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)) => {
+            pre.as_os_str().to_string_lossy().to_uppercase()
+        }
+        _ => String::new(),
+    }
 }
 
 impl Plan {
@@ -159,6 +192,15 @@ pub fn build_plan(
         let scan = scan_source(&mut plan, &source, progress);
         if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
             check_space(&mut plan, anchor, scan.bytes);
+            if let (Some(source_free), Some(dest_free)) = (free_space(&source), free_space(anchor)) {
+                plan.space = Some(SpaceForecast {
+                    source_drive: drive_label(&source),
+                    source_free,
+                    dest_drive: drive_label(&dest),
+                    dest_free,
+                    bytes: scan.bytes,
+                });
+            }
         }
         plan.scan = Some(scan);
     }
@@ -639,6 +681,26 @@ mod tests {
 
     fn plan(src: &Path, dst: &Path, kind: LinkKind) -> Plan {
         build_plan(src, dst, kind, Options::default(), &AtomicU64::new(0))
+    }
+
+    #[test]
+    fn space_forecast_and_drive_labels() {
+        let f = SpaceForecast {
+            source_drive: "C:".into(),
+            source_free: 10,
+            dest_drive: "D:".into(),
+            dest_free: 100,
+            bytes: 30,
+        };
+        assert_eq!((f.source_after(), f.dest_after()), (40, 70));
+        assert_eq!(SpaceForecast { dest_free: 5, ..f }.dest_after(), 0);
+        assert_eq!(drive_label(Path::new(r"c:\Users\X")), "C:");
+        assert_eq!(drive_label(Path::new(r"\\?\D:\datos")), "D:");
+        assert_eq!(drive_label(Path::new("relativa")), "");
+        // Mismo disco: no se libera nada, no hay previsión.
+        let tmp = TempDir::new();
+        let (src, _) = precious_dir(tmp.path());
+        assert!(plan(&src, &tmp.path().join("nuevo"), LinkKind::Junction).space.is_none());
     }
 
     fn expert_plan(src: &Path, dst: &Path) -> Plan {

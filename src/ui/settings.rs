@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::create_link::{kind_selector, path_row, pick_folder};
-use super::{GREEN, RED, YELLOW};
+use super::{theme, GREEN, RED, YELLOW};
 use crate::core::settings::Settings;
 use crate::core::i18n::{self, t, Lang};
 use crate::core::{detector, LinkKind};
@@ -187,6 +187,8 @@ pub struct SettingsState {
     symlinks: SymlinkStatus,
     /// Cambió el tipo por defecto: la app debe aplicarlo en «Crear enlace».
     kind_changed: bool,
+    /// Tamaño que se está eligiendo con el deslizador (aún sin aplicar).
+    scale_draft: Option<f32>,
 }
 
 impl SettingsState {
@@ -202,6 +204,7 @@ impl SettingsState {
             message: None,
             symlinks: SymlinkStatus::check(false),
             kind_changed: false,
+            scale_draft: None,
         }
     }
 
@@ -227,6 +230,19 @@ impl SettingsState {
             self.saved = self.settings.clone();
         }
         result
+    }
+
+    /// Tamaño de la interfaz guardado (Normal si nunca se cambió).
+    pub fn scale(&self) -> f32 {
+        self.settings.ui_scale.map_or(theme::SCALE_DEFAULT, theme::clamp_scale)
+    }
+
+    /// Guarda el tamaño de la interfaz (al cambiarlo con botones, deslizador o teclas).
+    pub fn set_scale(&mut self, z: f32) {
+        self.settings.ui_scale = Some(z);
+        if let Err(e) = self.persist() {
+            self.message = Some((RED, tr!("❌ No se pudo guardar el ajuste ({e}).", "❌ The setting could not be saved ({e}).")));
+        }
     }
 
     /// Al cambiar de idioma: quita el mensaje escrito en el anterior.
@@ -263,157 +279,225 @@ impl SettingsState {
 }
 
 pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
-    ui.heading(t("Configuración", "Settings"));
+    theme::header(
+        ui,
+        t("Configuración", "Settings"),
+        t("Se guarda sola al cambiar cualquier cosa.", "Saved automatically whenever you change something."),
+    );
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(12.0);
+            scale_section(ui, st);
+            ui.add_space(theme::GAP);
             language_section(ui, st);
-            ui.add_space(16.0);
-            symlink_section(ui, st);
-            ui.add_space(16.0);
+            ui.add_space(theme::GAP);
             defaults_section(ui, st);
-            ui.add_space(16.0);
+            ui.add_space(theme::GAP);
+            symlink_section(ui, st);
+            ui.add_space(theme::GAP);
             expert_section(ui, st);
         });
     confirm_window(ui.ctx(), st);
 }
 
-/// Idioma de la interfaz. Se aplica al momento y se guarda.
-fn language_section(ui: &mut egui::Ui, st: &mut SettingsState) {
-    ui.horizontal(|ui| {
-        // En los dos idiomas: quien no entienda el actual debe poder encontrarlo.
-        ui.strong("🌐 Idioma / Language:");
-        let current = st.settings.lang();
-        for lang in Lang::ALL {
-            if ui.selectable_label(current == lang, lang.name()).clicked() && current != lang {
-                st.settings.language = Some(lang);
-                i18n::set(lang);
-                if let Err(e) = st.persist() {
-                    st.message = Some((
-                        RED,
-                        tr!("❌ No se pudo guardar el ajuste ({e}).", "❌ The setting could not be saved ({e})."),
-                    ));
+/// Tamaño de la interfaz: tres tamaños rápidos y un ajuste fino.
+fn scale_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Tamaño de la interfaz", "Interface size")), |ui| {
+        let ctx = ui.ctx().clone();
+        let current = ctx.zoom_factor();
+        // Arriba los tres tamaños rápidos, del mismo ancho y llenando la fila.
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let w = ((ui.available_width() - 2.0 * gap) / 3.0).max(60.0);
+            for (label, value) in [
+                (t("Chico · 80 %", "Small · 80 %"), theme::SCALE_SMALL),
+                (t("Normal · 90 %", "Normal · 90 %"), theme::SCALE_DEFAULT),
+                (t("Grande · 100 %", "Large · 100 %"), theme::SCALE_LARGE),
+            ] {
+                let on = (current - value).abs() < 0.001 && st.scale_draft.is_none();
+                let button = egui::Button::new(label)
+                    .selected(on)
+                    .min_size(egui::vec2(w, theme::CONTROL_H));
+                if ui.add(button).clicked() {
+                    ctx.set_zoom_factor(value);
                 }
             }
-        }
+        });
+        // Abajo el ajuste fino, a todo lo ancho.
+        ui.horizontal(|ui| {
+            ui.label(t("Ajuste fino:", "Fine tuning:"));
+            let mut pct = (st.scale_draft.unwrap_or(current) * 100.0).round();
+            let value_box = 80.0;
+            ui.spacing_mut().slider_width =
+                (ui.available_width() - value_box - ui.spacing().item_spacing.x).max(80.0);
+            let resp = ui.add(
+                egui::Slider::new(&mut pct, theme::SCALE_MIN * 100.0..=theme::SCALE_MAX * 100.0)
+                    .step_by(5.0)
+                    .fixed_decimals(0)
+                    .suffix(" %")
+                    .trailing_fill(true),
+            );
+            // Mientras se arrastra solo cambia el número; al soltar se aplica
+            // (si cambiara al instante, el deslizador se movería bajo el ratón).
+            if resp.dragged() {
+                st.scale_draft = Some(pct / 100.0);
+            } else if resp.drag_stopped() || resp.changed() {
+                st.scale_draft = None;
+                ctx.set_zoom_factor(theme::clamp_scale(pct / 100.0));
+            }
+        });
+        theme::help(
+            ui,
+            t(
+                "También con Ctrl + y Ctrl − (Ctrl 0 vuelve a Normal). Se recuerda al cerrar.",
+                "Also with Ctrl + and Ctrl − (Ctrl 0 goes back to Normal). Remembered when you close.",
+            ),
+        );
     });
-    if st.settings.language.is_none() {
-        ui.weak(t(
-            "Elegido según el idioma de Windows.",
-            "Chosen from the Windows language.",
-        ));
-    }
 }
 
-fn symlink_section(ui: &mut egui::Ui, st: &mut SettingsState) {
-    ui.strong(t("Permiso para crear symlinks", "Permission to create symlinks"));
-    ui.weak(t("Junction no necesita nada de esto. Symlink necesita una de las dos cosas.", "Junction needs none of this. Symlink needs one of the two."));
-    ui.add_space(4.0);
-    let s = &st.symlinks;
-    let row = |ui: &mut egui::Ui, ok: bool, yes: &str, no: &str| {
-        if ok {
-            ui.colored_label(GREEN, format!("✔ {yes}"));
-        } else {
-            ui.colored_label(YELLOW, format!("✖ {no}"));
-        }
-    };
-    row(ui, s.developer_mode, t("Modo de desarrollador: activo", "Developer Mode: on"), t("Modo de desarrollador: desactivado", "Developer Mode: off"));
-    row(
-        ui,
-        s.admin,
-        t("PathShift está abierto como administrador", "PathShift is running as administrator"),
-        t("PathShift no está abierto como administrador", "PathShift is not running as administrator"),
-    );
-    if s.can_create {
-        ui.colored_label(GREEN, t("✔ Se pueden crear symlinks.", "✔ Symlinks can be created."));
-    } else {
-        ui.colored_label(RED, t("✖ Ahora mismo NO se pueden crear symlinks (usa Junction).", "✖ Right now symlinks CANNOT be created (use Junction)."));
-    }
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui
-            .button(t("⚙ Abrir Modo de desarrollador en Windows", "⚙ Open Developer Mode in Windows"))
-            .on_hover_text(t("Configuración de Windows > Sistema > Para programadores.", "Windows Settings > System > For developers."))
-            .clicked()
-        {
-            if let Err(e) = detector::open_developer_settings() {
-                st.message = Some((RED, tr!("❌ No se pudo abrir la configuración: {e}", "❌ Settings could not be opened: {e}")));
+/// Idioma de la interfaz. Se aplica al momento y se guarda.
+fn language_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    // En los dos idiomas: quien no entienda el actual debe poder encontrarlo.
+    theme::card(ui, Some("🌐 Idioma / Language"), |ui| {
+        let current = st.settings.lang();
+        let mut chosen = current;
+        let options: Vec<(Lang, &str)> = Lang::ALL.iter().map(|l| (*l, l.name())).collect();
+        theme::segmented(ui, &mut chosen, &options, |_| true);
+        if chosen != current {
+            st.settings.language = Some(chosen);
+            i18n::set(chosen);
+            if let Err(e) = st.persist() {
+                st.message = Some((
+                    RED,
+                    tr!("❌ No se pudo guardar el ajuste ({e}).", "❌ The setting could not be saved ({e})."),
+                ));
             }
         }
-        if ui.button(t("🔄 Volver a comprobar", "🔄 Check again")).clicked() {
-            st.symlinks = SymlinkStatus::check(true);
+        if st.settings.language.is_none() {
+            theme::help(ui, t("Elegido según el idioma de Windows.", "Chosen from the Windows language."));
         }
     });
-    if !st.symlinks.developer_mode && !st.symlinks.admin {
-        ui.add_space(4.0);
-        ui.weak(t(
-            "Sin Modo de desarrollador: cierra PathShift y ábrelo con clic derecho > \
-             «Ejecutar como administrador». Ojo: como administrador no se ven las unidades \
-             de red ni las letras creadas con «subst» sin permisos de administrador.",
-            "Without Developer Mode: close PathShift and open it with right click > \
-             «Run as administrator». Note: as administrator you do not see network \
-             drives or letters created with «subst» without administrator rights.",
-        ));
-    }
 }
 
 fn defaults_section(ui: &mut egui::Ui, st: &mut SettingsState) {
-    ui.strong(t("Valores por defecto", "Defaults"));
-    ui.add_space(4.0);
-    if path_row(
-        ui,
-        t("Carpeta de destino:", "Destination folder:"),
-        t("Al elegir una carpeta a mover, la «Nueva ubicación» se rellena con esta carpeta \
-         + el nombre de la carpeta. Déjalo vacío para no proponer nada.", "When you choose a folder to move, the «New location» is filled with this folder \
-         + the folder's name. Leave it empty to suggest nothing."),
-        &mut st.settings.default_dest,
-        r"D:\AppData",
-    ) {
-        if let Some(p) = pick_folder(t("Carpeta de destino por defecto", "Default destination folder"), &st.settings.default_dest) {
-            st.settings.default_dest = p.display().to_string();
+    theme::card(ui, Some(t("Valores por defecto", "Defaults")), |ui| {
+        if path_row(
+            ui,
+            t("Carpeta de destino:", "Destination folder:"),
+            t(
+                "Al elegir una carpeta a mover, la «Nueva ubicación» se rellena con esta carpeta \
+                 + el nombre de la carpeta. Déjalo vacío para no proponer nada.",
+                "When you choose a folder to move, the «New location» is filled with this folder \
+                 + the folder's name. Leave it empty to suggest nothing.",
+            ),
+            &mut st.settings.default_dest,
+            r"D:\AppData",
+        ) {
+            if let Some(p) = pick_folder(t("Carpeta de destino por defecto", "Default destination folder"), &st.settings.default_dest) {
+                st.settings.default_dest = p.display().to_string();
+            }
         }
-    }
-    let before = st.settings.default_kind;
-    kind_selector(ui, &mut st.settings.default_kind, |k| k != LinkKind::Hardlink);
-    if st.settings.default_kind != before {
-        st.kind_changed = true;
-    }
+        let before = st.settings.default_kind;
+        kind_selector(ui, &mut st.settings.default_kind, |k| k != LinkKind::Hardlink);
+        if st.settings.default_kind != before {
+            st.kind_changed = true;
+        }
+    });
     if let Err(e) = st.persist() {
         st.message = Some((RED, tr!("❌ No se pudo guardar el ajuste ({e}).", "❌ The setting could not be saved ({e}).")));
     }
 }
 
-fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
-    ui.strong(t("Modo experto", "Expert mode"));
-    ui.add_space(4.0);
-    if st.settings.expert {
-        ui.colored_label(
-            YELLOW,
-            t("⚡ Activo: las acciones se hacen al pulsar el botón, sin preguntar.", "⚡ On: actions run when you press the button, without asking."),
+fn symlink_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Permiso para crear symlinks", "Permission to create symlinks")), |ui| {
+        theme::help(ui, t("Junction no necesita nada de esto. Symlink necesita una de las dos cosas.", "Junction needs none of this. Symlink needs one of the two."));
+        ui.add_space(4.0);
+        let s = &st.symlinks;
+        let row = |ui: &mut egui::Ui, ok: bool, yes: &str, no: &str| {
+            if ok {
+                ui.colored_label(GREEN, format!("✔ {yes}"));
+            } else {
+                ui.colored_label(YELLOW, format!("✖ {no}"));
+            }
+        };
+        row(ui, s.developer_mode, t("Modo de desarrollador: activo", "Developer Mode: on"), t("Modo de desarrollador: desactivado", "Developer Mode: off"));
+        row(
+            ui,
+            s.admin,
+            t("PathShift está abierto como administrador", "PathShift is running as administrator"),
+            t("PathShift no está abierto como administrador", "PathShift is not running as administrator"),
         );
-        ui.add_space(4.0);
-        if ui.button(t("🍼 Volver a contratar a la niñera", "🍼 Hire the nanny again")).clicked() {
-            st.set(Toggle::Expert, false);
+        if s.can_create {
+            ui.colored_label(GREEN, t("✔ Se pueden crear symlinks.", "✔ Symlinks can be created."));
+        } else {
+            ui.colored_label(RED, t("✖ Ahora mismo NO se pueden crear symlinks (usa Junction).", "✖ Right now symlinks CANNOT be created (use Junction)."));
         }
-        ui.add_space(10.0);
-        danger_options(ui, st);
-    } else {
-        ui.weak(t(
-            "Quita las ventanas de «¿Seguro?» y las casillas de confirmación. \
-             Para quien sabe lo que hace y tiene prisa.",
-            "Removes the «Are you sure?» windows and the confirmation boxes. \
-             For people who know what they are doing and are in a hurry.",
-        ));
-        ui.add_space(4.0);
-        if ui.button(t("🍼 Despedir a la niñera", "🍼 Fire the nanny")).clicked() {
-            ask(st, Toggle::Expert);
-        }
-    }
-    if let Some((color, msg)) = &st.message {
         ui.add_space(6.0);
-        ui.colored_label(*color, msg);
-    }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(t("⚙ Abrir Modo de desarrollador en Windows", "⚙ Open Developer Mode in Windows"))
+                .on_hover_text(t("Configuración de Windows > Sistema > Para programadores.", "Windows Settings > System > For developers."))
+                .clicked()
+            {
+                if let Err(e) = detector::open_developer_settings() {
+                    st.message = Some((RED, tr!("❌ No se pudo abrir la configuración: {e}", "❌ Settings could not be opened: {e}")));
+                }
+            }
+            if ui.button(t("🔄 Volver a comprobar", "🔄 Check again")).clicked() {
+                st.symlinks = SymlinkStatus::check(true);
+            }
+        });
+        if !st.symlinks.developer_mode && !st.symlinks.admin {
+            ui.add_space(4.0);
+            theme::help(
+                ui,
+                t(
+                    "Sin Modo de desarrollador: cierra PathShift y ábrelo con clic derecho > \
+                     «Ejecutar como administrador». Ojo: como administrador no se ven las unidades \
+                     de red ni las letras creadas con «subst» sin permisos de administrador.",
+                    "Without Developer Mode: close PathShift and open it with right click > \
+                     «Run as administrator». Note: as administrator you do not see network \
+                     drives or letters created with «subst» without administrator rights.",
+                ),
+            );
+        }
+    });
+}
+
+fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Modo experto", "Expert mode")), |ui| {
+        if st.settings.expert {
+            ui.colored_label(
+                YELLOW,
+                t("⚡ Activo: las acciones se hacen al pulsar el botón, sin preguntar.", "⚡ On: actions run when you press the button, without asking."),
+            );
+            ui.add_space(4.0);
+            if ui.button(t("🍼 Volver a contratar a la niñera", "🍼 Hire the nanny again")).clicked() {
+                st.set(Toggle::Expert, false);
+            }
+            ui.add_space(10.0);
+            danger_options(ui, st);
+        } else {
+            theme::help(
+                ui,
+                t(
+                    "Quita las ventanas de «¿Seguro?» y las casillas de confirmación. \
+                     Para quien sabe lo que hace y tiene prisa.",
+                    "Removes the «Are you sure?» windows and the confirmation boxes. \
+                     For people who know what they are doing and are in a hurry.",
+                ),
+            );
+            ui.add_space(4.0);
+            if ui.button(t("🍼 Despedir a la niñera", "🍼 Fire the nanny")).clicked() {
+                ask(st, Toggle::Expert);
+            }
+        }
+        if let Some((color, msg)) = &st.message {
+            ui.add_space(6.0);
+            theme::status(ui, *color, msg);
+        }
+    });
 }
 
 fn ask(st: &mut SettingsState, toggle: Toggle) {
@@ -422,40 +506,38 @@ fn ask(st: &mut SettingsState, toggle: Toggle) {
 }
 
 fn danger_options(ui: &mut egui::Ui, st: &mut SettingsState) {
-    egui::Frame::group(ui.style())
-        .stroke(egui::Stroke::new(1.0_f32, RED))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.colored_label(RED, t("☠ Opciones peligrosas", "☠ Dangerous options"));
-            ui.weak(t("Cada una pide su propia confirmación. Apagarlas es inmediato.", "Each one asks for its own confirmation. Turning them off is immediate."));
-            ui.add_space(6.0);
-            for (toggle, label, help) in [
-                (
-                    Toggle::OneClick,
-                    t("⚡ Mover en un clic (sin «Simular» antes)", "⚡ Move in one click (without «Simulate» first)"),
-                    t("Las comprobaciones se hacen igual; solo te ahorras ver el plan.", "The checks still run; you only skip seeing the plan."),
-                ),
-                (
-                    Toggle::Permanent,
-                    t("🔥 Borrar respaldos para siempre (sin Papelera)", "🔥 Delete backups forever (no Recycle Bin)"),
-                    t("Libera el espacio al momento, pero no hay vuelta atrás.", "Frees the space at once, but there is no going back."),
-                ),
-                (
-                    Toggle::ProgramDirs,
-                    t("📂 Permitir subcarpetas de Program Files / ProgramData", "📂 Allow subfolders of Program Files / ProgramData"),
-                    t("Para juegos y programas grandes. Algunos pueden fallar con un enlace.", "For games and big programs. Some may fail with a link."),
-                ),
-            ] {
-                let mut on = toggle.get(&st.settings);
-                if ui.checkbox(&mut on, label).on_hover_text(help).changed() {
-                    if on {
-                        ask(st, toggle); // se enciende solo si se confirma
-                    } else {
-                        st.set(toggle, false);
-                    }
+    theme::card_frame(RED.gamma_multiply(0.6)).fill(theme::BG).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.colored_label(RED, t("☠ Opciones peligrosas", "☠ Dangerous options"));
+        theme::help(ui, t("Cada una pide su propia confirmación. Apagarlas es inmediato.", "Each one asks for its own confirmation. Turning them off is immediate."));
+        ui.add_space(6.0);
+        for (toggle, label, help) in [
+            (
+                Toggle::OneClick,
+                t("⚡ Mover en un clic (sin «Simular» antes)", "⚡ Move in one click (without «Simulate» first)"),
+                t("Las comprobaciones se hacen igual; solo te ahorras ver el plan.", "The checks still run; you only skip seeing the plan."),
+            ),
+            (
+                Toggle::Permanent,
+                t("🔥 Borrar respaldos para siempre (sin Papelera)", "🔥 Delete backups forever (no Recycle Bin)"),
+                t("Libera el espacio al momento, pero no hay vuelta atrás.", "Frees the space at once, but there is no going back."),
+            ),
+            (
+                Toggle::ProgramDirs,
+                t("📂 Permitir subcarpetas de Program Files / ProgramData", "📂 Allow subfolders of Program Files / ProgramData"),
+                t("Para juegos y programas grandes. Algunos pueden fallar con un enlace.", "For games and big programs. Some may fail with a link."),
+            ),
+        ] {
+            let mut on = toggle.get(&st.settings);
+            if ui.checkbox(&mut on, label).on_hover_text(help).changed() {
+                if on {
+                    ask(st, toggle); // se enciende solo si se confirma
+                } else {
+                    st.set(toggle, false);
                 }
             }
-        });
+        }
+    });
 }
 
 fn confirm_window(ctx: &egui::Context, st: &mut SettingsState) {
@@ -475,7 +557,7 @@ fn confirm_window(ctx: &egui::Context, st: &mut SettingsState) {
                 cancel = ui.button(t("Cancelar", "Cancel")).clicked();
                 let label = if toggle == Toggle::Expert { t("⚡ Despedirla", "⚡ Fire her") } else { t("Activar", "Turn on") };
                 go = ui
-                    .add_enabled(st.understood, egui::Button::new(label))
+                    .add_enabled(st.understood, theme::primary(label))
                     .on_disabled_hover_text(t("Marca la casilla primero.", "Tick the box first."))
                     .clicked();
             });

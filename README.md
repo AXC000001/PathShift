@@ -18,7 +18,9 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
 
 - **Crear enlace**: crea un symlink o junction hacia una carpeta que ya existe.
 - **Mover y enlazar**: copia la carpeta al destino, verifica la copia, aparta el
-  original y deja un enlace. Antes muestra una **simulación** de lo que va a pasar.
+  original y deja un enlace. Antes muestra una **simulación** de lo que va a pasar,
+  con el espacio libre que le quedará a cada disco. También puedes **arrastrar una
+  carpeta** desde el Explorador a la ventana.
 - **Gestionar**: lista las operaciones hechas y el estado de cada enlace
   (correcto, roto, disco desconectado). Permite:
   - **Deshacer**: devuelve los datos a su sitio original.
@@ -27,7 +29,10 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
     lo encuentra por su número de serie y rehace el enlace.
   - **Buscar enlaces** que no creó PathShift y registrarlos para vigilarlos.
   - **Limpiar historial** de operaciones terminadas que ya no dejan nada en disco.
-- **Configuración**: idioma, carpeta destino y tipo de enlace por defecto, estado de los
+  - Ver **cuánto has sacado de cada disco** y abrir el origen o el destino en el
+    Explorador.
+- **Configuración**: tamaño de la interfaz (80 / 90 / 100 % o ajuste fino, también
+  con Ctrl + / Ctrl −), idioma, carpeta destino y tipo de enlace por defecto, estado de los
   permisos para symlinks y un **modo experto** opcional.
 
 ## Seguridad

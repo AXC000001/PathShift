@@ -34,6 +34,9 @@ pub struct Settings {
     /// Idioma de la interfaz (`None` = el de Windows).
     #[serde(default)]
     pub language: Option<Lang>,
+    /// Tamaño de la interfaz (`None` = Normal, 90 %).
+    #[serde(default)]
+    pub ui_scale: Option<f32>,
 }
 
 /// Junction: funciona sin Modo de desarrollador ni administrador.
@@ -51,6 +54,7 @@ impl Default for Settings {
             permanent_delete: false,
             allow_program_dirs: false,
             language: None,
+            ui_scale: None,
         }
     }
 }
@@ -121,6 +125,7 @@ mod tests {
         let s = Settings {
             expert: true,
             permanent_delete: true,
+            ui_scale: Some(0.8),
             ..Default::default()
         };
         s.save(&path).unwrap();

@@ -9,7 +9,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use super::create_link::{path_row, pick_folder};
-use super::{GREEN, RED, YELLOW};
+use super::{theme, GREEN, RED, YELLOW};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
 use crate::core::scan::{self, ScanResult};
@@ -45,7 +45,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
     egui::CollapsingHeader::new(t("🔎 Buscar enlaces que no creó PathShift", "🔎 Find links that PathShift did not create"))
         .default_open(false)
         .show(ui, |ui| {
-            ui.weak(t(
+            theme::help(ui, t(
                 "Revisa una carpeta (solo lectura) y te deja registrar los enlaces que \
                  encuentre, para vigilarlos y repararlos igual que los tuyos.",
                 "Checks a folder (read only) and lets you register the links it \
@@ -104,7 +104,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
             }
 
             if let Some((color, msg)) = &st.message {
-                ui.colored_label(*color, msg);
+                theme::status(ui, *color, msg);
             }
             if show_result(ui, st, journal) {
                 registered = true;

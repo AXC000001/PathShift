@@ -149,6 +149,22 @@ usuario confirme.
      (`preflight::risk_of`): navegadores (sesiones atadas a la ruta del .exe:
      probado de verdad, mover `Program Files\Google` cerró las sesiones de
      Chrome) y antitrampas (EasyAntiCheat, BattlEye, Vanguard).
+   - Calidad de vida: soltar una carpeta en la ventana -> origen de «Mover y
+     enlazar» (`app::folder_drop`); «Ver origen / destino» en Gestionar
+     (`ui::show_in_explorer`); velocidad y tiempo restante en las barras de copia
+     (`ui::rate_text`); espacio de ambos discos en la simulación
+     (`preflight::SpaceForecast`); total sacado por disco en Gestionar.
+   - Arrastrar NO funciona con la app abierta como administrador (Windows bloquea
+     arrastrar desde un Explorador normal). Decidido: solo avisarlo, no saltarse
+     esa protección.
+   - v0.3.0 rediseño «Azul del icono»: TODO color y medida sale de `ui/theme.rs`
+     (piezas `primary`, `secondary`, `danger`, `tab`, `segmented`, `card`,
+     `header`, `help`, `status`, `progress`). Un solo botón `primary` por pantalla.
+     Tamaño de interfaz = `zoom_factor`: 80 / 90 (por defecto) / 100 % + ajuste fino
+     70-160 %, Ctrl + / − / 0 propios (`zoom_with_keyboard` apagado), se guarda en
+     `Settings.ui_scale`.
+   - Releases: subir SOLO el .exe que compila GitHub Actions (`release.yml`). El
+     .exe compilado en local lleva rutas absolutas del PC (p. ej. `C:\Users\<usuario>\.cargo\…`).
    - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
    - egui: la fuente no tiene «→» (sale □): en textos de UI usar «>» o «->».
 

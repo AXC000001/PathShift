@@ -19,7 +19,8 @@ so programs keep working as if nothing had changed.
 - **Create link**: creates a symlink or junction to an existing folder.
 - **Move and link**: copies the folder to the destination,
   verifies the copy, sets the original aside and leaves a link. It first shows
-  a **dry run** of what will happen.
+  a **dry run** of what will happen, including how much free space each drive
+  will have. You can also **drag a folder** from File Explorer onto the window.
 - **Manage**: lists past operations and the state of each link
   (OK, broken, drive disconnected). From there you can:
   - **Undo**: bring the data back to its original place.
@@ -28,7 +29,10 @@ so programs keep working as if nothing had changed.
     find it by its volume serial number and recreate the link.
   - **Find links** that PathShift did not create and register them for watching.
   - **Clear history** of finished operations that leave nothing on disk.
-- **Settings**: language, default destination folder and link type,
+  - See **how much you moved off each drive**, and open the source or destination
+    in File Explorer.
+- **Settings**: interface size (80 / 90 / 100 % or fine tuning, also with
+  Ctrl + / Ctrl −), language, default destination folder and link type,
   symlink permission status and an optional **expert mode**.
 
 ## Safety

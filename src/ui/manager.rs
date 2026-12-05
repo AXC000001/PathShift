@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::{GREEN, RED, YELLOW};
+use super::{theme, GREEN, RED, YELLOW};
 use crate::app::{lock, SharedJournal};
 use crate::core::health::{self, Health};
 use crate::core::journal::{Operation, Stage};
-use crate::core::preflight::{with_suffix, BACKUP_SUFFIX};
+use crate::core::preflight::{self, with_suffix, BACKUP_SUFFIX};
 use crate::core::settings::Settings;
 use crate::core::i18n::t;
 use crate::core::{count, human_bytes, mover, volume};
@@ -100,27 +100,29 @@ struct Job {
     copied: Arc<AtomicU64>,
     total: u64,
     permanent: bool,
+    started: Instant,
 }
 
 pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings) {
     ui.horizontal(|ui| {
-        ui.heading(t("Gestionar", "Manage"));
-        ui.add_space(12.0);
-        if ui
-            .add_enabled(st.job.is_none(), egui::Button::new(t("🔄 Revisar enlaces", "🔄 Check links")))
-            .on_hover_text("Comprueba otra vez que cada enlace funciona.")
-            .clicked()
-        {
-            st.checked = false;
-        }
+        ui.label(egui::RichText::new(t("Gestionar", "Manage")).size(theme::SIZE_TITLE).strong().color(theme::TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(st.job.is_none(), egui::Button::new(t("🔄 Revisar enlaces", "🔄 Check links")))
+                .on_hover_text(t("Comprueba otra vez que cada enlace funciona.", "Checks again that every link works."))
+                .clicked()
+            {
+                st.checked = false;
+            }
+        });
     });
-    ui.weak(t(
+    theme::help(ui, t(
         "Carpetas que moviste con PathShift y enlaces que registraste: estado del enlace, \
          reparar, liberar espacio o deshacer.",
         "Folders you moved with PathShift and links you registered: link status, \
          repair, free space or undo.",
     ));
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP - 4.0);
 
     poll_job(st);
     let Some(journal) = journal else {
@@ -135,12 +137,12 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         show_progress(ui, job);
         return; // el journal está ocupado mientras tanto
     }
-    if super::find_links::show(ui, &mut st.search, journal) {
+    if theme::card(ui, None, |ui| super::find_links::show(ui, &mut st.search, journal)) {
         st.checked = false;
     }
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP);
     if let Some((color, msg)) = &st.message {
-        ui.colored_label(*color, msg);
+        theme::status(ui, *color, msg);
         ui.add_space(8.0);
     }
 
@@ -169,6 +171,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         ));
         return;
     }
+
+    show_totals(ui, &ops);
 
     // Operaciones terminadas que ya no dejan nada en disco: se pueden quitar.
     let finished: Vec<u64> = ops
@@ -241,6 +245,71 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     confirm_window(ui.ctx(), st, journal, cfg);
 }
 
+/// Lo que se sacó de un disco con las operaciones que siguen enlazadas.
+#[derive(Debug, PartialEq, Eq)]
+struct Moved {
+    drive: String,
+    bytes: u64,
+    folders: u64,
+    /// Parte que aún ocupa sitio en ese disco como respaldo (`.bak`).
+    pending: u64,
+}
+
+/// Suma por disco de origen las carpetas movidas a OTRO disco que siguen
+/// enlazadas (ni registradas, ni deshechas, ni en el mismo disco).
+fn moved_totals<'a>(
+    ops: impl IntoIterator<Item = &'a Operation>,
+    has_backup: impl Fn(&Operation) -> bool,
+) -> Vec<Moved> {
+    let mut out: Vec<Moved> = Vec::new();
+    for op in ops {
+        if op.stage != Stage::Done || op.registered || op.same_volume {
+            continue;
+        }
+        let drive = preflight::drive_label(&op.source);
+        let i = match out.iter().position(|m| m.drive == drive) {
+            Some(i) => i,
+            None => {
+                out.push(Moved { drive, bytes: 0, folders: 0, pending: 0 });
+                out.len() - 1
+            }
+        };
+        out[i].bytes += op.bytes;
+        out[i].folders += 1;
+        if has_backup(op) {
+            out[i].pending += op.bytes;
+        }
+    }
+    out
+}
+
+fn show_totals(ui: &mut egui::Ui, ops: &[(Operation, bool)]) {
+    let totals = moved_totals(ops.iter().map(|(op, _)| op), |op| {
+        with_suffix(&op.source, BACKUP_SUFFIX).is_dir()
+    });
+    for m in &totals {
+        let mut line = tr!(
+            "📊 Has sacado {} de {} ({}).",
+            "📊 You moved {} off {} ({}).",
+            human_bytes(m.bytes),
+            m.drive,
+            count(m.folders, t("carpeta", "folder"), t("carpetas", "folders"))
+        );
+        if m.pending > 0 {
+            line.push(' ');
+            line.push_str(&tr!(
+                "{} siguen ahí como respaldo hasta que pulses «Liberar espacio».",
+                "{} is still there as a backup until you press «Free space».",
+                human_bytes(m.pending)
+            ));
+        }
+        ui.label(line);
+    }
+    if !totals.is_empty() {
+        ui.add_space(6.0);
+    }
+}
+
 /// Entradas que el usuario pidió sacar del registro.
 enum Forget {
     /// «Dejar de vigilar» un enlace registrado.
@@ -260,7 +329,7 @@ fn op_card(
     permanent: bool,
 ) -> Option<Forget> {
     let mut forget = None;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    theme::card_frame(theme::BORDER).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.strong(format!("{}  ->  {}", op.source.display(), op.dest.display()));
         if op.registered {
@@ -299,7 +368,7 @@ fn op_card(
                     } else {
                         t("🗑 Mandar sobrantes a la Papelera", "🗑 Send leftovers to the Recycle Bin")
                     };
-                    if ui.button(label).clicked() {
+                    if ui.add(if permanent { theme::danger(label) } else { egui::Button::new(label) }).clicked() {
                         st.confirm = Some(Confirm::new(Action::DiscardLeftovers, op));
                     }
                 }
@@ -314,14 +383,27 @@ fn op_card(
                 );
             }
         }
-        if mover::can_forget(op)
-            && ui
-                .small_button(t("🧹 Quitar del historial", "🧹 Remove from history"))
-                .on_hover_text(t("Solo la quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched."))
-                .clicked()
-        {
-            forget = Some(Forget::One(op.id));
-        }
+        ui.horizontal(|ui| {
+            // Solo si la ruta existe (si no, el Explorador abriría otra carpeta).
+            for (path, label) in [
+                (&op.source, t("📂 Ver origen", "📂 Show source")),
+                (&op.dest, t("📂 Ver destino", "📂 Show destination")),
+            ] {
+                if std::fs::symlink_metadata(path).is_ok()
+                    && ui.small_button(label).on_hover_text(super::explorer_hint()).clicked()
+                {
+                    super::show_in_explorer(path);
+                }
+            }
+            if mover::can_forget(op)
+                && ui
+                    .small_button(t("🧹 Quitar del historial", "🧹 Remove from history"))
+                    .on_hover_text(t("Solo la quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched."))
+                    .clicked()
+            {
+                forget = Some(Forget::One(op.id));
+            }
+        });
     });
     forget
 }
@@ -420,7 +502,7 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent
     for target in health.repair_targets() {
         if ui
             .button(tr!("🔧 Reparar: apuntar a {}", "🔧 Repair: point to {}", target.display()))
-            .on_hover_text("Solo cambia el enlace. No mueve ni borra datos.")
+            .on_hover_text(t("Solo cambia el enlace. No mueve ni borra datos.", "Only changes the link. No data is moved or deleted."))
             .clicked()
         {
             let mut c = Confirm::new(Action::Repair, op);
@@ -432,7 +514,7 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent
     if op.registered {
         return ui
             .button(t("👁 Dejar de vigilar", "👁 Stop watching"))
-            .on_hover_text("Lo quita de esta lista. No toca el enlace ni tus datos.")
+            .on_hover_text(t("Lo quita de esta lista. No toca el enlace ni tus datos.", "Removes it from this list. The link and your data are not touched."))
             .clicked();
     }
 
@@ -460,7 +542,7 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent
         };
         if has_bak
             && ui
-                .add_enabled(ok, egui::Button::new(label))
+                .add_enabled(ok, if permanent { theme::danger(label) } else { egui::Button::new(label) })
                 .on_hover_text(hover)
                 .clicked()
         {
@@ -468,8 +550,8 @@ fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent
         }
         if ui
             .add_enabled(ok, egui::Button::new(t("↩ Deshacer", "↩ Undo")))
-            .on_hover_text("Devuelve los datos a su sitio original y quita el enlace.")
-            .on_disabled_hover_text("Primero hay que reparar el enlace.")
+            .on_hover_text(t("Devuelve los datos a su sitio original y quita el enlace.", "Puts the data back in its original place and removes the link."))
+            .on_disabled_hover_text(t("Primero hay que reparar el enlace.", "The link has to be repaired first."))
             .clicked()
         {
             st.confirm = Some(Confirm::new(Action::Undo, op));
@@ -599,8 +681,8 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
             ui.horizontal(|ui| {
                 cancel = ui.button(t("Cancelar", "Cancel")).clicked();
                 start = ui
-                    .add_enabled(c.checked, egui::Button::new(go_label))
-                    .on_disabled_hover_text("Marca la casilla primero.")
+                    .add_enabled(c.checked, theme::primary(go_label))
+                    .on_disabled_hover_text(t("Marca la casilla primero.", "Tick the box first."))
                     .clicked();
             });
         });
@@ -667,6 +749,7 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm, permanent
         copied,
         total: c.op.bytes,
         permanent,
+        started: Instant::now(),
     }
 }
 
@@ -690,15 +773,15 @@ fn poll_job(st: &mut ManagerState) {
 fn show_progress(ui: &mut egui::Ui, job: &Job) {
     let copied = job.copied.load(Ordering::Relaxed);
     if job.action == Action::Undo && job.total > 0 && copied < job.total {
-        ui.add(
-            egui::ProgressBar::new(copied as f32 / job.total as f32)
-                .show_percentage()
-                .text(tr!(
-                    "Copiando de vuelta… {} de {}", "Copying back… {} of {}",
-                    human_bytes(copied),
-                    human_bytes(job.total)
-                )),
-        );
+        ui.add(theme::progress(
+            copied as f32 / job.total as f32,
+            tr!(
+                "Copiando de vuelta… {} de {}{}", "Copying back… {} of {}{}",
+                human_bytes(copied),
+                human_bytes(job.total),
+                super::rate_text(copied, job.total, job.started.elapsed())
+            ),
+        ));
     } else {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -712,4 +795,54 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
     }
     ui.colored_label(YELLOW, t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
     ui.ctx().request_repaint_after(Duration::from_millis(100));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::LinkKind;
+
+    fn op(id: u64, source: &str, bytes: u64) -> Operation {
+        Operation {
+            id,
+            source: source.into(),
+            dest: format!(r"D:\{id}").into(),
+            kind: LinkKind::Junction,
+            same_volume: false,
+            stage: Stage::Done,
+            created_dirs: vec![],
+            error: None,
+            bytes,
+            space_released: false,
+            dest_volume: None,
+            registered: false,
+        }
+    }
+
+    #[test]
+    fn totals_count_only_linked_moves_per_source_drive() {
+        let mut undone = op(3, r"C:\c", 1000);
+        undone.stage = Stage::Undone;
+        let mut registered = op(4, r"C:\d", 1000);
+        registered.registered = true;
+        let mut same = op(5, r"C:\e", 1000);
+        same.same_volume = true;
+        let ops = [
+            op(1, r"C:\a", 100),
+            op(2, r"c:\b", 50),
+            undone,
+            registered,
+            same,
+            op(6, r"E:\f", 7),
+        ];
+        // Solo la operación 1 conserva su respaldo.
+        let totals = moved_totals(&ops, |o| o.id == 1);
+        assert_eq!(
+            totals,
+            vec![
+                Moved { drive: "C:".into(), bytes: 150, folders: 2, pending: 100 },
+                Moved { drive: "E:".into(), bytes: 7, folders: 1, pending: 0 },
+            ]
+        );
+    }
 }

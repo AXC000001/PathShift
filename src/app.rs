@@ -39,9 +39,10 @@ pub struct PathShiftApp {
 
 impl PathShiftApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        ui::theme::apply(&cc.egui_ctx);
         // El idioma primero: hasta los errores al abrir salen en el correcto.
         let settings = ui::settings::SettingsState::load();
+        cc.egui_ctx.set_zoom_factor(settings.scale());
         let lang = settings.get().lang();
         i18n::set(lang);
         let journal = Journal::default_path()
@@ -104,7 +105,7 @@ impl PathShiftApp {
                     "❌ No se pudo abrir el registro de operaciones ({e}). \
                      «Mover y enlazar» está desactivado por seguridad."
                 );
-                egui::TopBottomPanel::top("journal_error").show(ctx, |ui| {
+                egui::TopBottomPanel::top("journal_error").frame(ui::theme::bar_frame()).show(ctx, |ui| {
                     ui.colored_label(RED, msg);
                 });
                 return;
@@ -120,7 +121,7 @@ impl PathShiftApp {
             return;
         }
 
-        egui::TopBottomPanel::top("pending").show(ctx, |ui| {
+        egui::TopBottomPanel::top("pending").frame(ui::theme::bar_frame()).show(ctx, |ui| {
             ui.add_space(4.0);
             if show_close_warning {
                 ui.colored_label(
@@ -183,13 +184,46 @@ impl PathShiftApp {
 }
 
 impl PathShiftApp {
+    /// Arrastrar una carpeta desde el Explorador: mientras se arrastra, aviso
+    /// encima de todo; al soltarla, va a «Mover y enlazar» como carpeta a mover.
+    /// Con una operación en curso no se hace nada.
+    fn folder_drop(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let (hovering, dropped) = ctx.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw.dropped_files.iter().find_map(|f| f.path.clone()),
+            )
+        });
+        if let Some(path) = dropped {
+            self.tab = Tab::CreateLink;
+            self.create_link.drop_folder(&path);
+        } else if hovering {
+            let screen = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("folder_drop"),
+            ));
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(190));
+            painter.text(
+                screen.center(),
+                egui::Align2::CENTER_CENTER,
+                t("📂 Suelta la carpeta para moverla", "📂 Drop the folder to move it"),
+                egui::FontId::proportional(26.0),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+
     /// Aviso si algún enlace registrado está roto (fuera de la pestaña Gestionar).
     fn health_banner(&mut self, ctx: &egui::Context) {
         let problems = self.manager.problems() as u64;
         if problems == 0 || self.tab == Tab::Manager {
             return;
         }
-        egui::TopBottomPanel::top("health_alert").show(ctx, |ui| {
+        egui::TopBottomPanel::top("health_alert").frame(ui::theme::bar_frame()).show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.colored_label(
@@ -224,45 +258,87 @@ fn start_revert(
     rx
 }
 
+impl PathShiftApp {
+    /// Ctrl + / Ctrl − cambian el tamaño de la interfaz y Ctrl 0 vuelve a Normal.
+    /// Cualquier cambio de tamaño (teclas, botones, deslizador) se guarda.
+    fn zoom(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let step = ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::Num0) {
+                Some(None)
+            } else if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
+                Some(Some(0.1))
+            } else if i.consume_key(Modifiers::COMMAND, Key::Minus) {
+                Some(Some(-0.1))
+            } else {
+                None
+            }
+        });
+        if let Some(step) = step {
+            let z = match step {
+                None => ui::theme::SCALE_DEFAULT,
+                Some(d) => ui::theme::clamp_scale(ctx.zoom_factor() + d),
+            };
+            ctx.set_zoom_factor(z);
+        }
+        let z = ctx.zoom_factor();
+        if (z - self.settings.scale()).abs() > 0.001 {
+            self.settings.set_scale(z);
+        }
+    }
+}
+
 impl eframe::App for PathShiftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.get().lang();
         self.apply_lang(lang);
+        self.zoom(ctx);
         // No dejar cerrar la ventana a mitad de una operación.
         if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_blocked = true;
         }
 
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::CreateLink, t("🔗 Crear enlace", "🔗 Create link"));
-                ui.selectable_value(&mut self.tab, Tab::Manager, t("🗂 Gestionar", "🗂 Manage"));
-                ui.selectable_value(&mut self.tab, Tab::Settings, t("⚙ Configuración", "⚙ Settings"));
-                if self.settings.expert() {
-                    ui.add_space(12.0);
-                    ui.colored_label(YELLOW, t("⚡ Modo experto", "⚡ Expert mode"))
-                        .on_hover_text(t(
-                            "Sin confirmaciones. Se cambia en Configuración.",
-                            "No confirmations. Change it in Settings.",
-                        ));
-                }
+        egui::TopBottomPanel::top("tabs")
+            .frame(ui::theme::bar_frame())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 22.0;
+                    for (tab, label) in [
+                        (Tab::CreateLink, t("🔗 Crear enlace", "🔗 Create link")),
+                        (Tab::Manager, t("🗂 Gestionar", "🗂 Manage")),
+                        (Tab::Settings, t("⚙ Configuración", "⚙ Settings")),
+                    ] {
+                        if ui::theme::tab(ui, self.tab == tab, label).clicked() {
+                            self.tab = tab;
+                        }
+                    }
+                    if self.settings.expert() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.colored_label(YELLOW, t("⚡ Modo experto", "⚡ Expert mode"))
+                                .on_hover_text(t(
+                                    "Sin confirmaciones. Se cambia en Configuración.",
+                                    "No confirmations. Change it in Settings.",
+                                ));
+                        });
+                    }
+                });
             });
-            ui.add_space(4.0);
-        });
         self.pending_banner(ctx);
         self.health_banner(ctx);
+        self.folder_drop(ctx);
 
         let journal = self.journal.as_ref().ok();
         if self.settings.take_kind_changed() {
             self.create_link.set_default_kind(self.settings.get().default_kind);
         }
         let cfg = self.settings.get().clone();
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, &cfg),
-            Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, &cfg),
-            Tab::Settings => ui::settings::show(ui, &mut self.settings),
-        });
+        egui::CentralPanel::default()
+            .frame(ui::theme::page_frame())
+            .show(ctx, |ui| match self.tab {
+                Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, &cfg),
+                Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, &cfg),
+                Tab::Settings => ui::settings::show(ui, &mut self.settings),
+            });
     }
 }
