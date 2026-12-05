@@ -4,7 +4,7 @@
 
 *[Versión en español](README.md)* · 🤖 **Programmed with AI** ([Credits](#credits))
 
-[![CI](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml)
+[![CI](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml)
 
 A **Windows 11** desktop app for managing folder links (symlinks, junctions and
 hardlinks). Its main use is **moving heavy folders** (for example from
@@ -105,7 +105,7 @@ UI texts live in Spanish/English pairs in the code:
 > 🤖 **Programmed with AI.** All of PathShift's code was written by
 > **Claude** (an AI model by [Anthropic](https://www.anthropic.com)).
 
-- **Idea, design, decisions and real-world testing**: [JosueXSwat](https://github.com/JosueXSwat)
+- **Idea, design, decisions and real-world testing**: [AXC000001](https://github.com/AXC000001)
 - **Programming**: Claude (Anthropic), using [Claude Code](https://claude.com/claude-code)
 
 Every feature was tested on a real Windows machine before being called done.

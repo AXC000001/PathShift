@@ -9,7 +9,7 @@ junctions y hardlinks). Su uso principal es **mover carpetas pesadas** (por
 ejemplo de `%APPDATA%` o `%LOCALAPPDATA%`) **a otro disco** y dejar un enlace en
 su lugar, para que los programas sigan funcionando como si nada hubiera cambiado.
 
-[![CI](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/JosueXSwat/PathShift/actions/workflows/ci.yml)
+[![CI](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml)
 
 > La interfaz está en **español e inglés**: sigue el idioma de Windows y se puede
 > cambiar en Configuración (🌐 Idioma / Language).
@@ -102,7 +102,7 @@ Los textos de la interfaz van en pareja español/inglés en el código:
 > 🤖 **Programado con IA.** Todo el código de PathShift es escrito por
 > **Claude** (modelo IA de [Anthropic](https://www.anthropic.com)).
 
-- **Idea, diseño, decisiones y pruebas reales**: [JosueXSwat](https://github.com/JosueXSwat)
+- **Idea, diseño, decisiones y pruebas reales**: [AXC000001](https://github.com/AXC000001)
 - **Programación**: Claude (Anthropic), con [Claude Code](https://claude.com/claude-code)
 
 Cada función se probó en un Windows real antes de darla por terminada. Aun así,
