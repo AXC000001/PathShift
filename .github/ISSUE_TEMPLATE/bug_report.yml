@@ -1,0 +1,60 @@
+name: 🐞 Error / Bug
+description: Algo no funciona como debería. / Something doesn't work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por avisar. Si el fallo puede **borrar o perder datos**, no lo publiques aquí: usa la [política de seguridad](https://github.com/AXC000001/PathShift/security/policy).
+        Thanks for reporting. If the bug could **delete or lose data**, don't post it here: see the [security policy](https://github.com/AXC000001/PathShift/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: Qué pasa / What happens
+      description: Describe el problema. / Describe the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo / Steps to reproduce
+      placeholder: |
+        1. Abrir «Mover y enlazar»
+        2. Elegir la carpeta ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Qué esperabas / Expected behaviour
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión de PathShift / PathShift version
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versión de Windows / Windows version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: link-type
+    attributes:
+      label: Tipo de enlace / Link type
+      options:
+        - No aplica / Not applicable
+        - Symlink
+        - Junction
+        - Hardlink
+  - type: textarea
+    id: extra
+    attributes:
+      label: Capturas o más información / Screenshots or extra info
+      description: Revisa que no aparezcan datos personales (nombre de usuario en rutas, etc.). / Make sure no personal data appears (user name in paths, etc.).
