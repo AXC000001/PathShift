@@ -1,5 +1,5 @@
-//! Estilo visual de PathShift. De serie, «Azul del icono» (azul pizarra muy oscuro,
-//! azul de acento y detalles en turquesa); también hay oscuro neutro y claro.
+//! Estilo visual de PathShift. De serie, «Abismo» (azul casi negro, azul de acento y
+//! detalles en turquesa); también hay otros azules, oscuro neutro y claro.
 //!
 //! Todos los colores y medidas viven aquí: ninguna pantalla inventa los suyos.
 //! Para cambiar el aspecto de toda la app basta con tocar las constantes.
@@ -45,8 +45,39 @@ pub struct Palette {
     pub error: Color32,
 }
 
-/// «PathShift»: azul pizarra muy oscuro, los colores del icono.
-const PATHSHIFT: Palette = Palette {
+/// «Abismo», la de serie: el azul del icono casi en negro.
+const ABYSS: Palette = Palette {
+    bg: Color32::from_rgb(4, 7, 15),
+    surface: Color32::from_rgb(10, 16, 32),
+    control: Color32::from_rgb(17, 26, 48),
+    control_hover: Color32::from_rgb(26, 39, 69),
+    border: Color32::from_rgb(27, 41, 71),
+    field: Color32::from_rgb(2, 4, 9),
+    selected: Color32::from_rgb(18, 45, 102),
+    text: Color32::from_rgb(230, 236, 247),
+    text_weak: Color32::from_rgb(138, 154, 186),
+    accent: Color32::from_rgb(25, 75, 210),
+    accent_hover: Color32::from_rgb(76, 132, 255),
+    teal: Color32::from_rgb(15, 181, 165),
+    ..RETRO
+};
+
+/// «Profundo»: entre «Abismo» y «Retro».
+const DEEP: Palette = Palette {
+    bg: Color32::from_rgb(8, 13, 24),
+    surface: Color32::from_rgb(14, 22, 38),
+    control: Color32::from_rgb(22, 33, 58),
+    control_hover: Color32::from_rgb(31, 46, 77),
+    border: Color32::from_rgb(32, 48, 82),
+    field: Color32::from_rgb(5, 9, 18),
+    selected: Color32::from_rgb(23, 54, 111),
+    accent: Color32::from_rgb(29, 86, 224),
+    teal: Color32::from_rgb(16, 191, 174),
+    ..ABYSS
+};
+
+/// «Retro»: azul pizarra, los colores con los que nació PathShift.
+const RETRO: Palette = Palette {
     dark: true,
     bg: Color32::from_rgb(15, 20, 28),
     surface: Color32::from_rgb(22, 29, 40),
@@ -65,19 +96,19 @@ const PATHSHIFT: Palette = Palette {
     error: Color32::from_rgb(240, 104, 96),
 };
 
-/// «Oscuro»: gris neutro, como las apps de Windows.
+/// «Oscuro»: gris neutro, casi negro.
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(28, 28, 28),
-    surface: Color32::from_rgb(38, 38, 38),
-    control: Color32::from_rgb(52, 52, 52),
-    control_hover: Color32::from_rgb(65, 65, 65),
-    border: Color32::from_rgb(64, 64, 64),
-    field: Color32::from_rgb(20, 20, 20),
+    bg: Color32::from_rgb(11, 11, 11),
+    surface: Color32::from_rgb(20, 20, 20),
+    control: Color32::from_rgb(32, 32, 32),
+    control_hover: Color32::from_rgb(44, 44, 44),
+    border: Color32::from_rgb(43, 43, 43),
+    field: Color32::from_rgb(6, 6, 6),
     selected: Color32::from_rgb(34, 64, 116),
     text: Color32::from_rgb(238, 238, 238),
     text_weak: Color32::from_rgb(166, 166, 166),
     error: Color32::from_rgb(244, 118, 110),
-    ..PATHSHIFT
+    ..RETRO
 };
 
 /// «Claro».
@@ -100,7 +131,7 @@ const LIGHT: Palette = Palette {
     error: Color32::from_rgb(190, 40, 30),
 };
 
-const PALETTES: [&Palette; 3] = [&PATHSHIFT, &DARK, &LIGHT];
+const PALETTES: [&Palette; 5] = [&ABYSS, &DEEP, &RETRO, &DARK, &LIGHT];
 /// Cuál de `PALETTES` está puesta.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -113,7 +144,9 @@ pub fn colors() -> &'static Palette {
 pub fn sample(choice: ColorMode) -> [Color32; 3] {
     let of = |p: &Palette| [p.bg, p.accent, p.teal];
     match choice {
-        ColorMode::PathShift => of(&PATHSHIFT),
+        ColorMode::Abyss => of(&ABYSS),
+        ColorMode::Deep => of(&DEEP),
+        ColorMode::Retro => of(&RETRO),
         ColorMode::Dark => of(&DARK),
         ColorMode::Light => of(&LIGHT),
         ColorMode::Windows => [DARK.bg, DARK.text_weak, LIGHT.bg],
@@ -123,13 +156,15 @@ pub fn sample(choice: ColorMode) -> [Color32; 3] {
 /// Pone los colores elegidos. Devuelve `true` si cambiaron.
 pub fn set_colors(ctx: &egui::Context, choice: ColorMode) -> bool {
     let new = match choice {
-        ColorMode::PathShift => 0,
-        ColorMode::Dark => 1,
-        ColorMode::Light => 2,
+        ColorMode::Abyss => 0,
+        ColorMode::Deep => 1,
+        ColorMode::Retro => 2,
+        ColorMode::Dark => 3,
+        ColorMode::Light => 4,
         ColorMode::Windows => {
             // Windows puede cambiar con la app quieta: volver a mirar de vez en cuando.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
-            if detector::windows_is_light() { 2 } else { 1 }
+            if detector::windows_is_light() { 4 } else { 3 }
         }
     };
     if ACTIVE.swap(new, Ordering::Relaxed) == new {
@@ -366,6 +401,39 @@ pub fn row(
     row_with(ui, id, left, right, texts);
 }
 
+/// Fila que se abre al pulsar en cualquier parte de ella (menos en sus botones). Devuelve si se pulsó.
+pub fn fold_row(
+    ui: &mut egui::Ui,
+    id: u64,
+    open: bool,
+    name: &str,
+    icon: (Color32, &str),
+    right: impl FnOnce(&mut egui::Ui),
+    texts: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    // Se registra antes que los botones de la fila: así ellos quedan encima.
+    let key = ui.id().with(("fold", id));
+    let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(CONTROL_H);
+    let area = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height)).expand2(Vec2::new(0.0, 7.0));
+    let resp = ui.interact(area, key, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, name));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(area.shrink(1.0), Rounding::same(RADIUS), Stroke::new(1.0_f32, colors().accent));
+    }
+    let drawn = ui.scope(|ui| {
+        // Un texto que se puede seleccionar se quedaría con el clic.
+        ui.style_mut().interaction.selectable_labels = false;
+        let caret = if open { egui_phosphor::regular::CARET_UP } else { egui_phosphor::regular::CARET_DOWN };
+        let color = if open || resp.hovered() { colors().text } else { colors().text_weak };
+        row(ui, id, icon, |ui| {
+            ui.label(RichText::new(caret).size(ICON).color(color));
+            right(ui);
+        }, texts);
+    });
+    ui.data_mut(|d| d.insert_temp(key, drawn.response.rect.height()));
+    resp.clicked()
+}
+
 /// Como `row`, con cualquier cosa a la izquierda. `right` se dibuja de derecha a
 /// izquierda. Todo centrado en alto aunque los textos ocupen varias líneas.
 pub fn row_with(
@@ -508,7 +576,7 @@ pub fn choices<T: PartialEq + Copy>(
     const TEXT_X: f32 = 44.0;
     let n = options.len().max(1) as f32;
     let row_w = (ui.available_width() - GAP_X * (n - 1.0)) / n;
-    let in_row = row_w >= 180.0;
+    let in_row = row_w >= 150.0;
     let width = if in_row { row_w } else { ui.available_width() };
     let body = |size| FontId::new(size, egui::FontFamily::Proportional);
     // Todas del mismo alto: el de la explicación más larga.
@@ -551,46 +619,6 @@ pub fn choices<T: PartialEq + Copy>(
         ui.horizontal(draw);
     } else {
         ui.vertical(draw);
-    }
-    out
-}
-
-/// Opciones unidas en una sola barra que llena el ancho.
-pub fn joined<T: PartialEq + Copy>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    options: &[(T, &str)],
-    enabled: impl Fn(T) -> bool,
-) -> Vec<egui::Response> {
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_H), egui::Sense::hover());
-    ui.painter().rect(bar, Rounding::same(RADIUS), colors().field, Stroke::new(1.0_f32, colors().border));
-    let inner = bar.shrink(3.0);
-    let width = inner.width() / options.len().max(1) as f32;
-    let mut out = Vec::new();
-    for (i, (v, label)) in options.iter().enumerate() {
-        let left = inner.left() + width * i as f32;
-        let rect = egui::Rect::from_min_size(egui::pos2(left, inner.top()), Vec2::new(width, inner.height()));
-        let (on, usable) = (*value == *v, enabled(*v));
-        let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
-        let resp = ui.interact(rect, ui.id().with(("joined", i)), sense);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, usable, on, *label));
-        let (fill, edge) = if on {
-            (colors().selected, colors().accent)
-        } else if usable && resp.hovered() {
-            (colors().control, Color32::TRANSPARENT)
-        } else {
-            (Color32::TRANSPARENT, Color32::TRANSPARENT)
-        };
-        let edge = if resp.has_focus() { colors().teal } else { edge };
-        ui.painter().rect(rect, Rounding::same(RADIUS - 2.0), fill, Stroke::new(1.0_f32, edge));
-        let color = if on || resp.hovered() && usable { colors().text } else { colors().text_weak };
-        let color = if usable { color } else { color.gamma_multiply(0.5) };
-        let font = FontId::new(SIZE_BODY, egui::FontFamily::Proportional);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
-        if resp.clicked() {
-            *value = *v;
-        }
-        out.push(resp);
     }
     out
 }
@@ -685,7 +713,12 @@ pub fn level(used: f32) -> Color32 {
 /// Barrita de espacio de un disco: tramos seguidos (parte de 0.0 a 1.0 y color).
 pub fn meter(ui: &mut egui::Ui, parts: &[(f32, Color32)]) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
-    let r = Rounding::same(3.0);
+    meter_in(ui, rect, parts);
+}
+
+/// `meter` en un hueco ya reservado.
+pub fn meter_in(ui: &egui::Ui, rect: egui::Rect, parts: &[(f32, Color32)]) {
+    let r = Rounding::same(rect.height() / 2.0);
     ui.painter().rect_filled(rect, r, colors().border);
     let mut x = rect.left();
     for (part, color) in parts {
@@ -694,33 +727,6 @@ pub fn meter(ui: &mut egui::Ui, parts: &[(f32, Color32)]) {
         ui.painter().rect_filled(piece, r, *color);
         x = end;
     }
-}
-
-/// Selector: un botón por opción, con la elegida en azul.
-/// `enabled` decide cuáles se pueden elegir; devuelve la respuesta de cada una.
-pub fn segmented<T: PartialEq + Copy>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    options: &[(T, &str)],
-    enabled: impl Fn(T) -> bool,
-) -> Vec<egui::Response> {
-    let mut out = Vec::new();
-    ui.horizontal(|ui| {
-        for (v, label) in options {
-            let on = *value == *v;
-            let text = RichText::new(*label).color(colors().text);
-            let button = egui::Button::new(text)
-                .fill(if on { colors().selected } else { colors().control })
-                .stroke(Stroke::new(1.0_f32, if on { colors().accent } else { colors().border }))
-                .min_size(Vec2::new(0.0, CONTROL_H));
-            let resp = ui.add_enabled(enabled(*v), button);
-            if resp.clicked() {
-                *value = *v;
-            }
-            out.push(resp);
-        }
-    });
-    out
 }
 
 /// Tarjeta: recuadro con título opcional para agrupar.
@@ -771,26 +777,33 @@ pub fn form(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// Barrita de desplazamiento delgada, que no ocupa sitio.
+fn thin_bar() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 5.0,
+        floating_width: 4.0,
+        floating_allocated_width: 0.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 1.0,
+        dormant_handle_opacity: 0.6,
+        ..egui::style::ScrollStyle::floating()
+    }
+}
+
 /// Contenido con desplazamiento dentro de `rect`, sin aire entre filas. La barrita sale en
-/// el margen, a la derecha, solo si no cabe todo.
-pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) {
+/// el margen, a la derecha, solo si no cabe todo. Devuelve el alto de todo el contenido.
+pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) -> f32 {
     inside(ui, rect.with_max_x(rect.right() + 7.0), egui::Layout::top_down(egui::Align::Min), |ui| {
         let sp = ui.spacing_mut();
         sp.item_spacing.y = 0.0;
-        sp.scroll = egui::style::ScrollStyle {
-            bar_width: 5.0,
-            floating_width: 4.0,
-            floating_allocated_width: 0.0,
-            bar_inner_margin: 0.0,
-            bar_outer_margin: 1.0,
-            dormant_handle_opacity: 0.6,
-            ..egui::style::ScrollStyle::floating()
-        };
+        sp.scroll = thin_bar();
         egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
             ui.set_max_width(rect.width());
             add(ui);
-        });
-    });
+        })
+        .content_size
+        .y
+    })
 }
 
 /// Línea fina entre filas, con el mismo aire arriba y abajo.
@@ -825,7 +838,7 @@ pub fn page_frame() -> egui::Frame {
     egui::Frame::none().fill(colors().bg).inner_margin(Margin { top: 16.0, ..Margin::same(24.0) })
 }
 
-/// Ancho máximo de los formularios: más anchos cuesta seguirlos con la vista.
+/// Ancho máximo de las páginas: más anchas cuesta seguirlos con la vista.
 const PAGE_MAX: f32 = 1100.0;
 
 /// Contenido centrado y sin pasar de `PAGE_MAX`.
@@ -844,7 +857,7 @@ struct Middle {
     settle: u8,
 }
 
-/// Alto que quedó escondido en `above_buttons` (hay que desplazarse para verlo).
+/// Alto que quedó escondido en la página (hay que desplazarse para verlo).
 fn hidden_id() -> egui::Id {
     egui::Id::new("page_hidden")
 }
@@ -876,6 +889,23 @@ pub fn middle<R>(ui: &mut egui::Ui, key: impl std::hash::Hash, add: impl FnOnce(
     m.top = top;
     ui.data_mut(|d| d.insert_temp(id, m));
     out.inner
+}
+
+/// Lo que se desplaza en una página centrada con `middle`: solo tan alto como su contenido.
+/// La barrita va en el margen de la página, para no tapar lo que hay al final de cada fila.
+pub fn page_scroll(ui: &mut egui::Ui, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) {
+    let all = ui.available_rect_before_wrap();
+    let mut wide = ui.new_child(egui::UiBuilder::new().max_rect(all.with_max_x(all.right() + 15.0)));
+    let normal = wide.spacing().scroll;
+    let beside = egui::style::ScrollStyle { floating_allocated_width: 0.0, bar_inner_margin: 0.0, bar_outer_margin: 0.0, ..normal };
+    wide.spacing_mut().scroll = beside;
+    let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, true]).show(&mut wide, |ui| {
+        ui.spacing_mut().scroll = normal;
+        ui.set_max_width(all.width());
+        add(ui);
+    });
+    ui.allocate_space(Vec2::new(all.width(), wide.min_rect().height()));
+    set_hidden(ui, (out.content_size.y - out.inner_rect.height()).max(0.0));
 }
 
 /// Barra de progreso con los colores de la app.
@@ -1031,5 +1061,30 @@ mod tests {
         assert_eq!(top_with(500.0, 0), 100.0, "sube lo justo para caber");
         assert_eq!(top_with(200.0, 1), 160.0, "otra página se vuelve a centrar");
         assert_eq!(top_with(900.0, 2), 0.0);
+    }
+
+    #[test]
+    fn a_centered_list_grows_down_and_then_scrolls() {
+        let ctx = egui::Context::default();
+        let page = |height: f32| {
+            let (mut top, mut shown) = (0.0, 0.0);
+            for _ in 0..8 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0));
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                        let out = middle(ui, "list", |ui| {
+                            page_scroll(ui, "rows", |ui| ui.add_space(height));
+                            ui.min_rect()
+                        });
+                        (top, shown) = (out.top(), out.height());
+                    });
+                });
+            }
+            (top.round(), shown.round())
+        };
+        assert_eq!(page(200.0), (120.0, 200.0), "algo por encima del centro");
+        assert_eq!(page(300.0), (120.0, 300.0), "crece hacia abajo");
+        assert_eq!(page(450.0), (50.0, 450.0), "sube lo justo para caber");
+        assert_eq!(page(2000.0), (0.0, 500.0), "y si no cabe, se desplaza");
     }
 }

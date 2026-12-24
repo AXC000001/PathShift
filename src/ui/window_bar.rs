@@ -40,7 +40,7 @@ struct Shared {
     drag: Cell<RECT>,
     maximize: Cell<RECT>,
     /// Lo que se pulsa dentro de la barra: ahí no se arrastra.
-    holes: Cell<[RECT; 2]>,
+    holes: Cell<[RECT; 1]>,
     /// El ratón está sobre «agrandar» (esa zona es de Windows: egui no lo ve).
     hover: Cell<bool>,
     pressed: Cell<bool>,
@@ -64,7 +64,7 @@ impl WindowBar {
             ctx: ctx.clone(),
             drag: Cell::new(empty),
             maximize: Cell::new(empty),
-            holes: Cell::new([empty; 2]),
+            holes: Cell::new([empty; 1]),
             hover: Cell::new(false),
             pressed: Cell::new(false),
             min: Cell::new((0, 0)),
@@ -155,7 +155,7 @@ fn slot(bar: Rect, n: f32) -> Rect {
 /// La barra de arriba. `note`: aviso junto al nombre (modo experto). `tabs`: ancho del menú,
 /// si va aquí. `add` lo dibuja en el sitio libre y dice qué zonas se pulsan. Sin `bar`,
 /// la ventana conserva la barra de Windows y esta solo lleva el menú.
-pub fn show(ctx: &egui::Context, bar: Option<&WindowBar>, note: Option<&str>, tabs: Option<f32>, add: impl FnOnce(&mut egui::Ui, Rect) -> [Rect; 2]) {
+pub fn show(ctx: &egui::Context, bar: Option<&WindowBar>, note: Option<&str>, tabs: Option<f32>, add: impl FnOnce(&mut egui::Ui, Rect) -> [Rect; 1]) {
     let frame = egui::Frame::none().fill(theme::colors().surface);
     egui::TopBottomPanel::top("window_bar").exact_height(HEIGHT).show_separator_line(false).frame(frame).show(ctx, |ui| {
         let all = ui.max_rect();

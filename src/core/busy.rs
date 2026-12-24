@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use walkdir::WalkDir;
 use windows_sys::Wdk::Storage::FileSystem::{FileProcessIdsUsingFileInformation, NtQueryInformationFile};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_FLAG_BACKUP_SEMANTICS,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, DELETE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
@@ -78,16 +78,55 @@ impl Busy {
     }
 }
 
-/// ¿Alguien tiene abierto `path`? Se intenta abrir sin compartir: si otro ya lo
+/// Qué pasa al intentar leer algo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Free,
+    /// Otro programa lo tiene abierto.
+    Open,
+    /// Windows no deja leerlo con los permisos actuales.
+    Denied,
+}
+
+/// ¿Se puede leer `path`, y está libre? Se intenta abrir sin compartir: si otro ya lo
 /// tiene, Windows lo niega. Se cierra al instante y no se lee ni cambia nada.
-/// Cualquier otro error (permisos, ya no existe…) no cuenta como «abierto».
-pub fn is_open(path: &Path) -> bool {
-    fs::OpenOptions::new()
+/// Cualquier otro error (ya no existe…) cuenta como libre.
+pub fn access(path: &Path) -> Access {
+    let opened = fs::OpenOptions::new()
         .access_mode(FILE_LIST_DIRECTORY) // en archivos equivale a «leer datos»
         .share_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    match opened.err().and_then(|e| e.raw_os_error()).map(|code| code as u32) {
+        Some(ERROR_SHARING_VIOLATION) => Access::Open,
+        Some(ERROR_ACCESS_DENIED) => Access::Denied,
+        _ => Access::Free,
+    }
+}
+
+/// ¿Alguien tiene abierto `path`?
+pub fn is_open(path: &Path) -> bool {
+    access(path) == Access::Open
+}
+
+/// ¿Dejaría Windows cambiarle el nombre a la carpeta `path`? Hace falta permiso sobre
+/// ella y para crear carpetas a su lado. Solo pregunta: no cambia nada.
+pub fn may_rename(path: &Path) -> bool {
+    allowed(path, DELETE) && path.parent().is_none_or(may_create_in)
+}
+
+/// ¿Dejaría Windows crear carpetas dentro de `dir`?
+pub fn may_create_in(dir: &Path) -> bool {
+    allowed(dir, FILE_ADD_SUBDIRECTORY)
+}
+
+/// Solo un «acceso denegado» cuenta como que no: lo demás ya se mira aparte.
+fn allowed(path: &Path, permission: u32) -> bool {
+    !fs::OpenOptions::new()
+        .access_mode(permission)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+        .is_err_and(|e| e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32))
 }
 
 /// De lo que parecía abierto, qué sigue abierto y quién lo tiene. Espera un

@@ -1,5 +1,5 @@
-//! Atajos: carpetas a un clic, que además se arrastran a los campos. Se ven en lista,
-//! en iconos (bandeja) o solo con dos letras (tarjeta cerrada).
+//! Atajos: carpetas a un clic, que además se arrastran a los campos. Se ven en lista, en
+//! cuadrícula o, con la tarjeta cerrada, solo con dos letras.
 
 use std::path::{Path, PathBuf};
 
@@ -14,20 +14,21 @@ use crate::core::settings::Shortcut;
 
 use super::theme::ROW_H;
 
-/// Hueco de un atajo en iconos: ancho mínimo y alto.
-const CELL: egui::Vec2 = egui::vec2(72.0, 64.0);
+/// Hueco de un atajo en cuadrícula: ancho mínimo y alto.
+pub const CELL: egui::Vec2 = egui::vec2(72.0, 64.0);
 
 /// Cómo se dibujan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
     List,
     Icons,
-    /// Solo dos letras: la tarjeta cerrada. Cada uno a la misma altura que en `List`.
-    Badges,
+    /// Solo dos letras: la tarjeta cerrada. Con el alto de cada fila.
+    Badges(f32),
 }
 
-fn columns(width: f32) -> usize {
-    ((width / CELL.x) as usize).max(1)
+/// Casillas por fila: con más, los nombres quedarían muy sueltos.
+pub fn columns(width: f32) -> usize {
+    ((width / CELL.x) as usize).clamp(1, 3)
 }
 
 /// Grupo del atajo y campo donde se usa.
@@ -136,11 +137,11 @@ impl ShortcutsUi {
         let width = ui.available_width();
         let top = ui.cursor().top();
         let count = lists.of(side).len();
-        if look == Look::Badges {
+        if let Look::Badges(row_h) = look {
             for (i, s) in lists.of(side).iter().enumerate() {
-                let (_, rect) = ui.allocate_space(egui::vec2(width, ROW_H));
+                let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
                 let resp = grab(ui, rect, side, i, s);
-                badge(ui, rect.center(), side, &s.name, resp.hovered() || resp.has_focus());
+                badge(ui, (rect.center(), row_h - 3.0), side, &s.name, resp.hovered() || resp.has_focus());
                 if resp.clicked() {
                     used = Some((side, s.path.clone()));
                 }
@@ -176,7 +177,7 @@ impl ShortcutsUi {
             lists.of(side).remove(i);
             self.renaming = None;
         }
-        // En iconos el nombre no cabe: se escribe debajo.
+        // En cuadrícula el nombre no cabe: se escribe debajo.
         if look == Look::Icons && self.renaming.as_ref().is_some_and(|r| r.0 == side) {
             let (_, rect) = ui.allocate_space(egui::vec2(width, theme::CONTROL_H));
             self.rename(ui, lists, rect);
@@ -271,10 +272,10 @@ fn letters(name: &str) -> String {
 }
 
 /// Cuadrito con las letras, verde si es de «Desde» y azul si es de «Hacia».
-fn badge(ui: &egui::Ui, center: egui::Pos2, side: Side, name: &str, lit: bool) {
+fn badge(ui: &egui::Ui, (center, room): (egui::Pos2, f32), side: Side, name: &str, lit: bool) {
     let c = theme::colors();
     let color = if side == Side::From { c.teal } else { c.accent_hover };
-    let rect = Rect::from_center_size(center, egui::vec2(28.0, 24.0));
+    let rect = Rect::from_center_size(center, egui::vec2(28.0, room.min(24.0)));
     let edge = if lit { color } else { egui::Color32::TRANSPARENT };
     ui.painter().rect(rect, theme::RADIUS - 2.0, theme::mix(c.surface, color, 0.2), Stroke::new(1.0_f32, edge));
     ui.painter().text(center, egui::Align2::CENTER_CENTER, letters(name), egui::FontId::proportional(theme::SIZE_SMALL), theme::mix(color, c.text, 0.5));
@@ -306,7 +307,7 @@ fn row(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut, fl
     } else {
         (rect.left() + 18.0, rect.with_min_x(rect.left() + 40.0))
     };
-    badge(ui, egui::pos2(letters_x, rect.center().y), side, &s.name, false);
+    badge(ui, (egui::pos2(letters_x, rect.center().y), ROW_H), side, &s.name, false);
     let end = if lit { slot(rest, 1).left() } else { rest.right() } - 4.0;
     let name = rest.with_max_x(end);
     theme::inside(ui, name, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -319,7 +320,7 @@ fn row(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut, fl
     click.or(used.then_some(Click::Use))
 }
 
-/// Un atajo de la bandeja: carpeta grande y nombre debajo.
+/// Un atajo de la cuadrícula: carpeta grande y nombre debajo.
 fn tile(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut) -> Option<Click> {
     let c = theme::colors();
     let resp = grab(ui, rect, side, index, s);

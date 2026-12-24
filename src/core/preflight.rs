@@ -177,6 +177,15 @@ pub fn build_plan(
     }
 
     let source_ok = check_source(&mut plan, &source);
+    if source_ok && !busy::may_rename(&source) {
+        // Es el último paso: mejor saberlo antes de copiar varios GB.
+        plan.block(tr!(
+            "Windows no te deja cambiar el nombre de {}. Hace falta para poner el enlace en su lugar. {}",
+            "Windows does not let you rename {}. That is needed to put the link in its place. {}",
+            source.display(),
+            permission_advice()
+        ));
+    }
     let dest_anchor = check_dest(&mut plan, &source, &dest);
     check_kind(&mut plan, kind);
 
@@ -193,7 +202,7 @@ pub fn build_plan(
     // Si ya hay algo que bloquea (ruta prohibida, destino ocupado…) no se recorre
     // la carpeta: podría ser enorme (p. ej. el perfil entero) y no se va a mover.
     if source_ok && plan.can_execute() {
-        let scan = scan_source(&mut plan, &source, progress);
+        let scan = scan_source(&mut plan, &source, same_volume, progress);
         if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
             check_space(&mut plan, anchor, scan.bytes);
             if let (Some(source_free), Some(dest_free)) = (free_space(&source), free_space(anchor)) {
@@ -338,6 +347,14 @@ fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<PathBuf> {
         plan.block(tr!("{} no es una carpeta.", "{} is not a folder.", anchor.display()));
         return None;
     }
+    if !busy::may_create_in(anchor) {
+        plan.block(tr!(
+            "Windows no te deja guardar en {}. Elige otro lugar o abre PathShift como administrador.",
+            "Windows does not let you save in {}. Choose another place or open PathShift as administrator.",
+            anchor.display()
+        ));
+        return None;
+    }
     plan.ok(tr!("Destino: {} está libre.", "Destination: {} is free.", dest.display()));
     Some(anchor.to_path_buf())
 }
@@ -404,7 +421,23 @@ fn warn_risks(plan: &mut Plan, risks: &[(Risk, PathBuf)]) {
     }
 }
 
-fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
+/// Qué hacer cuando lo que falta es permiso.
+fn permission_advice() -> &'static str {
+    if detector::is_admin() {
+        t(
+            "Ni siquiera como administrador: suele ser de Windows o de un programa protegido. Lo mejor es dejar esta carpeta donde está.",
+            "Not even as administrator: it usually belongs to Windows or a protected program. It is best to leave this folder where it is.",
+        )
+    } else {
+        t(
+            "Suele ser de un programa instalado para todo el equipo. Puedes abrir PathShift como administrador o dejar esta carpeta donde está.",
+            "It usually belongs to a program installed for the whole computer. You can open PathShift as administrator or leave this folder where it is.",
+        )
+    }
+}
+
+/// `same_volume`: no se copia nada, así que no hace falta poder leer los archivos.
+fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &AtomicU64) -> Scan {
     let mut scan = Scan::default();
     let mut links = Vec::new();
     let mut unreadable = Vec::new();
@@ -420,12 +453,15 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
     note_risk(source.file_name(), source);
     // Lo que está abierto impide apartar el original: mejor saberlo antes de copiar.
     let mut open = Vec::new();
-    let mut note_open = |path: &Path| {
-        if open.len() < busy::MAX_OPEN && busy::is_open(path) {
+    let mut readable = |path: &Path| match busy::access(path) {
+        busy::Access::Open if open.len() < busy::MAX_OPEN => {
             open.push(path.to_path_buf());
+            true
         }
+        // Una carpeta que no se puede leer ya la cuenta el recorrido.
+        access => access != busy::Access::Denied,
     };
-    note_open(source);
+    readable(source);
 
     // follow_links(false): nunca se entra en enlaces internos.
     for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
@@ -442,13 +478,14 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
             links.push(entry.path().to_path_buf());
         } else if ft.is_dir() {
             scan.dirs += 1;
-            note_open(entry.path());
+            readable(entry.path());
         } else {
             scan.files += 1;
-            note_open(entry.path());
-            match entry.metadata() {
-                Ok(m) => scan.bytes += m.len(),
-                Err(_) => unreadable.push(entry.path().to_path_buf()),
+            let can_read = readable(entry.path()) || same_volume;
+            let size = entry.metadata().map(|m| m.len());
+            scan.bytes += size.as_ref().map_or(0, |n| *n);
+            if size.is_err() || !can_read {
+                unreadable.push(entry.path().to_path_buf());
             }
             progress.fetch_add(1, Ordering::Relaxed);
         }
@@ -469,12 +506,11 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
     }
     if let Some(first) = unreadable.first() {
         plan.block(tr!(
-            "No se pudieron leer {} (p. ej. {}). Cierra la aplicación que los usa \
-             o abre PathShift como administrador.",
-            "{} could not be read (e.g. {}). Close the application that uses them \
-             or open PathShift as administrator.",
+            "Windows no deja leer {} (p. ej. {}). {}",
+            "Windows does not allow reading {} (e.g. {}). {}",
             count(unreadable.len() as u64, t("elemento", "item"), t("elementos", "items")),
-            first.display()
+            first.display(),
+            permission_advice()
         ));
     } else {
         plan.ok(tr!(
@@ -1025,5 +1061,63 @@ mod tests {
         assert!(src.join("a.txt").exists());
         assert!(fs::symlink_metadata(&dst).is_err());
         assert!(fs::symlink_metadata(dst.parent().unwrap()).is_err());
+    }
+
+    /// Quita permisos a todos (también al administrador) y los devuelve al soltarse.
+    struct Denied(PathBuf);
+    impl Denied {
+        fn new(path: &Path, rights: &str) -> Self {
+            icacls(path, &["/deny", &format!("*S-1-1-0:({rights})")]);
+            Self(path.to_path_buf())
+        }
+    }
+    impl Drop for Denied {
+        fn drop(&mut self) {
+            icacls(&self.0, &["/remove:d", "*S-1-1-0"]);
+        }
+    }
+    fn icacls(path: &Path, args: &[&str]) {
+        let done = std::process::Command::new("icacls").arg(path).args(args).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    /// Como la carpeta del actualizador de Google: antes solo se sabía a media copia.
+    #[test]
+    fn what_windows_does_not_let_read_is_known_before_copying() {
+        let tmp = TempDir::new();
+        let (src, file) = precious_dir(tmp.path());
+        let scan = |same_volume| {
+            let mut plan = Plan::default();
+            scan_source(&mut plan, &src, same_volume, &AtomicU64::new(0));
+            plan
+        };
+        assert!(scan(false).can_execute());
+        let denied = Denied::new(&file, "RD");
+        let plan = scan(false);
+        assert!(blocked_with(&plan, "no deja leer 1 elemento"), "{:?}", plan.checks);
+        assert!(blocked_with(&plan, &file.display().to_string()), "dice cuál");
+        assert!(scan(true).can_execute(), "en el mismo disco no se copia: no hace falta leerlo");
+        // Y si pasa durante la copia, el error también dice qué archivo fue.
+        let e = super::super::copier::copy_tree(&src, &tmp.path().join("copia"), &AtomicU64::new(0)).unwrap_err();
+        assert!(e.to_string().contains(&file.display().to_string()) && !e.to_string().contains("os error"), "{e}");
+        assert_eq!(super::super::copier::os_code(&e), Some(5));
+        drop(denied);
+        assert!(scan(false).can_execute());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_renamed_or_a_closed_destination_block() {
+        let tmp = TempDir::new();
+        let parent = tmp.path().join("programas");
+        fs::create_dir(&parent).unwrap();
+        let (src, _) = precious_dir(&parent);
+        let dst = tmp.path().join("nuevo");
+        assert!(plan(&src, &dst, LinkKind::Junction).can_execute());
+        {
+            let _denied = Denied::new(&parent, "AD");
+            assert!(blocked_with(&plan(&src, &dst, LinkKind::Junction), "cambiar el nombre"));
+            assert!(blocked_with(&plan(&src, &parent.join("otra"), LinkKind::Junction), "no te deja guardar"));
+        }
+        assert!(plan(&src, &dst, LinkKind::Junction).can_execute());
     }
 }

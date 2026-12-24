@@ -32,6 +32,8 @@ pub struct ManagerState {
     search: super::find_links::FindState,
     /// Qué enlaces se ven. No se guarda: al abrir la app salen todos.
     shown: Shown,
+    /// La fila abierta (id de operación): solo una a la vez.
+    open: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,39 +193,37 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     sort_rows(&mut rows, *order);
 
     let mut forget = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            show_totals(ui, rows.iter().map(|r| &r.op));
-            if rows.is_empty() {
-                theme::help(ui, t(
-                    "Todavía no hay enlaces. Usa «Mover carpeta», o «Buscar enlaces» \
-                     si ya tienes alguno.",
-                    "No links yet. Use «Move folder», or «Find links» \
-                     if you already have some.",
-                ));
+    theme::page_scroll(ui, "links", |ui| {
+        show_totals(ui, rows.iter().map(|r| &r.op));
+        if rows.is_empty() {
+            theme::help(ui, t(
+                "Todavía no hay enlaces. Usa «Mover carpeta», o «Buscar enlaces» \
+                 si ya tienes alguno.",
+                "No links yet. Use «Move folder», or «Find links» \
+                 if you already have some.",
+            ));
+        }
+        // Lo que necesita atención, arriba (el orden de cada grupo no cambia).
+        let visible: Vec<_> = rows.iter().filter(|r| is_shown(r, st.shown, &st.health, has_backup(&r.op))).collect();
+        if visible.is_empty() && !rows.is_empty() {
+            theme::help(ui, match st.shown {
+                Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
+                _ => t("Ningún enlace con problemas.", "No links with problems."),
+            });
+        }
+        let (urgent, fine): (Vec<&Row>, Vec<&Row>) = visible.into_iter().partition(|r| needs_attention(r, &st.health));
+        for row in urgent.into_iter().chain(fine) {
+            if let Some(f) = link_row(ui, st, row, cfg.permanent_delete()) {
+                forget = Some(f);
             }
-            // Lo que necesita atención, arriba (el orden de cada grupo no cambia).
-            let visible: Vec<_> = rows.iter().filter(|r| is_shown(r, st.shown, &st.health, has_backup(&r.op))).collect();
-            if visible.is_empty() && !rows.is_empty() {
-                theme::help(ui, match st.shown {
-                    Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
-                    _ => t("Ningún enlace con problemas.", "No links with problems."),
-                });
+            theme::divider(ui);
+        }
+        if st.shown == Shown::All && !history.is_empty() {
+            if let Some(f) = show_history(ui, &mut st.open, &history) {
+                forget = Some(f);
             }
-            let (urgent, fine): (Vec<&Row>, Vec<&Row>) = visible.into_iter().partition(|r| needs_attention(r, &st.health));
-            for row in urgent.into_iter().chain(fine) {
-                if let Some(f) = link_row(ui, st, row, cfg.permanent_delete()) {
-                    forget = Some(f);
-                }
-                theme::divider(ui);
-            }
-            if st.shown == Shown::All && !history.is_empty() {
-                if let Some(f) = show_history(ui, &history) {
-                    forget = Some(f);
-                }
-            }
-        });
+        }
+    });
     match forget {
         Some(Forget::Unregister(id)) => {
             st.message = Some(match mover::unregister(&mut lock(journal), id) {
@@ -288,7 +288,7 @@ pub fn show_search(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&Sh
         ui.ctx().request_repaint_after(Duration::from_millis(250));
         return;
     }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    theme::page_scroll(ui, "find", |ui| {
         if super::find_links::show(ui, &mut st.search, journal) {
             st.refresh(journal);
         }
@@ -484,37 +484,55 @@ fn folder_name(op: &Operation) -> String {
         .map_or_else(|| op.source.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn paths_text(op: &Operation) -> String {
-    format!("{}  ->  {}", op.source.display(), op.dest.display())
-}
-
-/// Botón «···». `add` dibuja las opciones.
-fn more_menu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let dots = egui::RichText::new(egui_phosphor::regular::DOTS_THREE).size(theme::ICON_BIG);
-    egui::menu::menu_custom_button(ui, egui::Button::new(dots).frame(false), |ui| {
-        ui.set_min_width(230.0);
-        add(ui);
-    })
-    .response
-    .on_hover_text(t("Más opciones", "More options"));
-}
-
-/// Opciones para abrir las carpetas en el Explorador. Solo si la ruta existe
-/// (si no, el Explorador abriría otra carpeta).
-fn explorer_items(ui: &mut egui::Ui, op: &Operation) {
-    let aside = health::set_aside(&op.source);
-    let aside = aside.iter().map(|p| (p, t("\u{E256} Ver carpeta apartada", "\u{E256} Show set-aside folder")));
-    for (path, label) in [
-        (&op.source, t("\u{E256} Ver origen", "\u{E256} Show source")),
-        (&op.dest, t("\u{E256} Ver destino", "\u{E256} Show destination")),
-    ].into_iter().chain(aside) {
-        if std::fs::symlink_metadata(path).is_ok()
-            && ui.button(label).on_hover_text(super::explorer_hint()).clicked()
-        {
-            super::show_in_explorer(path);
-            ui.close_menu();
-        }
+/// Lo que sale debajo de una fila abierta: dónde está cada cosa y, con `actions`, qué se puede hacer.
+fn details(ui: &mut egui::Ui, op: &Operation, note: &str, just_opened: bool, actions: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    let place = ui.scope(|ui| {
+        theme::card(ui, None, |ui| {
+            let aside = health::set_aside(&op.source);
+            let aside = aside.iter().map(|p| (p, t("Apartada", "Set aside")));
+            let link = if op.stage == Stage::Done { t("Enlace", "Link") } else { t("Origen", "Source") };
+            for (path, label) in [(&op.source, link), (&op.dest, t("Archivos", "Files"))].into_iter().chain(aside) {
+                path_line(ui, label, path);
+            }
+            ui.add_space(4.0);
+            actions(ui);
+            if !note.is_empty() {
+                theme::help(ui, note);
+            }
+        });
+    });
+    if just_opened {
+        place.response.scroll_to_me(None);
     }
+}
+
+/// «Enlace   C:\…   [Ver]». El botón solo si la ruta existe (si no, el Explorador abriría otra carpeta).
+fn path_line(ui: &mut egui::Ui, label: &str, path: &Path) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(80.0, theme::CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(80.0);
+            ui.label(egui::RichText::new(label).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if std::fs::symlink_metadata(path).is_ok()
+                && ui.button(t("Ver", "Show")).on_hover_text(super::explorer_hint()).clicked()
+            {
+                super::show_in_explorer(path);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| theme::slide(ui, path.display().to_string()));
+        });
+    });
+}
+
+/// Un botón y, a su lado, qué hace.
+fn action_line(ui: &mut egui::Ui, enabled: bool, label: &str, what: &str) -> bool {
+    ui.horizontal(|ui| {
+        let clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+        theme::help(ui, what);
+        clicked
+    })
+    .inner
 }
 
 /// Devuelve qué quitar del registro, si se pidió en el menú.
@@ -544,41 +562,15 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
     };
     let repairs = health.as_ref().map(Health::repair_targets).unwrap_or_default();
 
-    theme::row(
+    let name = folder_name(op);
+    let open = st.open == Some(op.id);
+    let pressed = theme::fold_row(
         ui,
         op.id,
+        open,
+        &name,
         icon,
         |ui| {
-            more_menu(ui, |ui| {
-                ui.weak(about(op, has_bak));
-                ui.separator();
-                explorer_items(ui, op);
-                for target in repairs {
-                    if ui.button(tr!("\u{E5D4} Reparar: apuntar a {}", "\u{E5D4} Repair: point to {}", target.display())).clicked() {
-                        st.confirm = Some(Confirm::repair(op, target));
-                        ui.close_menu();
-                    }
-                }
-                if op.registered {
-                    if ui
-                        .button(t("\u{E220} Dejar de vigilar", "\u{E220} Stop watching"))
-                        .on_hover_text(t("Lo quita de esta lista. No toca el enlace ni tus datos.", "Removes it from this list. The link and your data are not touched."))
-                        .clicked()
-                    {
-                        forget = Some(Forget::Unregister(op.id));
-                        ui.close_menu();
-                    }
-                } else if op.stage == Stage::Done
-                    && ui
-                        .add_enabled(ok, egui::Button::new(t("\u{E08A} Deshacer", "\u{E08A} Undo")))
-                        .on_hover_text(t("Devuelve los datos a su sitio original y quita el enlace.", "Puts the data back in its original place and removes the link."))
-                        .on_disabled_hover_text(t("Primero hay que reparar el enlace.", "The link has to be repaired first."))
-                        .clicked()
-                {
-                    st.confirm = Some(Confirm::new(Action::Undo, op));
-                    ui.close_menu();
-                }
-            });
             // Un solo botón por fila: lo siguiente que conviene hacer.
             if let Some(target) = repairs.first() {
                 if ui
@@ -619,7 +611,7 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
             ui.label(egui::RichText::new(size).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
         },
         |ui| {
-            theme::slide(ui, folder_name(op)).on_hover_text(paths_text(op));
+            theme::slide(ui, &name);
             let color = if ok { theme::colors().text_weak } else { color };
             let text = egui::RichText::new(detail).size(theme::SIZE_SMALL).color(color);
             if ok {
@@ -629,7 +621,37 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
             }
         },
     );
+    if pressed {
+        st.open = (!open).then_some(op.id);
+    }
+    if st.open == Some(op.id) {
+        details(ui, op, &about(op, has_bak), pressed, |ui| {
+            // La primera ya es el botón de la fila.
+            for target in repairs.iter().skip(1) {
+                if action_line(ui, true, t("Reparar", "Repair"), &tr!("Apunta el enlace a {}", "Points the link to {}", target.display())) {
+                    st.confirm = Some(Confirm::repair(op, target));
+                }
+            }
+            if op.registered {
+                let what = t("Lo quita de esta lista. No toca el enlace ni tus datos.", "Removes it from this list. The link and your data are not touched.");
+                if action_line(ui, true, t("Dejar de vigilar", "Stop watching"), what) {
+                    forget = Some(Forget::Unregister(op.id));
+                }
+            } else if op.stage == Stage::Done && action_line(ui, ok, t("Deshacer", "Undo"), &undo_text(op, ok)) {
+                st.confirm = Some(Confirm::new(Action::Undo, op));
+            }
+        });
+    }
     forget
+}
+
+/// Qué pasa al deshacer, dicho antes de pulsar.
+fn undo_text(op: &Operation, ok: bool) -> String {
+    if !ok {
+        return t("Primero hay que reparar el enlace.", "The link has to be repaired first.").to_owned();
+    }
+    let drive = preflight::drive_label(&op.source);
+    tr!("Regresa {} a {drive} y quita el enlace.", "Brings {} back to {drive} and removes the link.", human_bytes(op.bytes))
 }
 
 /// Botón que quita copias: en rojo si se borran para siempre.
@@ -637,7 +659,7 @@ fn recycle(label: &str, permanent: bool) -> egui::Button<'static> {
     if permanent { theme::danger(label) } else { egui::Button::new(label.to_owned()) }
 }
 
-/// Línea informativa del menú: tipo de enlace y qué pasó con el original.
+/// Línea informativa de la fila abierta: tipo de enlace y qué pasó con el original.
 fn about(op: &Operation, has_bak: bool) -> String {
     let note = if op.registered {
         t("no lo creó PathShift", "not created by PathShift").to_owned()
@@ -673,7 +695,7 @@ fn release_button(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, bak:
 }
 
 /// Operaciones terminadas, plegadas. Devuelve qué quitar, si se pidió.
-fn show_history(ui: &mut egui::Ui, history: &[Operation]) -> Option<Forget> {
+fn show_history(ui: &mut egui::Ui, opened: &mut Option<u64>, history: &[Operation]) -> Option<Forget> {
     let mut forget = None;
     let title = tr!(
         "Historial, {}", "History, {}",
@@ -688,31 +710,36 @@ fn show_history(ui: &mut egui::Ui, history: &[Operation]) -> Option<Forget> {
             let finished: Vec<u64> = history.iter().filter(|op| mover::can_forget(op)).map(|op| op.id).collect();
             for op in history {
                 let icon = if op.stage == Stage::Undone { "\u{E08A}" } else { "\u{E4F8}" };
-                theme::row(
+                let name = folder_name(op);
+                let open = *opened == Some(op.id);
+                let pressed = theme::fold_row(
                     ui,
                     op.id,
+                    open,
+                    &name,
                     (theme::colors().text_weak, icon),
-                    |ui| {
-                        more_menu(ui, |ui| {
-                            explorer_items(ui, op);
-                            if finished.contains(&op.id)
-                                && ui.button(t("\u{EC54} Quitar del historial", "\u{EC54} Remove from history")).clicked()
-                            {
-                                forget = Some(Forget::One(op.id));
-                                ui.close_menu();
-                            }
-                        });
-                    },
+                    |_| {},
                     |ui| {
                         let what = if op.stage == Stage::Undone {
                             t("Deshecha: los datos volvieron a su sitio", "Undone: the data went back to its place")
                         } else {
                             t("Se revirtió: no se movió nada", "Rolled back: nothing was moved")
                         };
-                        theme::slide(ui, folder_name(op)).on_hover_text(paths_text(op));
+                        theme::slide(ui, &name);
                         theme::help(ui, what);
                     },
                 );
+                if pressed {
+                    *opened = (!open).then_some(op.id);
+                }
+                if *opened == Some(op.id) {
+                    details(ui, op, "", pressed, |ui| {
+                        let what = t("Solo lo quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched.");
+                        if finished.contains(&op.id) && action_line(ui, true, t("Quitar del historial", "Remove from history"), what) {
+                            forget = Some(Forget::One(op.id));
+                        }
+                    });
+                }
                 theme::divider(ui);
             }
             if !finished.is_empty()
@@ -1153,5 +1180,56 @@ mod tests {
                 Moved { drive: "E:".into(), bytes: 7, folders: 1, pending: 0 },
             ]
         );
+    }
+
+    /// Se pulsa lo que se lee: la fila se abre, solo una, y sus botones no la abren.
+    #[test]
+    fn a_row_opens_with_its_actions() {
+        use crate::core::{journal::Journal, safe_fs::test_util::TempDir};
+        let tmp = TempDir::new();
+        let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
+        for (id, name) in [(1, "Uno"), (2, "Dos")] {
+            let (source, dest) = (tmp.path().join(name), tmp.path().join(format!("{name}-datos")));
+            std::fs::create_dir(&dest).unwrap();
+            std::fs::create_dir(with_suffix(&source, BACKUP_SUFFIX)).unwrap();
+            junction::create(&dest, &source).unwrap();
+            journal.put(&Operation { source, dest, ..op(id, "", 1 << 30) }).unwrap();
+        }
+        let journal: SharedJournal = Arc::new(std::sync::Mutex::new(journal));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut st = ManagerState::default();
+        let frame = |st: &mut ManagerState, events: Vec<egui::Event>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 800.0));
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| show(ui, st, Some(&journal), &Settings::default(), &mut LinksOrder::Name));
+            });
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let press = |st: &mut ManagerState, text: &str| {
+            frame(st, vec![]);
+            let texts = frame(st, vec![]);
+            let at = texts.iter().find(|(seen, _)| seen == text).unwrap_or_else(|| panic!("no sale «{text}»: {texts:?}")).1;
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(st, vec![egui::Event::PointerMoved(at)]);
+            frame(st, vec![button(true)]);
+            frame(st, vec![button(false)]);
+        };
+        press(&mut st, "Dos");
+        assert_eq!(st.open, Some(2));
+        press(&mut st, "Uno");
+        assert_eq!(st.open, Some(1), "solo una a la vez");
+        press(&mut st, "Uno");
+        assert_eq!(st.open, None);
+        press(&mut st, "Liberar espacio");
+        assert!(st.open.is_none() && st.confirm.take().is_some_and(|c| c.action == Action::ReleaseSpace), "el botón es del botón");
+        press(&mut st, "1.0 GB");
+        assert!(st.open.is_some(), "se abre desde cualquier parte");
+        press(&mut st, "Deshacer");
+        assert!(st.confirm.is_some_and(|c| c.action == Action::Undo), "y antes de deshacer pregunta");
     }
 }

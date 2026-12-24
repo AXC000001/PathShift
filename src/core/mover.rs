@@ -439,7 +439,7 @@ fn perform(
 /// durante la copia), qué programa es.
 fn explain_failure(op: &Operation, stage: Stage, e: &io::Error) -> String {
     // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION.
-    let in_use = matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    let in_use = matches!(copier::os_code(e), Some(5 | 32 | 33));
     let touches_source = matches!(stage, Stage::Copying | Stage::Moving | Stage::SettingAside);
     match (in_use && touches_source).then(|| busy::find(&op.source)).flatten() {
         Some(busy) => format!("{e} {}", busy.explain()),

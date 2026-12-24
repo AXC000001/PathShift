@@ -340,6 +340,9 @@ impl PathShiftApp {
             item(icon::GEAR, t("Configuración", "Settings"), 0),
         ];
         let at = |tab| tabs.iter().position(|t| *t == tab).unwrap_or(0);
+        if self.tab != Tab::Settings {
+            self.settings.stop_catching();
+        }
         if self.settings.combo_pressed(ctx) {
             self.dock.toggle(&self.settings.get().interface);
         }
@@ -531,25 +534,31 @@ impl PathShiftApp {
             self.create_link.set_default_kind(self.settings.get().default_kind);
         }
         let cfg = self.settings.get().clone();
-        let mut view = cfg.move_view;
+        let mut see_links = false;
         let mut order = cfg.links_order;
         egui::CentralPanel::default()
             .frame(ui::theme::page_frame())
             .show(ctx, |ui| match self.tab {
                 Tab::Move => ui::theme::centered(ui, |ui| {
-                    ui::create_link::show_move(ui, &mut self.create_link, journal, &cfg, self.dock.disks.list(), &mut view);
+                    see_links = ui::create_link::show_move(ui, &mut self.create_link, journal, &cfg, self.dock.disks.list());
                 }),
-                Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link, &mut view)),
-                // Las listas usan todo el ancho: ayuda a leer las rutas.
-                Tab::Links => ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order),
-                Tab::Find => ui::manager::show_search(ui, &mut self.manager, journal),
-                Tab::Settings => ui::theme::centered(ui, |ui| ui::settings::show(ui, &mut self.settings)),
+                Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link)),
+                Tab::Links => ui::theme::centered(ui, |ui| {
+                    ui::theme::middle(ui, "links", |ui| ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order))
+                }),
+                Tab::Find => ui::theme::centered(ui, |ui| {
+                    ui::theme::middle(ui, "find", |ui| ui::manager::show_search(ui, &mut self.manager, journal))
+                }),
+                // Una sola medida para los tres grupos: las flechas de arriba solo suben si el grupo no cabe.
+                Tab::Settings => ui::theme::centered(ui, |ui| {
+                    ui::theme::middle(ui, "settings", |ui| ui::settings::show(ui, &mut self.settings))
+                }),
             });
         if order != cfg.links_order {
             self.settings.set_links_order(order);
         }
-        if view != cfg.move_view {
-            self.settings.set_move_view(view);
+        if see_links {
+            self.tab = Tab::Links;
         }
     }
 }

@@ -8,16 +8,18 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
-use super::create_link::{above_buttons, kind_selector, path_row_drop, pick_folder, symlink_hint};
+use super::create_link::{pick_folder, symlink_hint};
+use super::guide::{self, Now};
 use super::move_visual::{self, Change, DestPreview, Trip};
 use super::shortcuts::Side;
 use super::taskbar::Progress;
 use super::{theme, green, red, yellow};
+
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::{Operation, Stage};
 use crate::core::mover::{self, MoveError};
 use crate::core::preflight::{self, with_suffix, Level, Plan, SpaceForecast, BACKUP_SUFFIX};
-use crate::core::settings::{MoveView, Settings};
+use crate::core::settings::Settings;
 use crate::core::volume::Disk;
 use crate::core::i18n::t;
 use crate::core::{count, detector, human_bytes, LinkKind};
@@ -33,7 +35,8 @@ pub struct MoveState {
     result: Option<(Inputs, Plan)>,
     confirm: Option<Confirm>,
     run: Option<RunJob>,
-    outcome: Vec<(egui::Color32, String)>,
+    /// Lo que pasó al mover, o al soltar algo que no era una carpeta.
+    notes: Vec<Note>,
     /// Última «Nueva ubicación» propuesta con la carpeta por defecto. Mientras
     /// el usuario no la cambie a mano, se actualiza al cambiar el origen.
     suggested: Option<String>,
@@ -41,11 +44,69 @@ pub struct MoveState {
     chosen_root: Option<PathBuf>,
     /// Carpeta que se acaba de mover (mientras siga en el campo).
     moved: Option<String>,
-    /// Destino que se enseña en la vista «Visual».
+    /// Lo último que se movió, [de, a]: la siguiente carpeta va a su lado, no dentro.
+    last_trip: Option<[String; 2]>,
+    /// Destino que se enseña en su recuadro.
     preview: DestPreview,
 }
 
+/// Cómo es una noticia: de eso sale su color y su icono.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Good,
+    Care,
+    Bad,
+}
+
+struct Note {
+    tone: Tone,
+    title: String,
+    detail: String,
+}
+
+impl Note {
+    fn new(tone: Tone, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { tone, title: title.into(), detail: detail.into() }
+    }
+
+    fn show(&self, ui: &mut egui::Ui) {
+        let mark = match self.tone {
+            Tone::Good => (green(), icon::CHECK_CIRCLE),
+            Tone::Care => (yellow(), icon::WARNING),
+            Tone::Bad => (red(), icon::WARNING_CIRCLE),
+        };
+        guide::line(ui, mark, &self.title, &self.detail);
+    }
+}
+
+/// En qué momento está la página.
+enum Phase<'a> {
+    Moving(&'a RunJob),
+    Simulating(&'a SimJob),
+    /// Ya es un enlace.
+    Moved,
+    Planned(&'a Plan),
+    Failed,
+    Choosing,
+}
+
 impl MoveState {
+    fn phase(&self) -> Phase<'_> {
+        if let Some(job) = &self.run {
+            Phase::Moving(job)
+        } else if let Some(job) = &self.simulation {
+            Phase::Simulating(job)
+        } else if self.just_moved() {
+            Phase::Moved
+        } else if let Some((_, plan)) = &self.result {
+            Phase::Planned(plan)
+        } else if self.notes.iter().any(|n| n.tone == Tone::Bad) {
+            Phase::Failed
+        } else {
+            Phase::Choosing
+        }
+    }
+
     /// Recoge el resultado aunque se esté viendo otra página.
     pub fn poll(&mut self) {
         poll_run(self);
@@ -61,7 +122,7 @@ impl MoveState {
 
     /// Al cambiar de idioma: quita mensajes y el plan ya escritos en el anterior.
     pub fn forget_texts(&mut self) {
-        self.outcome.clear();
+        self.notes.clear();
         if self.simulation.is_none() && self.run.is_none() && self.confirm.is_none() {
             self.result = None;
         }
@@ -72,17 +133,14 @@ impl MoveState {
         if self.is_running() {
             return;
         }
-        self.outcome.clear();
+        self.notes.clear();
         if path.is_dir() {
             self.source = path.display().to_string();
         } else {
-            self.outcome.push((
-                yellow(),
-                tr!(
-                    "{} no es una carpeta. Suelta una carpeta para moverla.",
-                    "{} is not a folder. Drop a folder to move it.",
-                    path.display()
-                ),
+            self.notes.push(Note::new(
+                Tone::Care,
+                tr!("{} no es una carpeta", "{} is not a folder", path.display()),
+                t("Suelta una carpeta para moverla.", "Drop a folder to move it."),
             ));
         }
     }
@@ -98,11 +156,7 @@ impl MoveState {
     fn pick_dest(&mut self) {
         let title = t("¿En qué carpeta guardar los datos?", "Which folder should hold the data?");
         if let Some(parent) = pick_folder(title, &self.dest) {
-            let name = Path::new(preflight::clean_path(&self.source))
-                .file_name()
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            self.dest = parent.join(name).display().to_string();
+            self.save_in(parent);
         }
     }
 
@@ -135,13 +189,28 @@ impl MoveState {
         self.run.is_none() && self.moved.as_deref() == Some(source) && std::fs::read_link(source).is_ok()
     }
 
-    /// «Mover otra carpeta»: deja la página como al abrir, en el mismo disco.
+    /// Al cambiar de carpeta tras mover una: se sigue guardando en el mismo sitio, junto a
+    /// la anterior. Si no, el destino viejo (que ya existe) se tomaría como sitio donde guardar.
+    fn keep_place(&mut self) {
+        let Some([source, dest]) = &self.last_trip else { return };
+        if preflight::clean_path(&self.source) == source {
+            return;
+        }
+        if self.dest == *dest && self.suggested.as_ref() != Some(dest) {
+            self.chosen_root = Path::new(preflight::clean_path(dest)).parent().map(Path::to_path_buf);
+            self.suggested = Some(dest.clone());
+        }
+        self.last_trip = None;
+    }
+
+    /// «Mover otra carpeta»: deja la página como al abrir, en el mismo sitio.
     fn start_over(&mut self) {
         self.source.clear();
+        self.keep_place();
         self.dest.clear();
         self.suggested = None;
         self.moved = None;
-        self.outcome.clear();
+        self.notes.clear();
         self.result = None;
     }
 
@@ -246,62 +315,60 @@ fn step_of(stage: Stage) -> u8 {
 
 impl RunJob {
     fn trip(&self) -> Trip {
-        let step = self.step.load(Ordering::Relaxed);
+        Trip::Going(step_name(self.step.load(Ordering::Relaxed)), self.part())
+    }
+
+    /// Cuánto lleva la copia (0.0 a 1.0), si se sabe.
+    fn part(&self) -> Option<f32> {
         let copied = self.copied.load(Ordering::Relaxed);
-        let part = (step == 1 && self.total > 0).then(|| (copied as f32 / self.total as f32).min(1.0));
-        Trip::Going(step_name(step), part)
+        (self.step.load(Ordering::Relaxed) == 1 && self.total > 0).then(|| (copied as f32 / self.total as f32).min(1.0))
     }
 }
 
-pub fn show(
-    ui: &mut egui::Ui,
-    st: &mut MoveState,
-    journal: Option<&SharedJournal>,
-    cfg: &Settings,
-    disks: &[Disk],
-    view: MoveView,
-) {
-    let (inputs, action) = above_buttons(ui, |ui| page(ui, st, cfg, disks, view));
-    ui.horizontal(|ui| {
-        // A la derecha, los dos botones; a la izquierda, cómo va la revisión.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if st.just_moved() {
-                if ui.button(t("Mover otra carpeta", "Move another folder")).clicked() {
-                    st.start_over();
-                }
-                return;
-            }
-            actions(ui, st, &inputs, journal, cfg);
-            if let Some((_, plan)) = &st.result {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| fine_checks(ui, plan));
-            }
-        });
-    });
+/// Lo que se puede pulsar en el recuadro.
+#[derive(Clone, Copy)]
+enum Action {
+    Simulate,
+    Move,
+    Another,
+    SeeLinks,
+}
 
-    // «Usar «X (2)»» cambia la nueva ubicación; las dos cosas vuelven a simular.
-    if let Some(action) = action {
-        if let PlanAction::UseName(free) = action {
-            st.dest = free.display().to_string();
-        }
-        st.outcome.clear();
+/// `true`: se pidió ver «Mis enlaces».
+pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, cfg: &Settings, disks: &[Disk]) -> bool {
+    let mut change = None;
+    let (inputs, action) = guide::show(
+        ui,
+        st,
+        |ui, st| choices(ui, st, cfg, disks),
+        |st, inputs| now(st, inputs, journal.is_some(), cfg),
+        |ui, st, inputs| change = body(ui, st, inputs, cfg, disks),
+    );
+    // «Usar «X (2)»» cambia la nueva ubicación y vuelve a simular.
+    if let Some(free) = change {
+        st.dest = free.display().to_string();
         let inputs = Inputs { dest: preflight::clean_path(&st.dest).to_owned(), ..inputs };
-        st.result = None;
-        st.simulation = Some(start_simulation(ui.ctx(), inputs));
+        simulate(ui.ctx(), st, inputs);
+    } else {
+        match action {
+            Some(Action::Simulate) => {
+                let inputs = resolve_dest(st, &inputs);
+                simulate(ui.ctx(), st, inputs);
+            }
+            Some(Action::Move) => ask(st, &inputs),
+            Some(Action::Another) => st.start_over(),
+            Some(Action::SeeLinks) => return true,
+            None => {}
+        }
     }
-
     if let Some(journal) = journal {
         confirm_window(ui.ctx(), st, journal, cfg.expert);
     }
+    false
 }
 
-/// Todo menos los botones: qué mover, adónde, tipo de enlace y estado.
-fn page(
-    ui: &mut egui::Ui,
-    st: &mut MoveState,
-    cfg: &Settings,
-    disks: &[Disk],
-    view: MoveView,
-) -> (Inputs, Option<PlanAction>) {
+/// Qué mover, adónde y con qué tipo de enlace.
+fn choices(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]) -> Inputs {
     // Windows no deja arrastrar desde el Explorador (normal) a una ventana
     // abierta como administrador. No cambia mientras la app está abierta.
     static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -317,47 +384,42 @@ fn page(
     }
 
     let editable = st.run.is_none();
-    match view {
-        MoveView::Simple => {
-            ui.add_enabled_ui(editable, |ui| {
-                theme::card(ui, None, |ui| theme::form(ui, |ui| fields(ui, st, disks)));
-                ui.add_space(theme::GAP);
-                theme::card(ui, None, |ui| kind_selector(ui, &mut st.kind, |_| true));
-            });
+    ui.add_enabled_ui(editable, |ui| {
+        let scan = st.result.as_ref().and_then(|(_, plan)| plan.scan.as_ref());
+        let trip = match &st.run {
+            Some(job) => job.trip(),
+            None if st.just_moved() => Trip::Done,
+            None => Trip::Idle,
+        };
+        let clicked = move_visual::show(ui, &mut st.source, &mut st.dest, &mut st.preview, scan, disks, trip);
+        if clicked.browse_source {
+            st.pick_source(&st.source.clone());
         }
-        MoveView::Visual => {
-            ui.add_enabled_ui(editable, |ui| {
-                let scan = st.result.as_ref().and_then(|(_, plan)| plan.scan.as_ref());
-                let trip = match &st.run {
-                    Some(job) => job.trip(),
-                    None if st.just_moved() => Trip::Done,
-                    None => Trip::Idle,
-                };
-                let clicked = move_visual::show(ui, &mut st.source, &mut st.dest, &mut st.preview, scan, disks, trip);
-                if clicked.browse_source {
-                    st.pick_source(&st.source.clone());
-                }
-                if let Some(dir) = clicked.dropped_from {
-                    st.use_shortcut(Side::From, &dir);
-                }
-                if let Some(dir) = clicked.dropped_to {
-                    st.use_shortcut(Side::To, &dir);
-                }
-                if clicked.browse_dest {
-                    st.pick_dest();
-                }
-                ui.add_space(theme::GAP);
-                move_visual::kind_card(ui, &mut st.kind, |_| true);
-                symlink_hint(ui, st.kind);
-            });
+        if let Some(dir) = clicked.dropped_from {
+            st.use_shortcut(Side::From, &dir);
         }
-    }
+        if let Some(dir) = clicked.dropped_to {
+            st.use_shortcut(Side::To, &dir);
+        }
+        if clicked.browse_dest {
+            st.pick_dest();
+        }
+        ui.add_space(theme::GAP);
+        move_visual::kind_card(ui, &mut st.kind, |_| true);
+        symlink_hint(ui, st.kind);
+    });
 
     if editable {
+        st.keep_place();
         st.suggest_dest(cfg);
     }
     poll_simulation(st);
     poll_run(st);
+    // Se eligió otra carpeta (o el enlace ya no está): lo contado era de la anterior.
+    if st.run.is_none() && st.moved.is_some() && !st.just_moved() {
+        st.moved = None;
+        st.notes.clear();
+    }
 
     let inputs = Inputs {
         source: preflight::clean_path(&st.source).to_owned(),
@@ -369,116 +431,178 @@ fn page(
     if st.result.as_ref().is_some_and(|(i, _)| *i != inputs) {
         st.result = None;
     }
-
-    ui.add_space(theme::GAP);
-    let action = show_status(ui, st, cfg, view);
-    (inputs, action)
+    inputs
 }
 
-/// Carpeta a mover y nueva ubicación.
-fn fields(ui: &mut egui::Ui, st: &mut MoveState, disks: &[Disk]) {
-    let bytes = st.result.as_ref().and_then(|(_, plan)| plan.scan.as_ref()).map(|s| s.bytes).filter(|_| !st.just_moved());
-    let (browse, dropped) = path_row_drop(
-        ui,
-        Side::From,
-        t("Carpeta", "Folder"),
-        t("Carpeta con datos que quieres sacar de este disco.", "Folder with data you want to take off this drive."),
-        &mut st.source,
-        r"C:\Users\X\AppData\Roaming\Discord",
-    );
-    if browse {
-        st.pick_source(&st.source.clone());
-    }
-    if let Some(dir) = dropped {
-        st.use_shortcut(Side::From, &dir);
-    }
-    let same = move_visual::same_drive(&st.source, &st.dest);
-    let change = bytes.filter(|_| !same);
-    move_visual::space_row(ui, &st.source, disks, change.map(Change::Leaves), t("Elige la carpeta a mover", "Choose the folder to move"));
-    let (browse, dropped) = path_row_drop(
-        ui,
-        Side::To,
-        t("Guardar en", "Keep in"),
-        t(
-            "Dónde quedarán los datos.\n\
-             Si pones una carpeta que ya existe, se añade el nombre de la carpeta a mover.",
-            "Where the data will end up.\n\
-             If you enter a folder that already exists, the name of the folder to move is added.",
-        ),
-        &mut st.dest,
-        r"D:\AppData\Discord",
-    );
-    if browse {
-        st.pick_dest();
-    }
-    if let Some(dir) = dropped {
-        st.use_shortcut(Side::To, &dir);
-    }
-    if same {
-        move_visual::space_note(ui, t("Mismo disco: es al instante y no libera espacio", "Same drive: it is instant and frees no space"));
-    } else {
-        move_visual::space_row(ui, &st.dest, disks, change.map(Change::Arrives), t("Elige dónde guardarla", "Choose where to keep it"));
-    }
-}
-
-/// Botones «Mover y enlazar» (el principal) y «Simular», en un layout de derecha a izquierda.
-fn actions(ui: &mut egui::Ui, st: &mut MoveState, inputs: &Inputs, journal: Option<&SharedJournal>, cfg: &Settings) {
-    let idle = st.simulation.is_none() && st.run.is_none();
-    let ready = !inputs.source.is_empty() && !inputs.dest.is_empty() && idle;
-    let runnable = st
-        .result
-        .as_ref()
-        .and_then(|(i, plan)| plan.spec.as_ref().map(|spec| (i, plan, spec)));
-    // En «un clic» no hace falta simular antes: el motor comprueba todo igual
-    // y, si algo bloquea, no toca nada y lo explica.
-    let one_click = cfg.one_click() && ready;
-    let can_run = idle && journal.is_some() && (runnable.is_some() || one_click);
-    let resp = ui
-        .add_enabled(can_run, theme::primary(t("Mover y enlazar", "Move and link")))
-        .on_disabled_hover_text(if journal.is_none() {
-            t("Desactivado: no se pudo abrir el registro de operaciones.", "Disabled: the operations log could not be opened.")
-        } else {
-            t("Primero pulsa «Simular» y resuelve lo que salga en rojo.", "First press «Simulate» and fix whatever shows up in red.")
-        });
-    if resp.clicked() {
-        st.confirm = Some(match runnable {
-            Some((i, plan, spec)) => {
-                let scan = plan.scan.as_ref();
-                Confirm {
-                    inputs: i.clone(),
-                    files: scan.map_or(0, |s| s.files),
-                    bytes: scan.map_or(0, |s| s.bytes),
-                    same_volume: spec.same_volume,
-                    closed_app: false,
-                }
+/// Título, resumen y botones de cada momento.
+fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Action> {
+    let ready = !inputs.source.is_empty() && !inputs.dest.is_empty();
+    let button = |text, action, primary, enabled, tip| guide::Button { text, action, primary, enabled, tip };
+    let simulate = |text, primary| {
+        let tip = t("Revisa todo sin tocar nada y muestra qué se haría.", "Checks everything without touching anything and shows what would be done.");
+        button(text, Action::Simulate, primary, ready, tip)
+    };
+    let go = || {
+        let tip = if journal { "" } else { t("Desactivado: no se pudo abrir el registro de operaciones.", "Disabled: the operations log could not be opened.") };
+        button(t("Mover y enlazar", "Move and link"), Action::Move, true, ready && journal, tip)
+    };
+    let one_click = cfg.one_click();
+    let again = t("Volver a simular", "Simulate again");
+    let short = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    match st.phase() {
+        Phase::Moving(job) => {
+            let part = job.part().map_or_else(String::new, |p| format!(" · {:.0} %", p * 100.0));
+            let step = step_name(job.step.load(Ordering::Relaxed));
+            Now { title: t("Moviendo", "Moving"), short: (format!("{step}{part}"), t("No cierres PathShift hasta que termine", "Do not close PathShift until it finishes").to_owned()), important: false, buttons: vec![] }
+        }
+        Phase::Simulating(_) => Now { title: t("Revisando…", "Checking…"), short: short(t("Revisando…", "Checking…"), t("No se toca nada", "Nothing is touched")), important: false, buttons: vec![] },
+        Phase::Moved => Now {
+            title: t("Listo", "Done"),
+            short: st.notes.first().map_or_else(|| (moved_title(&inputs.source), String::new()), |n| (n.title.clone(), st.notes.get(1).map_or_else(String::new, |n| n.title.clone()))),
+            important: st.notes.len() > 1,
+            buttons: vec![
+                button(t("Ver en Mis enlaces", "See it in My links"), Action::SeeLinks, false, true, ""),
+                button(t("Mover otra carpeta", "Move another folder"), Action::Another, true, true, ""),
+            ],
+        },
+        Phase::Planned(plan) if plan.can_execute() => {
+            let same = plan.spec.as_ref().is_some_and(|s| s.same_volume);
+            let detail = match &plan.space {
+                _ if same => t("Mismo disco: al instante", "Same drive: instant").to_owned(),
+                Some(s) => tr!("Cabe en {} y se puede deshacer", "It fits on {} and can be undone", s.dest_drive),
+                None => t("Se puede deshacer", "It can be undone").to_owned(),
+            };
+            Now {
+                title: t("Así quedará", "How it will be"),
+                short: (t("Todo listo para mover", "Ready to move").to_owned(), detail),
+                // El primer aviso (cerrar la aplicación) sale siempre: la franja no se abre por él.
+                important: plan.checks.iter().filter(|c| c.level == Level::Warn).count() > 1,
+                buttons: vec![simulate(again, false), go()],
             }
-            // Sin simulación: no se sabe el tamaño (la barra mostrará solo actividad).
-            None => Confirm {
-                inputs: resolve_dest(&mut st.dest, inputs),
-                files: 0,
-                bytes: 0,
-                same_volume: false,
+        }
+        Phase::Planned(plan) => {
+            let first = plan.checks.iter().find(|c| c.level == Level::Block).map_or("", |c| &c.msg);
+            let (title, detail) = first_sentence(first);
+            let mut buttons = vec![simulate(again, false)];
+            // En «un clic» el motor vuelve a comprobar: puede que ya esté arreglado.
+            buttons.extend(one_click.then(go));
+            Now { title: t("Hay algo que resolver", "Something to fix"), short: short(title, detail), important: true, buttons }
+        }
+        Phase::Failed => {
+            let note = st.notes.iter().find(|n| n.tone == Tone::Bad);
+            let mut buttons = vec![simulate(again, !one_click)];
+            buttons.extend(one_click.then(go));
+            Now { title: t("No se pudo mover", "It could not be moved"), short: note.map_or_else(Default::default, |n| (n.title.clone(), n.detail.clone())), important: true, buttons }
+        }
+        Phase::Choosing => {
+            let short = if inputs.source.is_empty() {
+                short(t("Elige la carpeta de arriba", "Choose the folder above"), t("Paso 1 de 3", "Step 1 of 3"))
+            } else if inputs.dest.is_empty() {
+                short(t("Elige dónde guardarla", "Choose where to keep it"), t("Paso 2 de 3", "Step 2 of 3"))
+            } else {
+                short(last_step(one_click), t("Paso 3 de 3", "Step 3 of 3"))
+            };
+            let mut buttons = vec![simulate(t("Simular", "Simulate"), ready && !one_click)];
+            buttons.extend(one_click.then(go));
+            Now { title: t("Qué sigue", "What is next"), short, important: !st.notes.is_empty(), buttons }
+        }
+    }
+}
+
+fn last_step(one_click: bool) -> &'static str {
+    if one_click { t("Pulsa «Mover y enlazar»", "Press «Move and link»") } else { t("Pulsa «Simular»", "Press «Simulate»") }
+}
+
+fn moved_title(source: &str) -> String {
+    let name = Path::new(source).file_name().map_or_else(|| source.to_owned(), |n| n.to_string_lossy().into_owned());
+    tr!("{name} ahora es un enlace", "{name} is now a link")
+}
+
+/// Lo que cuenta el recuadro. Devuelve el nombre libre, si se pidió usarlo.
+fn body(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs, cfg: &Settings, disks: &[Disk]) -> Option<PathBuf> {
+    for note in &st.notes {
+        note.show(ui);
+    }
+    match st.phase() {
+        Phase::Moving(job) => show_progress(ui, job, inputs.opts.no_backups),
+        Phase::Simulating(job) => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(theme::ICON));
+                theme::status(ui, theme::colors().text, t("Midiendo la carpeta", "Measuring the folder"));
+            });
+            let seen = count(job.progress.load(Ordering::Relaxed), t("archivo", "file"), t("archivos", "files"));
+            theme::help(ui, &tr!("{seen}. No se toca nada.", "{seen}. Nothing is touched."));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        // Se cambió de idioma: los textos de entonces ya no están.
+        Phase::Moved if st.notes.is_empty() => guide::line(ui, (green(), icon::CHECK_CIRCLE), &moved_title(&inputs.source), ""),
+        Phase::Moved | Phase::Failed => {}
+        Phase::Planned(plan) => return show_plan(ui, plan, inputs.opts, disks),
+        Phase::Choosing => {
+            if cfg.one_click() {
+                guide::line(
+                    ui,
+                    (yellow(), icon::LIGHTNING),
+                    t("Modo de un clic", "One-click mode"),
+                    t("«Mover y enlazar» comprueba todo y mueve de una vez.", "«Move and link» checks everything and moves in one go."),
+                );
+            }
+            let names = [t("Elige la carpeta", "Choose the folder"), t("Elige dónde guardarla", "Choose where to keep it"), last_step(cfg.one_click())];
+            guide::steps(ui, names, [!inputs.source.is_empty(), !inputs.dest.is_empty()]);
+            theme::help(
+                ui,
+                t(
+                    "Simular revisa todo sin tocar nada. Al mover queda un enlace y tus programas no notan el cambio.",
+                    "Simulating checks everything without touching anything. Moving leaves a link, so your programs do not notice.",
+                ),
+            );
+        }
+    }
+    None
+}
+
+/// Pide confirmar el movimiento (en modo experto empieza ya).
+fn ask(st: &mut MoveState, inputs: &Inputs) {
+    let runnable = st.result.as_ref().and_then(|(i, plan)| plan.spec.as_ref().map(|spec| (i, plan, spec)));
+    st.confirm = Some(match runnable {
+        Some((i, plan, spec)) => {
+            let scan = plan.scan.as_ref();
+            Confirm {
+                inputs: i.clone(),
+                files: scan.map_or(0, |s| s.files),
+                bytes: scan.map_or(0, |s| s.bytes),
+                same_volume: spec.same_volume,
                 closed_app: false,
-            },
-        });
-    }
-    if ui
-        .add_enabled(ready, egui::Button::new(t("Simular", "Simulate")))
-        .on_hover_text(t("Revisa todo sin tocar nada y muestra qué se haría.", "Checks everything without touching anything and shows what would be done."))
-        .clicked()
-    {
-        st.result = None;
-        st.outcome.clear();
-        st.simulation = Some(start_simulation(ui.ctx(), resolve_dest(&mut st.dest, inputs)));
-    }
+            }
+        }
+        // «Un clic», sin simulación: no se sabe el tamaño (se verá solo actividad).
+        None => Confirm {
+            inputs: resolve_dest(st, inputs),
+            files: 0,
+            bytes: 0,
+            same_volume: false,
+            closed_app: false,
+        },
+    });
+}
+
+fn simulate(ctx: &egui::Context, st: &mut MoveState, inputs: Inputs) {
+    st.result = None;
+    st.notes.clear();
+    st.simulation = Some(start_simulation(ctx, inputs));
 }
 
 /// Si la nueva ubicación es una carpeta que ya existe, usa «carpeta\nombre» y lo
 /// deja escrito en el campo, para que se vea dónde irá.
-fn resolve_dest(field: &mut String, inputs: &Inputs) -> Inputs {
+fn resolve_dest(st: &mut MoveState, inputs: &Inputs) -> Inputs {
     let dest = preflight::dest_in_folder(Path::new(&inputs.source), Path::new(&inputs.dest));
-    *field = dest.display().to_string();
-    Inputs { dest: field.clone(), ..inputs.clone() }
+    st.dest = dest.display().to_string();
+    // Se escribió dónde guardar: vale también si luego se elige otra carpeta.
+    if dest != Path::new(&inputs.dest) {
+        st.chosen_root = Some(PathBuf::from(&inputs.dest));
+        st.suggested = Some(st.dest.clone());
+    }
+    Inputs { dest: st.dest.clone(), ..inputs.clone() }
 }
 
 fn start_simulation(ctx: &egui::Context, inputs: Inputs) -> SimJob {
@@ -582,7 +706,7 @@ fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJourn
     } else if start {
         if let Some(c) = st.confirm.take() {
             st.result = None;
-            st.outcome.clear();
+            st.notes.clear();
             st.run = Some(start_run(ctx, journal.clone(), &c));
         }
     }
@@ -643,157 +767,84 @@ fn poll_run(st: &mut MoveState) {
     };
     let permanent = job.permanent;
     st.run = None;
-    st.outcome = match result {
+    st.notes = match result {
         Ok((op, not_released)) => {
-            st.moved = Some(preflight::clean_path(&st.source).to_owned());
-            let mut lines = vec![(
-                green(),
+            let source = preflight::clean_path(&st.source).to_owned();
+            st.last_trip = Some([source.clone(), st.dest.clone()]);
+            st.moved = Some(source);
+            let mut notes = vec![Note::new(
+                Tone::Good,
+                moved_title(&op.source.display().to_string()),
                 tr!(
-                    "\u{E184} Hecho: {} ahora es un enlace a {}. Las aplicaciones seguirán funcionando igual.", "\u{E184} Done: {} is now a link to {}. Applications will keep working the same.",
-                    op.source.display(),
+                    "Sus archivos están en {}. Tus programas usan la ruta de siempre.",
+                    "Its files are in {}. Your programs use the usual path.",
                     op.dest.display()
                 ),
             )];
             let bak = with_suffix(&op.source, BACKUP_SUFFIX);
             if op.space_released {
-                lines.push((yellow(), if permanent {
-                    t(
-                        "Sin respaldo: el original se borró. La única copia es la del destino.",
-                        "No backup: the original was deleted. The only copy is at the destination.",
-                    )
+                let detail = if permanent {
+                    t("El original se borró. La única copia es la del destino.", "The original was deleted. The only copy is at the destination.")
                 } else {
                     t(
-                        "Sin respaldo: el original está en la Papelera. El espacio se recupera al vaciarla.",
-                        "No backup: the original is in the Recycle Bin. You get the space back once you empty it.",
+                        "El original está en la Papelera. El espacio se recupera al vaciarla.",
+                        "The original is in the Recycle Bin. You get the space back once you empty it.",
                     )
-                }.to_owned()));
+                };
+                notes.push(Note::new(Tone::Care, t("Sin respaldo", "No backup"), detail));
             } else if let Some(e) = not_released {
-                lines.push((yellow(), tr!(
-                    "No se pudo quitar el original ({e}). Sigue en {}; usa «Liberar espacio» en Mis enlaces.",
-                    "The original could not be removed ({e}). It is still at {}; use «Free space» in My links.",
-                    bak.display()
-                )));
+                notes.push(Note::new(
+                    Tone::Care,
+                    t("No se pudo quitar el original", "The original could not be removed"),
+                    tr!("{e}. Sigue en {}; usa «Liberar espacio» en Mis enlaces.", "{e}. It is still at {}; use «Free space» in My links.", bak.display()),
+                ));
             } else if !op.same_volume {
-                lines.push((
-                    yellow(),
+                notes.push(Note::new(
+                    Tone::Care,
+                    t("Falta recuperar el espacio", "The space is not back yet"),
                     tr!(
-                        "El original sigue en {} ocupando espacio, por si quieres deshacer. \
-                         Cuando compruebes que todo va bien, usa «Liberar espacio» en Mis enlaces.",
-                        "The original is still at {} using space, in case you want to undo. \
-                         Once you have checked that everything works, use «Free space» in My links.",
+                        "El original sigue en {}, por si quieres deshacer. Prueba tu programa y luego pulsa «Liberar espacio» en Mis enlaces.",
+                        "The original is still at {}, in case you want to undo. Try your program and then press «Free space» in My links.",
                         bak.display()
                     ),
                 ));
             }
-            lines
+            notes
         }
-        Err(e) => vec![(red(), format!("\u{E4F8} {e}"))],
+        Err(e) => {
+            let text = e.to_string();
+            let (title, detail) = first_sentence(&text);
+            vec![Note::new(Tone::Bad, title, detail)]
+        }
     };
 }
 
-fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
-    let copied = job.copied.load(Ordering::Relaxed);
-    if job.same_volume || job.total == 0 {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(t("Moviendo…", "Moving…"));
-        });
-    } else if copied < job.total {
-        let fraction = copied as f32 / job.total as f32;
-        ui.add(theme::progress(
-            fraction,
-            tr!(
-                    "Copiando… {} de {}{}", "Copying… {} of {}{}",
-                    human_bytes(copied),
-                    human_bytes(job.total),
-                    super::rate_text(copied, job.total, job.started.elapsed())
-            ),
-        ));
+fn show_progress(ui: &mut egui::Ui, job: &RunJob, no_backups: bool) {
+    let step = job.step.load(Ordering::Relaxed);
+    let (mut names, at) = if job.same_volume {
+        (vec![t("Mover la carpeta", "Move the folder")], usize::from(step >= 4))
     } else {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(t("Verificando y creando el enlace…", "Verifying and creating the link…"));
-        });
+        (vec![t("Copiar", "Copy"), t("Verificar la copia", "Verify the copy")], match step { 0 | 1 => 0, 2 | 3 => 1, _ => 2 })
+    };
+    names.push(t("Poner el enlace", "Place the link"));
+    if no_backups && !job.same_volume {
+        names.push(t("Quitar el original", "Remove the original"));
     }
-    ui.colored_label(yellow(), t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
+    guide::tasks(ui, &names, if step == STEP_CLEANING { names.len() - 1 } else { at });
+    let copied = job.copied.load(Ordering::Relaxed);
+    if let Some(part) = job.part() {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            theme::meter(ui, &[(part, theme::colors().accent_hover)]);
+            theme::help(ui, &tr!("{:.0} % · {} de {}", "{:.0} % · {} of {}", part * 100.0, human_bytes(copied), human_bytes(job.total)));
+            let rate = super::rate_text(copied, job.total, job.started.elapsed());
+            theme::help(ui, rate.trim_start_matches(" · "));
+        });
+    } else if step == 1 && copied > 0 {
+        theme::help(ui, &human_bytes(copied));
+    }
+    theme::status(ui, yellow(), t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
     ui.ctx().request_repaint_after(Duration::from_millis(100));
-}
-
-/// Lo que se puede pulsar en el resultado de la simulación.
-enum PlanAction {
-    /// Usar el nombre libre propuesto.
-    UseName(PathBuf),
-    /// Simular otra vez con los mismos datos.
-    Again,
-}
-
-/// Recuadro de estado, siempre en el mismo sitio: qué toca hacer, cómo va o qué salió.
-fn show_status(ui: &mut egui::Ui, st: &MoveState, cfg: &Settings, view: MoveView) -> Option<PlanAction> {
-    if let Some(job) = &st.run {
-        theme::card(ui, None, |ui| show_progress(ui, job));
-        return None;
-    }
-    if !st.outcome.is_empty() {
-        theme::card(ui, None, |ui| {
-            for (color, msg) in &st.outcome {
-                theme::status(ui, *color, msg);
-            }
-        });
-    }
-    if let Some(job) = &st.simulation {
-        theme::card(ui, None, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(theme::CONTROL_H);
-                ui.spinner();
-                ui.label(tr!(
-                    "Analizando… {}", "Analyzing… {}",
-                    count(job.progress.load(Ordering::Relaxed), t("archivo", "file"), t("archivos", "files"))
-                ));
-            });
-        });
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-    } else if let Some((inputs, plan)) = &st.result {
-        let mut detail = match view {
-            MoveView::Visual => tr!(
-                "Así quedará: en {} queda un enlace y los archivos pasan a {}.",
-                "How it will end up: a link stays at {} and the files go to {}.",
-                inputs.source,
-                inputs.dest
-            ),
-            MoveView::Simple => t("Los programas seguirán usando la ruta de siempre.", "Your programs will keep using the usual path.").to_owned(),
-        };
-        if let Some(space) = &plan.space {
-            detail.push(' ');
-            detail.push_str(&freed_when(&space.source_drive, inputs.opts));
-        }
-        return show_plan(ui, plan, &detail, inputs.opts);
-    } else if st.outcome.is_empty() {
-        let (color, glyph, title, detail) = if cfg.one_click() {
-            (
-                yellow(),
-                icon::LIGHTNING,
-                t("Modo de un clic", "One-click mode"),
-                t("«Mover y enlazar» comprueba todo y mueve de una vez.", "«Move and link» checks everything and moves in one go."),
-            )
-        } else {
-            (
-                theme::colors().teal,
-                icon::INFO,
-                t("Primero pulsa «Simular»", "First press «Simulate»"),
-                t(
-                    "Revisa todo sin tocar nada. Al mover queda un enlace y tus programas no notan el cambio.",
-                    "It checks everything without touching anything. Moving leaves a link, so your programs do not notice.",
-                ),
-            )
-        };
-        theme::card(ui, None, |ui| {
-            theme::row(ui, "idle", (color, glyph), |_| {}, |ui| {
-                theme::status(ui, theme::colors().text, title);
-                theme::help(ui, detail);
-            });
-        });
-    }
-    None
 }
 
 /// Cuándo se recupera el espacio del disco de origen: no es al terminar de mover.
@@ -805,68 +856,65 @@ fn freed_when(drive: &str, opts: preflight::Options) -> String {
     }
 }
 
-/// Resultado de la simulación: listo (verde, con `ready_detail`) o los problemas (borde rojo). El
-/// resto, en «Ver detalles».
-fn show_plan(ui: &mut egui::Ui, plan: &Plan, ready_detail: &str, opts: preflight::Options) -> Option<PlanAction> {
-    let mut action = None;
+/// Resultado de la simulación: cómo quedará o los problemas. El resto, en «Ver detalles».
+/// Devuelve el nombre libre, si se pidió usarlo.
+fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[Disk]) -> Option<PathBuf> {
+    let mut use_name = None;
     let of = |level: Level| plan.checks.iter().filter(move |c| c.level == level);
+    let ready = plan.can_execute();
+    let fine = (green(), icon::CHECK_CIRCLE);
+    if ready {
+        if plan.spec.as_ref().is_some_and(|s| s.same_volume) {
+            guide::line(ui, fine, t("Mismo disco: al instante", "Same drive: instant"), t("No libera espacio.", "It frees no space."));
+        } else if let Some(space) = &plan.space {
+            guide::line(ui, fine, &tr!("Cabe en {}", "It fits on {}", space.dest_drive), "");
+        }
+        guide::line(ui, fine, t("Nada abierto dentro", "Nothing open inside"), "");
+        guide::line(ui, fine, t("Se puede deshacer", "It can be undone"), "");
+    } else {
+        for c in of(Level::Block) {
+            let (title, detail) = first_sentence(&c.msg);
+            guide::line(ui, (red(), icon::WARNING_CIRCLE), title, detail);
+        }
+        if let Some(free) = plan.free_dest.as_ref().filter(|free| free_name(ui, free)) {
+            use_name = Some(free.clone());
+        }
+        fine_checks(ui, plan);
+    }
+    for c in of(Level::Warn) {
+        let (title, detail) = first_sentence(&c.msg);
+        guide::line(ui, (yellow(), icon::WARNING), title, detail);
+    }
+    if let Some(space) = plan.space.as_ref().filter(|_| ready) {
+        let freed = human_bytes(space.bytes);
+        let from = match (opts.no_backups, opts.permanent) {
+            (true, true) => tr!("{} recuperas {freed} al terminar", "{} you get {freed} back when it finishes", space.source_drive),
+            (true, false) => tr!("{} recuperas {freed} al vaciar la Papelera", "{} you get {freed} back once you empty the Recycle Bin", space.source_drive),
+            (false, _) => tr!("{} recuperas {freed} al liberar el respaldo", "{} you get {freed} back once you free the backup", space.source_drive),
+        };
+        let to = tr!("{} quedan {} libres", "{} {} left free", space.dest_drive, human_bytes(space.dest_after()));
+        for (text, drive, change) in [(from, &space.source_drive, Change::Leaves(space.bytes)), (to, &space.dest_drive, Change::Arrives(space.bytes))] {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                theme::help(ui, &text);
+                if let Some(d) = disks.iter().find(|d| d.letter == *drive) {
+                    move_visual::space_meter(ui, d, Some(change));
+                }
+            });
+        }
+    }
+
     let open_id = egui::Id::new("plan_details");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let details = if open { t("Ocultar detalles", "Hide details") } else { t("Ver detalles", "Show details") };
-    let ready = plan.can_execute();
-
-    theme::card_frame(if ready { theme::colors().border } else { red().gamma_multiply(0.6) }).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if ready {
-            theme::row(
-                ui,
-                "ready",
-                (green(), icon::CHECK_CIRCLE),
-                |ui| open ^= ui.add(theme::quiet(details)).clicked(),
-                |ui| {
-                    theme::status(ui, green(), t("Todo listo para mover", "Ready to move"));
-                    theme::help(ui, ready_detail);
-                },
-            );
-        } else {
-            theme::row(
-                ui,
-                "blocked",
-                (red(), icon::WARNING_CIRCLE),
-                |ui| {
-                    if ui.button(t("Volver a revisar", "Check again")).clicked() {
-                        action = Some(PlanAction::Again);
-                    }
-                },
-                |ui| {
-                    for c in of(Level::Block) {
-                        let (title, detail) = first_sentence(&c.msg);
-                        theme::status(ui, red(), title);
-                        if !detail.is_empty() {
-                            theme::help(ui, detail);
-                        }
-                    }
-                },
-            );
-            if let Some(free) = &plan.free_dest {
-                if free_name(ui, free) {
-                    action = Some(PlanAction::UseName(free.clone()));
-                }
-            }
-        }
-        for c in of(Level::Warn) {
-            ui.add(egui::Label::new(egui::RichText::new(format!("{} {}", icon::WARNING, c.msg)).size(theme::SIZE_SMALL).color(yellow())).wrap());
-        }
-        if !ready {
-            open ^= ui.add(theme::quiet(details)).clicked();
-        }
-        if open {
-            ui.separator();
-            plan_details(ui, plan, opts);
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(open_id, open));
-    action
+    if ui.add(theme::quiet(details)).clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+    }
+    if open {
+        plan_details(ui, plan, opts);
+    }
+    use_name
 }
 
 /// Separa la primera frase (título) del resto (explicación).
@@ -877,10 +925,10 @@ fn first_sentence(msg: &str) -> (&str, &str) {
     }
 }
 
-/// «Las otras 4 comprobaciones están bien», junto a los botones, si algo bloquea.
+/// «Las otras 4 comprobaciones están bien», si algo bloquea.
 fn fine_checks(ui: &mut egui::Ui, plan: &Plan) {
     let fine = plan.checks.iter().filter(|c| c.level == Level::Ok).count();
-    if plan.can_execute() || fine == 0 {
+    if fine == 0 {
         return;
     }
     let text = if fine == 1 {
@@ -888,25 +936,27 @@ fn fine_checks(ui: &mut egui::Ui, plan: &Plan) {
     } else {
         tr!("Las otras {fine} comprobaciones están bien", "The other {fine} checks are fine")
     };
-    ui.add(egui::Label::new(egui::RichText::new(format!("{} {text}", icon::CHECK)).color(green())).truncate());
+    guide::line(ui, (green(), icon::CHECK), &text, "");
 }
 
 /// Propone otro nombre cuando el destino está ocupado. `true` si se pulsó «Usar».
 fn free_name(ui: &mut egui::Ui, free: &Path) -> bool {
-    ui.add_space(4.0);
+    let name = free.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let button = egui::Button::new(tr!("Usar «{name}»", "Use «{name}»"))
+        .fill(theme::colors().selected)
+        .stroke(egui::Stroke::new(1.0_f32, theme::colors().accent))
+        .wrap()
+        .min_size(egui::vec2(ui.available_width(), theme::CONTROL_H));
     let used = ui
-        .horizontal_wrapped(|ui| {
-            ui.label(t("\u{E2DC} Puedes usar otro nombre libre:", "\u{E2DC} You can use another free name:"));
-            ui.button(tr!("Usar «{}»", "Use «{}»", free.display()))
-                .on_hover_text(t(
-                    "Cambia la nueva ubicación a este nombre (la carpeta se creará) \
-                     y vuelve a simular. No toca la carpeta que ya existe.",
-                    "Changes the new location to this name (the folder will be created) \
-                     and simulates again. The existing folder is not touched.",
-                ))
-                .clicked()
-        })
-        .inner;
+        .add(button)
+        .on_hover_text(tr!(
+            "{}\n\nCambia la nueva ubicación a este nombre (la carpeta se creará) y vuelve a simular. \
+             No toca la carpeta que ya existe.",
+            "{}\n\nChanges the new location to this name (the folder will be created) and simulates again. \
+             The existing folder is not touched.",
+            free.display()
+        ))
+        .clicked();
     theme::help(
         ui,
         t(
@@ -963,6 +1013,93 @@ fn plan_details(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options) {
 mod tests {
     use super::*;
 
+    /// La página en una ventana, para pulsar lo que se lee en ella.
+    struct Bench {
+        ctx: egui::Context,
+        st: MoveState,
+        journal: SharedJournal,
+        size: egui::Vec2,
+        texts: Vec<(String, egui::Pos2)>,
+        see_links: bool,
+    }
+
+    impl Bench {
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+            let out = self.ctx.clone().run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    self.see_links |= show(ui, &mut self.st, Some(&self.journal), &Settings::default(), &[]);
+                });
+            });
+            let seen = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                _ => None,
+            });
+            self.texts = seen.collect();
+        }
+
+        /// Espera a que se lea `text` y lo pulsa (si está dos veces, el de encima).
+        fn press(&mut self, text: &str) {
+            let limit = Instant::now() + Duration::from_secs(20);
+            let at = loop {
+                self.frame(vec![]);
+                self.frame(vec![]);
+                if let Some((_, at)) = self.texts.iter().rev().find(|(seen, _)| seen == text) {
+                    break *at;
+                }
+                assert!(Instant::now() < limit, "no sale «{text}»: {:?}", self.texts);
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+        }
+    }
+
+    /// De principio a fin, a clics y con una carpeta de verdad: en ventana ancha y en estrecha.
+    #[test]
+    fn a_folder_is_moved_by_pressing_what_the_page_says() {
+        for size in [egui::vec2(1000.0, 700.0), egui::vec2(700.0, 460.0)] {
+            let tmp = crate::core::safe_fs::test_util::TempDir::new();
+            let (source, dest) = (tmp.path().join("Origen"), tmp.path().join("Destino"));
+            std::fs::create_dir(&source).unwrap();
+            std::fs::write(source.join("dato.txt"), "hola").unwrap();
+            let journal = crate::core::journal::Journal::open(tmp.path().join("journal.json")).unwrap();
+            let st = MoveState { source: source.display().to_string(), dest: dest.display().to_string(), kind: LinkKind::Junction, ..Default::default() };
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut b = Bench { ctx, st, journal: Arc::new(std::sync::Mutex::new(journal)), size, texts: vec![], see_links: false };
+            b.press("Simular");
+            b.press("Mover y enlazar");
+            assert!(std::fs::read_link(&source).is_err(), "antes pregunta");
+            b.press("Cerré la aplicación que usa esta carpeta");
+            b.press("Mover y enlazar");
+            b.press("Ver en Mis enlaces");
+            assert!(b.see_links && std::fs::read_link(&source).is_ok());
+            assert_eq!(std::fs::read_to_string(dest.join("dato.txt")).unwrap(), "hola");
+            // Se elige otra carpeta y se simula, pulsando antes «Mover otra carpeta» o no.
+            if size.x > 800.0 {
+                b.press("Mover otra carpeta");
+                assert!(b.st.source.is_empty() && b.st.notes.is_empty());
+            }
+            let other = tmp.path().join("Segunda");
+            std::fs::create_dir(&other).unwrap();
+            b.st.source = other.display().to_string();
+            b.press("Simular");
+            assert_eq!(b.st.dest, tmp.path().join("Segunda").display().to_string(), "al lado, no dentro de la anterior");
+            // Lo mismo si se escribe una carpeta que ya existe como sitio donde guardar.
+            let place = tmp.path().join("Sitio");
+            std::fs::create_dir(&place).unwrap();
+            b.st.dest = place.display().to_string();
+            b.press("Simular");
+            assert_eq!(b.st.dest, place.join("Segunda").display().to_string());
+            b.st.source = tmp.path().join("Tercera").display().to_string();
+            b.frame(vec![]);
+            assert_eq!(b.st.dest, place.join("Tercera").display().to_string());
+        }
+    }
+
     #[test]
     fn a_chosen_folder_is_kept_for_the_next_source() {
         let source = r"C:\Users\X\AppData\Roaming\Discord";
@@ -976,6 +1113,36 @@ mod tests {
         st.dest = r"F:\Mio".into();
         st.suggest_dest(&Settings::default());
         assert_eq!((st.dest.as_str(), st.chosen_root.is_none()), (r"F:\Mio", true));
+    }
+
+    /// Pasó de verdad: la segunda carpeta se metía dentro de la primera.
+    #[test]
+    fn the_next_folder_goes_beside_the_last_one_not_inside() {
+        let mut st = MoveState { source: r"C:\X\Uno".into(), dest: r"D:\Datos\Primera".into(), ..Default::default() };
+        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        let cfg = Settings::default();
+        let next = |st: &mut MoveState| {
+            st.keep_place();
+            st.suggest_dest(&cfg);
+            st.dest.clone()
+        };
+        assert_eq!(next(&mut st), r"D:\Datos\Primera", "mientras no se cambie de carpeta, no se toca");
+        st.source = r"C:\X\Dos".into();
+        assert_eq!(next(&mut st), r"D:\Datos\Dos");
+        st.source = r"C:\X\Tres".into();
+        assert_eq!(next(&mut st), r"D:\Datos\Tres");
+        // Con «Mover otra carpeta» también se recuerda el sitio.
+        st.dest = r"E:\Otro\Tres".into();
+        next(&mut st);
+        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        st.start_over();
+        assert_eq!(next(&mut st), r"E:\Otro");
+        st.source = r"C:\X\Cuatro".into();
+        assert_eq!(next(&mut st), r"E:\Otro\Cuatro");
+        // Lo que se escribe a mano para la siguiente manda.
+        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        (st.source, st.dest) = (r"C:\X\Cinco".into(), r"F:\Mio".into());
+        assert_eq!(next(&mut st), r"F:\Mio");
     }
 
     #[test]

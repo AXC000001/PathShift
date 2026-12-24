@@ -75,6 +75,9 @@ usuario confirme.
   y nombra el programa; si se abre durante la copia, lo nombra el error. Un .exe de
   dentro en marcha, sin nada abierto, solo avisa. Restart Manager se probó antes y
   se descartó (~20 s y error con 15 000 archivos).
+- Permisos: la simulación BLOQUEA si Windows no deja leer algún archivo (`busy::access`, en la
+  misma apertura que mira si está abierto), renombrar el origen (`busy::may_rename`) o crear en el
+  destino. Nació de un fallo real a media copia. No se cambian permisos ni dueños de archivos ajenos.
 - Hardlinks solo funcionan en el mismo volumen: no sirven para mover a otro disco.
 - "Enlace" = `FileType::is_symlink()` (symlinks y junctions). Otros reparse points
   (archivos de OneDrive solo en la nube) son datos del usuario, no enlaces.
@@ -175,7 +178,7 @@ usuario confirme.
      arrastrar desde un Explorador normal). Decidido: solo avisarlo, no saltarse
      esa protección.
    - v0.3.0 rediseño «Azul del icono»: TODO color y medida sale de `ui/theme.rs`
-     (piezas `primary`, `suggested`, `quiet`, `danger`, `row`, `segmented`, `ui/stepper.rs` (selector con flechas y lista vertical), `card`,
+     (piezas `primary`, `suggested`, `quiet`, `danger`, `row`, `ui/stepper.rs` (selector con flechas y lista vertical), `card`,
      `header`, `help`, `status`, `progress`). Un solo botón `primary` por pantalla.
      Tamaño de interfaz: 50 a 200 % de 25 en 25 (100 por defecto) + ajuste fino, que se guarda como «Personalizado» (`custom_scale`). El
      100 % que se enseña es `zoom_factor` 0.9 (`theme::percent`); en disco va el real
@@ -186,20 +189,19 @@ usuario confirme.
      .exe compilado en local lleva rutas absolutas del PC (p. ej. `C:\Users\<usuario>\.cargo\…`).
    - v0.4.0 (en curso, elegido con el usuario a partir de bocetos): menú
      (`ui/dock.rs`; orden: Mover carpeta, Solo enlazar,
-     Mis enlaces, Buscar enlaces, Configuración; ninguna destaca sobre otra) - hecho. «Mover» con dos vistas que elige el
-     usuario y se recuerda (`Settings.move_view`; Visual en `ui/move_visual.rs`, que
-     solo dibuja, y Sencilla en `move_link::fields`; NO cambia sola: solo se adapta lo
-     que muestra) - hecho. «Mis enlaces» en filas (`ui/manager.rs`): lo
+     Mis enlaces, Buscar enlaces, Configuración; ninguna destaca sobre otra) - hecho. «Mis enlaces» en filas (`ui/manager.rs`): lo
      que necesita atención arriba y desplegado; lo demás, una línea con «Liberar
-     espacio» si toca y menú «···» (ver carpetas, deshacer, dejar de vigilar); lo
+     espacio» si toca; al pulsar la fila se abre debajo (`theme::fold_row`, una a la vez) con las
+     rutas, deshacer o dejar de vigilar, dicho qué hace cada cosa (elegido por el usuario entre tres
+     ejemplos, en vez del menú «···»); lo
      deshecho o revertido sin nada pendiente, en «Historial» plegado - hecho.
      Medidas: el usuario pidió fidelidad a los bocetos; salen de ellos (letra base 13 px
      -> 16 aquí) y viven en `theme.rs`: esquinas 8 (controles) y 12 (recuadros), aire
      4/8/16/24, altos 32 (filas de lista) y 40 (controles), letra 22/16/14. Letra: Segoe UI leída de Windows al
-     abrir (no se distribuye). Sin iconos en los botones principales; en «Mover» el
-     recuadro de estado va ENCIMA de los botones; una sola acción por fila en «Mis
+     abrir (no se distribuye). Sin iconos en los botones principales; una sola acción por fila en «Mis
      enlaces»; «Buscar enlaces» es página propia. El aviso de enlaces rotos va abajo.
-   - Colores (`Settings.colors`): PathShift (por defecto), Oscuro, Claro y Según Windows.
+   - Colores (`Settings.colors`): Abismo (por defecto), Profundo, Retro (los originales),
+     Oscuro (casi negro), Claro y Según Windows. El valor antiguo `PathShift` se lee como Abismo.
      Son paletas en `theme.rs`: pedir siempre `theme::colors().x` al dibujar, nunca
      guardar un color fijo; un test exige contraste >= 4.5 en todas.
    - Reparar un enlace pisado (`health::relink_replaced`): renombra la carpeta nueva a
@@ -220,15 +222,18 @@ usuario confirme.
      de campos (14), `GAP` entre recuadros. «Buscar enlaces» sigue el orden de «Mover»:
      campos, recuadro de estado, botones a la derecha y filas de resultados.
    - La app abre siempre en «Mover carpeta» (pedido por el usuario).
-   - Rediseño de Mover y Solo enlazar (bocetos aprobados por el usuario): el selector
-     Visual / Sencilla vale para las dos y SOLO para ellas (en las listas estorba).
-     Visual = explicar (dos recuadros, tarjetas
-     `theme::choices`, la flecha enseña el paso real con `Trip`); Sencilla = formulario
-     (`theme::joined`), con el espacio de cada disco debajo de su campo
-     (`move_visual::space_row`) y el tipo de enlace en su recuadro. Sin botones de disco en los recuadros: para eso están
-     los atajos de «Hacia» (decidido por el usuario). Las dos páginas se centran a lo alto (`theme::middle`: 40 % del sitio que
-     sobra, y al crecer crecen hacia abajo); listas y Configuración, arriba. Botones siempre a la
-     vista (`create_link::above_buttons`). Tras mover, solo «Mover otra carpeta».
+   - Mover y Solo enlazar, disposición «C» (elegida por el usuario con una demo; pidió no
+     salirse de ella): a la izquierda los recuadros Desde / flecha / Hacia y las tarjetas del tipo
+     de enlace (`theme::choices`); a la derecha un recuadro que cambia con el momento y lleva los
+     botones (`ui/guide.rs`; los momentos de Mover son `move_link::Phase`). En ventana estrecha
+     ese recuadro es una franja abajo que se abre sola si hay algo que leer. Los botones están
+     SIEMPRE a la vista (hay test). Solo cuenta lo que se sabe: sin «Cancelar» al mover, porque
+     el motor no puede. Sin botones de disco en los recuadros: para eso están los atajos de
+     «Hacia». TODAS las páginas van centradas, a lo ancho y a lo alto
+     (`theme::centered` + `theme::middle`; pedido por el usuario). Lo que se desplaza en ellas,
+     con `theme::page_scroll` (la barra va en el margen, sin tapar las filas; el usuario prefiere su
+     grosor normal, no la delgada): si crece, crece hacia abajo y solo sube lo justo para caber.
+   - Quitado con el usuario al pasar a la C: la vista «Sencilla» y la bandeja. Los ajustes guardados con eso se siguen leyendo (hay test).
    - Menú y tarjeta de atajos y discos (`ui/dock.rs`, ajustes en `core/interface.rs`),
      aprobados por el usuario con ejemplos. El menú va en cualquiera de los cuatro lados; de
      pie, iconos que se abren al pasar el ratón; acostado, pestañas centradas (arriba, dentro
@@ -236,10 +241,12 @@ usuario confirme.
      solo tan alta como su contenido (`share`), y se arrastra por el título a cualquier lado y altura.
      Cerrada y abierta mide lo mismo de alto: el atajo señalado no se mueve, y a la derecha
      las letras van a la derecha para que «Quitar» no caiga bajo el ratón. Cada zona (Desde, Hacia, Discos) tiene su desplazamiento y su alto, que se cambia
-     arrastrando la línea de debajo (`taller`, `Interface::panel_zones` / `tray_zones`; doble
+     arrastrando la línea de debajo (`taller`, `Interface::panel_zones`; doble
      clic: el de su contenido). Todo flota SOBRE la página, sin empujarla, y solo se abre una cosa a la vez
-     (`Attention`). «Ver atajos y discos»: al pasar el ratón, siempre, en bandeja u oculto;
-     la tecla (Ctrl + B, se puede cambiar, `Combo::is_free`) los enseña. Sin chinchetas
+     (`Attention`). «Ver atajos y discos»: al pasar el ratón, siempre u oculto; la tecla (Ctrl + B, se
+     puede cambiar: `SettingsState::combo_pressed`, `Combo::is_free`) los enseña. Atajos y discos, cada uno en lista o cuadrícula (a elegir): en las
+     dos se renombra, se quita, se desplaza y se cambia el alto. Cerrada, la cuadrícula apila cada
+     fila de casillas en el mismo alto. Sin chinchetas
      (decidido): siempre a la vista o no, solo desde Configuración. Lo que está siempre a la
      vista se encoge si la página se queda sin sitio (`fit`).
    - Configuración en tres grupos: Interfaz, General y Avanzado, elegidos con el selector
@@ -250,8 +257,7 @@ usuario confirme.
    - Atajos (`ui/shortcuts.rs`): dos grupos, «Desde» y «Hacia». Se pulsan o se arrastran a
      los campos (`drop_on`) y entre grupos; el arrastre es interno, así que funciona también
      como administrador. Roaming y Local vienen de fábrica y se pueden quitar.
-   - Formularios con tope de ancho y centrados (`theme::centered`); las listas, a todo lo
-     ancho. La ventana se puede estirar; su mínimo sigue al tamaño de la interfaz
+   - Todas las páginas con tope de ancho (`theme::centered`), también las listas. La ventana se puede estirar; su mínimo sigue al tamaño de la interfaz
      (`WindowBar::keep_min_size`). La letra NO crece al estirar.
    - Texto que no cabe: `theme::slide` (se desliza bajo el ratón y enseña un recuadro con
      todo) y `theme::path_field`; `slide_quiet` si ya hay otro recuadro. No usar

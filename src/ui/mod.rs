@@ -1,5 +1,6 @@
 pub mod create_link;
 mod find_links;
+mod guide;
 pub mod settings;
 pub mod manager;
 pub mod shortcuts;

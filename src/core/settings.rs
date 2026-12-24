@@ -11,16 +11,6 @@ use super::i18n::{self, Lang};
 use super::interface::Interface;
 use super::LinkKind;
 
-/// Vistas de «Mover» y «Solo enlazar». Mismos datos y comprobaciones; solo cambia el dibujo.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum MoveView {
-    /// De un disco a otro, con el espacio de cada uno.
-    #[default]
-    Visual,
-    /// Solo los campos.
-    Simple,
-}
-
 /// Orden de «Mis enlaces». Lo que necesita atención va arriba con cualquiera.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LinksOrder {
@@ -61,9 +51,13 @@ impl Shortcut {
 /// Colores de la app.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
-    /// Azul muy oscuro, los del icono.
+    /// El azul del icono, casi negro. Antes la de serie se llamaba «PathShift».
     #[default]
-    PathShift,
+    #[serde(alias = "PathShift")]
+    Abyss,
+    Deep,
+    /// Los colores de las primeras versiones.
+    Retro,
     Dark,
     Light,
     /// Claro u oscuro, lo que tenga puesto Windows.
@@ -106,9 +100,6 @@ pub struct Settings {
     /// Último tamaño que no es de los que se ofrecen, para poder volver a él.
     #[serde(default)]
     pub custom_scale: Option<f32>,
-    /// Cómo se ven «Mover» y «Solo enlazar» (la elige el usuario en la propia página).
-    #[serde(default)]
-    pub move_view: MoveView,
     #[serde(default)]
     pub links_order: LinksOrder,
     /// Dónde va el menú y cómo se ven los atajos y los discos.
@@ -154,7 +145,6 @@ impl Default for Settings {
             language: None,
             ui_scale: None,
             custom_scale: None,
-            move_view: MoveView::default(),
             links_order: LinksOrder::default(),
             interface: Interface::default(),
             shortcuts_from: appdata(),
@@ -236,7 +226,6 @@ mod tests {
             expert: true,
             permanent_delete: true,
             ui_scale: Some(0.8),
-            move_view: MoveView::Simple,
             links_order: LinksOrder::Size,
             interface: Interface { menu: MenuPlace::Top, panel_y: 0.5, ..Default::default() },
             shortcuts_from: vec![Shortcut::new(r"D:\Juegos".into())],
@@ -272,8 +261,20 @@ mod tests {
         assert!(s.expert);
         assert_eq!(s.default_kind, LinkKind::Junction);
         assert!(s.default_dest.is_empty());
-        assert_eq!(s.move_view, MoveView::Visual);
         assert_eq!(s.shortcuts_from.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Roaming", "Local"]);
+    }
+
+    /// La beta guardaba cosas que ya no existen (bandeja, vista): lo demás se conserva.
+    #[test]
+    fn settings_from_the_beta_still_load() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"expert": true, "move_view": "Simple", "colors": "PathShift", "interface": {"menu": "Right", "panel": "Tray",
+            "tray": "Drives", "tray_list": true, "tray_zones": [null, 90.0, null], "combo": {"ctrl": true, "alt": false, "shift": false, "key": "J"}}}"#).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.expert);
+        assert_eq!(s.colors, ColorMode::Abyss);
+        assert_eq!(s.interface, Interface { menu: MenuPlace::Right, combo: crate::core::interface::Combo { key: "J".into(), ..Default::default() }, ..Default::default() });
     }
 
     #[test]

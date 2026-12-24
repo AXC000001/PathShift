@@ -21,22 +21,13 @@ impl MenuPlace {
 /// Cómo se ven los atajos y los discos.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PanelView {
-    /// Tarjeta estrecha que se abre al pasar el ratón.
+    /// Tarjeta estrecha que se abre al pasar el ratón. La beta tenía además una bandeja.
     #[default]
+    #[serde(alias = "Tray")]
     Hover,
     Always,
-    /// Una flecha al final del menú los enseña, como la bandeja de Windows.
-    Tray,
     /// Solo con la combinación de teclas.
     Hidden,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TrayContent {
-    #[default]
-    Both,
-    Shortcuts,
-    Drives,
 }
 
 /// Combinación de teclas. `key`: el nombre que le da egui.
@@ -86,19 +77,16 @@ pub struct Interface {
     pub panel_width: f32,
     /// Alto elegido para «Desde», «Hacia» y «Discos» (`None`: el de su contenido).
     pub panel_zones: Zones,
-    pub tray: TrayContent,
-    /// Atajos de la bandeja en lista (si no, iconos).
-    pub tray_list: bool,
-    /// La bandeja se abre al pasar el ratón (si no, con un clic).
-    pub tray_hover: bool,
-    pub tray_width: f32,
-    pub tray_zones: Zones,
+    /// Atajos y discos en cuadrícula (si no, en lista).
+    pub shortcuts_grid: bool,
+    pub drives_grid: bool,
+    /// Enseña o guarda los atajos y discos.
     pub combo: Combo,
 }
 
 pub type Zones = [Option<f32>; 3];
 
-/// Límites del ancho de la tarjeta y de la bandeja.
+/// Límites del ancho de la tarjeta.
 pub const PANEL_MIN: f32 = 200.0;
 pub const PANEL_MAX: f32 = 360.0;
 
@@ -112,11 +100,8 @@ impl Default for Interface {
             panel_y: 0.0,
             panel_width: 240.0,
             panel_zones: Zones::default(),
-            tray: TrayContent::default(),
-            tray_list: false,
-            tray_hover: false,
-            tray_width: 280.0,
-            tray_zones: Zones::default(),
+            shortcuts_grid: false,
+            drives_grid: false,
             combo: Combo::default(),
         }
     }
@@ -128,8 +113,7 @@ impl Interface {
         let within = |v: f32, min: f32, max: f32, other: f32| if v.is_finite() { v.clamp(min, max) } else { other };
         self.panel_y = within(self.panel_y, 0.0, 1.0, 0.0);
         self.panel_width = within(self.panel_width, PANEL_MIN, PANEL_MAX, 240.0);
-        self.tray_width = within(self.tray_width, PANEL_MIN, PANEL_MAX, 280.0);
-        for zone in self.panel_zones.iter_mut().chain(&mut self.tray_zones) {
+        for zone in &mut self.panel_zones {
             *zone = zone.filter(|h| h.is_finite() && *h > 0.0);
         }
         if !self.combo.is_free() {
@@ -157,9 +141,9 @@ mod tests {
 
     #[test]
     fn odd_values_are_brought_back() {
-        let odd = Interface { panel_width: 9000.0, tray_width: f32::NAN, panel_y: -3.0, panel_zones: [Some(-1.0), Some(90.0), None], combo: Combo { key: "C".into(), ..Combo::default() }, ..Interface::default() };
+        let odd = Interface { panel_width: 9000.0, panel_y: f32::NAN, panel_zones: [Some(-1.0), Some(90.0), None], combo: Combo { key: "C".into(), ..Combo::default() }, ..Interface::default() };
         let sane = odd.sane();
-        assert_eq!((sane.panel_width, sane.tray_width, sane.panel_y), (PANEL_MAX, 280.0, 0.0));
+        assert_eq!((sane.panel_width, sane.panel_y), (PANEL_MAX, 0.0));
         assert_eq!(sane.panel_zones, [None, Some(90.0), None]);
         assert_eq!(sane.combo, Combo::default());
         let some: Interface = serde_json::from_str(r#"{"menu":"Bottom"}"#).unwrap();

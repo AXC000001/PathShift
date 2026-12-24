@@ -11,10 +11,6 @@ hardlinks). Its main use is **moving heavy folders** (for example from
 `%APPDATA%` or `%LOCALAPPDATA%`) **to another drive** and leaving a link behind,
 so programs keep working as if nothing had changed.
 
-> **This is beta 0.4.0.** A preview with a more customizable interface. Parts of it
-> will change in the final version; the stable one is in
-> [Releases](https://github.com/AXC000001/PathShift/releases/latest).
-
 > The interface is available in **English and Spanish**: it follows the Windows
 > language, and you can change it in Settings (🌐 Idioma / Language).
 
@@ -25,15 +21,15 @@ so programs keep working as if nothing had changed.
   verifies the copy, sets the original aside and leaves a link. It first shows
   a **dry run** of what will happen, including how much free space each drive
   will have. You can also **drag a folder** from File Explorer onto the window.
-- Those two pages have two views: **Visual** (from one place to another, with the
-  space on each drive and progress on the arrow) and **Simple** (just the fields).
+- On those two pages you choose where from, where to and the link type on the left, and a panel on
+  the right always tells you **what is next**: the steps, how it will end up, the progress and the result.
 - **Shortcuts and drives**, in a card that opens when the mouse is over it. Shortcuts keep the
   folders you usually move things out of and the ones you move them to: press them or drag
   them onto the fields. Drives show how full each one is and, after a dry run, how it will
   end up.
 - **Your way**: the menu can sit on the left, top, right or bottom. The card can be dragged
-  to either side, and it can stay always visible, live in a tray like the Windows one, or be
-  hidden (Ctrl + B shows it; the key can be changed). Each part scrolls and resizes on its own.
+  to either side, it can stay always visible or hidden (Ctrl + B shows it; the key can be changed), and its shortcuts
+  and drives can be a list or a grid. Each part scrolls and resizes on its own.
 - **My links**: lists past operations and the state of each link
   (OK, broken, drive disconnected). From there you can:
   - **Undo**: bring the data back to its original place.
@@ -55,7 +51,7 @@ so programs keep working as if nothing had changed.
 - **Check for updates** with a button. It is the only thing that connects to the
   internet (it asks GitHub for the latest version), and only when you press it; nothing
   is downloaded or installed.
-- **Settings**: colors (PathShift, dark, light or same as Windows), interface size (from 50 to 200 %, or a custom one with fine tuning, on top of the Windows scale; also with
+- **Settings**: colors (Abyss, Deep blue, Retro, Dark, Light or same as Windows), interface size (from 50 to 200 %, or a custom one with fine tuning, on top of the Windows scale; also with
   Ctrl + / Ctrl −), language, default destination folder and link type,
   symlink permission status, the folder where PathShift keeps its data and an optional
   **expert mode**.

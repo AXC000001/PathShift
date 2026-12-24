@@ -1,4 +1,4 @@
-//! El espacio de los discos, en filas o en una tira estrecha.
+//! El espacio de los discos: en lista, en cuadrícula o en la tira de la tarjeta cerrada.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::move_visual::Change;
+use super::shortcuts::columns;
 use super::theme;
 use crate::core::preflight::SpaceForecast;
 use crate::core::{human_bytes, volume::{self, Disk}};
@@ -13,7 +14,7 @@ use crate::tr;
 
 /// Cada cuánto se vuelve a medir (solo si la ventana se está dibujando).
 const REFRESH: Duration = Duration::from_secs(5);
-/// Alto de cada disco en filas y en la tira.
+/// Alto de cada disco en lista y de cada fila de la cuadrícula.
 pub const DISK_H: f32 = 64.0;
 
 #[derive(Default)]
@@ -59,33 +60,87 @@ impl Disks {
     }
 }
 
-/// Una fila por disco. `forecast`: lo que cambiará el espacio según la última simulación.
-pub fn rows(ui: &mut egui::Ui, disks: &[Disk], forecast: Option<&SpaceForecast>) {
-    for d in disks {
-        disk_row(ui, d, forecast);
+/// Cómo se dibujan.
+#[derive(Clone, Copy)]
+pub enum Look {
+    Rows,
+    Grid,
+    /// La tarjeta cerrada, con el alto de cada disco.
+    Strip(f32),
+}
+
+/// `forecast`: lo que cambiará el espacio según la última simulación.
+pub fn show(ui: &mut egui::Ui, disks: &[Disk], forecast: Option<&SpaceForecast>, look: Look) {
+    match look {
+        Look::Rows => disks.iter().for_each(|d| disk_row(ui, d, change(d, forecast))),
+        Look::Strip(height) => disks.iter().for_each(|d| narrow(ui, d, height)),
+        Look::Grid => {
+            let width = ui.available_width();
+            let columns = columns(width);
+            let cell = egui::vec2(width / columns as f32, DISK_H);
+            for row in disks.chunks(columns) {
+                let (_, rect) = ui.allocate_space(egui::vec2(width, DISK_H));
+                for (i, d) in row.iter().enumerate() {
+                    let at = rect.min + egui::vec2(i as f32 * cell.x, 0.0);
+                    tile(ui, egui::Rect::from_min_size(at, cell), d, change(d, forecast));
+                }
+            }
+        }
     }
 }
 
-/// Los discos con la tarjeta cerrada, cada uno a la misma altura que abierta.
-pub fn strip(ui: &mut egui::Ui, disks: &[Disk]) {
-    for d in disks {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), DISK_H), egui::Sense::hover());
-        let font = egui::FontId::proportional(theme::SIZE_SMALL);
-        let write = |y: f32, text: String, color| ui.painter().text(rect.center_top() + egui::vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font.clone(), color);
-        write(14.0, d.letter.clone(), theme::colors().text);
-        write(48.0, format!("{:.0} %", d.used() * 100.0), theme::level(d.used()));
-        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 28.0), egui::vec2(rect.width() - 8.0, 6.0));
-        theme::inside(ui, bar, egui::Layout::top_down(egui::Align::Min), |ui| theme::meter(ui, &[(d.used(), theme::level(d.used()))]));
-    }
+fn change(d: &Disk, forecast: Option<&SpaceForecast>) -> Option<Change> {
+    let f = forecast?;
+    let leaves = (f.source_drive == d.letter).then_some(Change::Leaves(f.bytes));
+    leaves.or_else(|| (f.dest_drive == d.letter).then_some(Change::Arrives(f.bytes)))
 }
 
-fn disk_row(ui: &mut egui::Ui, d: &Disk, forecast: Option<&SpaceForecast>) {
+fn write(ui: &egui::Ui, at: egui::Pos2, text: String, color: egui::Color32) {
+    ui.painter().text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(theme::SIZE_SMALL), color);
+}
+
+/// Con la tarjeta cerrada: letra, barra y, si cabe, lo lleno que está.
+fn narrow(ui: &mut egui::Ui, d: &Disk, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let at = |y: f32| rect.center_top() + egui::vec2(0.0, y);
+    let full = height >= 60.0;
+    write(ui, at(if full { 14.0 } else { 7.0 }), d.letter.clone(), theme::colors().text);
+    let (bar, thick) = if full { (28.0, 6.0) } else { (16.5, 2.5) };
+    if full {
+        write(ui, at(48.0), format!("{:.0} %", d.used() * 100.0), theme::level(d.used()));
+    }
+    let bar = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, bar), egui::vec2(rect.width() - 8.0, thick));
+    theme::meter_in(ui, bar, &[(d.used(), theme::level(d.used()))]);
+}
+
+/// Casilla de la cuadrícula: letra, lo lleno que está y su barra.
+fn tile(ui: &mut egui::Ui, rect: egui::Rect, d: &Disk, change: Option<Change>) {
+    let at = |y: f32| rect.center_top() + egui::vec2(0.0, y);
+    ui.painter().text(at(14.0), egui::Align2::CENTER_CENTER, &d.letter, egui::FontId::proportional(theme::SIZE_BODY), theme::colors().text);
+    write(ui, at(34.0), format!("{:.0} %", d.used() * 100.0), theme::level(d.used()));
+    let bar = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 48.0), egui::vec2(rect.width() - 16.0, 6.0));
+    theme::inside(ui, bar, egui::Layout::top_down(egui::Align::Min), |ui| super::move_visual::space_meter(ui, d, change));
+    help(ui, rect, d, change);
+}
+
+/// Al pasar el ratón: los números completos.
+fn help(ui: &egui::Ui, rect: egui::Rect, d: &Disk, change: Option<Change>) {
+    ui.interact(rect, ui.id().with(&d.letter), egui::Sense::hover()).on_hover_ui(|ui| {
+        ui.label(tr!(
+            "{} {} libres de {}", "{} {} free of {}",
+            d.letter,
+            human_bytes(d.free),
+            human_bytes(d.total)
+        ));
+        if let Some(ch) = change {
+            theme::help(ui, &tr!("Después de mover: {} libres", "After moving: {} free", human_bytes(ch.after(d))));
+        }
+    });
+}
+
+fn disk_row(ui: &mut egui::Ui, d: &Disk, change: Option<Change>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), DISK_H), egui::Sense::hover());
     let inside = rect.shrink2(egui::vec2(4.0, 4.0));
-    let change = forecast.and_then(|f| {
-        let leaves = (f.source_drive == d.letter).then_some(Change::Leaves(f.bytes));
-        leaves.or_else(|| (f.dest_drive == d.letter).then_some(Change::Arrives(f.bytes)))
-    });
     let used = d.used();
     theme::inside(ui, inside, egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -105,15 +160,5 @@ fn disk_row(ui: &mut egui::Ui, d: &Disk, forecast: Option<&SpaceForecast>) {
         };
         theme::slide_quiet(ui, egui::RichText::new(text).size(theme::SIZE_SMALL).color(color));
     });
-    ui.interact(rect, ui.id().with(&d.letter), egui::Sense::hover()).on_hover_ui(|ui| {
-        ui.label(tr!(
-            "{} {} libres de {}", "{} {} free of {}",
-            d.letter,
-            human_bytes(d.free),
-            human_bytes(d.total)
-        ));
-        if let Some(ch) = change {
-            theme::help(ui, &tr!("Después de mover: {} libres", "After moving: {} free", human_bytes(ch.after(d))));
-        }
-    });
+    help(ui, rect, d, change);
 }

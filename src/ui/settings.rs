@@ -11,8 +11,8 @@ use super::dock;
 use super::shortcuts::Lists;
 use super::stepper::{self, Choice};
 use super::{theme, green, red, yellow};
-use crate::core::settings::{ColorMode, LinksOrder, MoveView, Settings, WindowPlace};
-use crate::core::interface::{Combo, Interface, MenuPlace, PanelView, TrayContent};
+use crate::core::settings::{ColorMode, LinksOrder, Settings, WindowPlace};
+use crate::core::interface::{Combo, Interface, MenuPlace, PanelView};
 use crate::core::{data_dir, shell_menu, update};
 use crate::core::i18n::{self, t, Lang};
 use crate::core::{detector, LinkKind};
@@ -331,12 +331,6 @@ impl SettingsState {
         self.persist_or_warn();
     }
 
-    /// Guarda la vista elegida en la página «Mover».
-    pub fn set_move_view(&mut self, view: MoveView) {
-        self.settings.move_view = view;
-        self.persist_or_warn();
-    }
-
     pub fn shortcuts(&self) -> Lists {
         Lists { from: self.settings.shortcuts_from.clone(), to: self.settings.shortcuts_to.clone() }
     }
@@ -387,6 +381,11 @@ impl SettingsState {
             Some(_) => self.combo_error = true,
         }
         false
+    }
+
+    /// Deja de esperar una combinación, p. ej. al salir de la página.
+    pub fn stop_catching(&mut self) {
+        (self.catching, self.combo_error) = (false, false);
     }
 
     pub fn set_links_order(&mut self, order: LinksOrder) {
@@ -466,29 +465,26 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
         },
     );
     if st.group != Group::Look || !ui.input(|i| i.focused) {
-        (st.catching, st.combo_error) = (false, false);
+        st.stop_catching();
     }
     // En «Avanzado» sale junto a lo que se acaba de tocar.
     if let Some((color, msg)) = st.message.as_ref().filter(|_| st.group != Group::Advanced) {
         theme::status(ui, *color, msg);
         ui.add_space(8.0);
     }
-    egui::ScrollArea::vertical()
-        .id_salt(st.group as u8)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
-                Group::Look => &[look_section, place_section],
-                Group::General => &[general_section, defaults_section, explorer_section, about_section],
-                Group::Advanced => &[symlink_section, data_section, expert_section],
-            };
-            for (n, section) in sections.iter().enumerate() {
-                if n > 0 {
-                    ui.add_space(theme::GAP);
-                }
-                section(ui, st);
+    theme::page_scroll(ui, st.group as u8, |ui| {
+        let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
+            Group::Look => &[look_section, place_section],
+            Group::General => &[general_section, defaults_section, explorer_section, about_section],
+            Group::Advanced => &[symlink_section, data_section, expert_section],
+        };
+        for (n, section) in sections.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(theme::GAP);
             }
-        });
+            section(ui, st);
+        }
+    });
 }
 
 /// «Mover con PathShift» en el clic derecho de las carpetas.
@@ -594,25 +590,12 @@ fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         set_row(ui, t("Ver atajos y discos", "Shortcuts and drives"), &mut new.panel, &[
             (PanelView::Hover, t("Al pasar el mouse", "On mouse over")),
             (PanelView::Always, t("Siempre a la vista", "Always visible")),
-            (PanelView::Tray, t("En bandeja", "In a tray")),
             (PanelView::Hidden, t("Oculto", "Hidden")),
         ]);
-        if new.panel == PanelView::Tray {
-            set_row(ui, t("La bandeja muestra", "The tray shows"), &mut new.tray, &[
-                (TrayContent::Both, t("Atajos y discos", "Shortcuts and drives")),
-                (TrayContent::Shortcuts, t("Solo atajos", "Only shortcuts")),
-                (TrayContent::Drives, t("Solo discos", "Only drives")),
-            ]);
-            if new.tray != TrayContent::Drives {
-                set_row(ui, t("Atajos en la bandeja", "Shortcuts in the tray"), &mut new.tray_list, &[(false, t("Iconos", "Icons")), (true, t("Lista", "List"))]);
-            }
-            set_row(ui, t("La bandeja se abre", "The tray opens"), &mut new.tray_hover, &[
-                (false, t("Con un clic", "With a click")),
-                (true, t("Al pasar el mouse", "On mouse over")),
-            ]);
-        } else {
-            set_row(ui, t("Lado de la tarjeta", "Card side"), &mut new.panel_right, &[(false, t("Izquierda", "Left")), (true, t("Derecha", "Right"))]);
-        }
+        set_row(ui, t("Lado de la tarjeta", "Card side"), &mut new.panel_right, &[(false, t("Izquierda", "Left")), (true, t("Derecha", "Right"))]);
+        let looks = [(false, t("Lista", "List")), (true, t("Cuadrícula", "Grid"))];
+        set_row(ui, t("Atajos", "Shortcuts"), &mut new.shortcuts_grid, &looks);
+        set_row(ui, t("Discos", "Drives"), &mut new.drives_grid, &looks);
         combo_row(ui, st);
         if new.names || new.panel == PanelView::Always {
             theme::help(ui, t(
@@ -620,18 +603,18 @@ fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 "In a narrow window, whatever is always visible shrinks so the page keeps its room.",
             ));
         }
-        let shown = if new.panel == PanelView::Tray {
-            t("La bandeja está en la flecha del menú. Su ancho se cambia arrastrando el borde.", "The tray is behind the arrow in the menu. Drag its edge to change its width.")
-        } else {
-            t("La tarjeta se mueve arrastrando su título, y su ancho se cambia desde el borde.", "Drag the card by its title to move it, and by its edge to change its width.")
-        };
-        theme::help(ui, shown);
+        let keys = st.settings.interface.combo.text(dock::shift());
+        theme::help(ui, &tr!(
+            "{keys} enseña o guarda los atajos y discos. La tarjeta se mueve arrastrando su título; el borde cambia \
+             su ancho, y las líneas entre sus partes, el alto de cada una.",
+            "{keys} shows or hides the shortcuts and drives. Drag the card by its title to move it; its edge changes \
+             its width, and the lines between its parts, the height of each one.",
+        ));
         let factory = Interface::default();
         if ui.add_enabled(new != factory, egui::Button::new(t("Restaurar interfaz", "Restore interface"))).clicked() {
             new = factory;
         }
     });
-    // La combinación ya se guardó aparte.
     if new != st.settings.interface {
         st.settings.interface = new;
         st.persist_or_warn();
@@ -687,7 +670,9 @@ fn choice_row<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, value: T, opt
 /// Colores de la app. Se aplican al momento y se guardan.
 fn colors_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
     let options = [
-        (ColorMode::PathShift, t("PathShift", "PathShift")),
+        (ColorMode::Abyss, t("Abismo", "Abyss")),
+        (ColorMode::Deep, t("Profundo", "Deep blue")),
+        (ColorMode::Retro, t("Retro (el original)", "Retro (the original)")),
         (ColorMode::Dark, t("Oscuro", "Dark")),
         (ColorMode::Light, t("Claro", "Light")),
         (ColorMode::Windows, t("Según Windows", "Same as Windows")),
@@ -1137,6 +1122,9 @@ mod tests {
         st.catching = true;
         press(&mut st, egui::Key::Escape, false);
         assert!(!st.catching && press(&mut st, egui::Key::J, true), "Esc la deja como estaba");
+        st.catching = true;
+        st.stop_catching();
+        assert!(press(&mut st, egui::Key::J, true), "fuera de Configuración vuelve a ser la tecla de siempre");
     }
 
     #[test]
