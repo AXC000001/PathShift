@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::journal::{Journal, Operation, Stage};
 use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
-use super::preflight::{same_path, strip_verbatim};
+use super::busy;
+use super::preflight::{same_path, strip_verbatim, with_suffix};
+use super::safe_fs::REPLACED_SUFFIX;
 use super::i18n::t;
 use super::safe_fs;
 use crate::tr;
@@ -142,8 +144,58 @@ pub fn repair(journal: &mut Journal, id: u64, new_dest: &Path) -> io::Result<()>
     journal.put(&op)
 }
 
+/// Un programa cambió el enlace por una carpeta normal: la aparta (renombrar, sin
+/// borrar nada) y vuelve a poner el enlace a los datos movidos. Devuelve dónde
+/// quedó la carpeta apartada.
+///
+/// Si se corta la luz entre los dos pasos queda «enlace desaparecido», que ya se
+/// sabe reparar; las dos carpetas siguen enteras.
+pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
+    let mut op = get_op(journal, id)?;
+    if check(&op, &[]) != Health::SourceReplaced || op.stage != Stage::Done || !is_real_dir(&op.source) {
+        return Err(io::Error::other(t("esto ya no hace falta: pulsa «Revisar»", "this is no longer needed: press «Check»")));
+    }
+    if !is_real_dir(&op.dest) {
+        return Err(io::Error::other(tr!("no se encuentran tus datos en {}", "your data cannot be found at {}", op.dest.display())));
+    }
+    let aside = free_aside(&op.source)
+        .ok_or_else(|| io::Error::other(t("hay demasiadas carpetas apartadas", "there are too many set-aside folders")))?;
+    fs::rename(&op.source, &aside).map_err(|e| match busy::find(&op.source) {
+        Some(b) => io::Error::other(b.explain().trim_end_matches('.').to_owned()),
+        None => e,
+    })?;
+    let linked = create_link(op.kind, &op.source, &op.dest).and_then(|()| verify_link(&op.source, &op.dest));
+    if let Err(e) = linked {
+        if safe_fs::is_link(&op.source).unwrap_or(false) {
+            let _ = safe_fs::remove_link(&op.source);
+        }
+        return Err(match fs::rename(&aside, &op.source) {
+            Ok(()) => e,
+            Err(_) => io::Error::other(tr!("{e} (la carpeta quedó en {})", "{e} (the folder is at {})", aside.display())),
+        });
+    }
+    op.error = None;
+    journal.put(&op)?;
+    Ok(aside)
+}
+
+/// Carpetas apartadas por `relink_replaced` que siguen en disco.
+pub fn set_aside(source: &Path) -> Vec<PathBuf> {
+    aside_names(source).filter(|p| present(p)).collect()
+}
+
+fn free_aside(source: &Path) -> Option<PathBuf> {
+    aside_names(source).find(|p| !present(p))
+}
+
+fn aside_names(source: &Path) -> impl Iterator<Item = PathBuf> {
+    let first = with_suffix(source, REPLACED_SUFFIX);
+    (1..100).map(move |i| if i == 1 { first.clone() } else { with_suffix(&first, &format!("-{i}")) })
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};
     use crate::core::LinkKind;
@@ -249,6 +301,44 @@ mod tests {
         assert!(repair(&mut s.journal, 7, &dest).is_err());
         assert!(s.op.source.join("nuevo.txt").exists(), "no se toca la carpeta");
         assert!(s.file.exists());
+    }
+
+    #[test]
+    fn replaced_link_is_restored_without_deleting_anything() {
+        let mut s = moved();
+        for round in 1..=2 {
+            // La aplicación quita el enlace y empieza de cero en una carpeta normal.
+            safe_fs::remove_link(&s.op.source).unwrap();
+            fs::create_dir(&s.op.source).unwrap();
+            fs::write(s.op.source.join("nuevo.txt"), format!("ronda {round}")).unwrap();
+
+            let aside = relink_replaced(&mut s.journal, 7).unwrap();
+
+            assert_eq!(fs::read_to_string(aside.join("nuevo.txt")).unwrap(), format!("ronda {round}"));
+            assert_eq!(check(&s.op, &[]), Health::Ok);
+            assert_eq!(fs::read(s.op.source.join("importante.txt")).unwrap(), b"no me borres");
+            assert_eq!(set_aside(&s.op.source).len(), round);
+        }
+        assert!(s.file.exists());
+    }
+
+    #[test]
+    fn relink_refuses_healthy_links_missing_data_and_open_folders() {
+        let mut s = moved();
+        assert!(relink_replaced(&mut s.journal, 7).is_err(), "el enlace está bien");
+
+        safe_fs::remove_link(&s.op.source).unwrap();
+        fs::create_dir(&s.op.source).unwrap();
+        let new = s.op.source.join("nuevo.txt");
+        fs::write(&new, b"x").unwrap();
+        let open = fs::File::open(&new).unwrap();
+        assert!(relink_replaced(&mut s.journal, 7).is_err(), "hay algo abierto dentro");
+        assert!(new.exists() && set_aside(&s.op.source).is_empty());
+        drop(open);
+
+        fs::rename(&s.op.dest, s.tmp.path().join("otro-sitio")).unwrap();
+        assert!(relink_replaced(&mut s.journal, 7).is_err(), "no están los datos");
+        assert!(new.exists());
     }
 
     #[test]

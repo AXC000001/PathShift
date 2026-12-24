@@ -1,4 +1,4 @@
-//! Ajustes del usuario (`%LOCALAPPDATA%\PathShift\settings.json`).
+//! Ajustes del usuario (`settings.json`, en la carpeta de datos).
 
 use std::fs;
 use std::io;
@@ -6,8 +6,69 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::data_dir;
 use super::i18n::{self, Lang};
+use super::interface::Interface;
 use super::LinkKind;
+
+/// Vistas de «Mover» y «Solo enlazar». Mismos datos y comprobaciones; solo cambia el dibujo.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MoveView {
+    /// De un disco a otro, con el espacio de cada uno.
+    #[default]
+    Visual,
+    /// Solo los campos.
+    Simple,
+}
+
+/// Orden de «Mis enlaces». Lo que necesita atención va arriba con cualquiera.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinksOrder {
+    #[default]
+    Recent,
+    Name,
+    Size,
+    /// Por disco de destino.
+    Drive,
+}
+
+/// Dónde estaba la ventana al cerrar.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    /// Esquina y tamaño, sin contar el tamaño de la interfaz.
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub maximized: bool,
+    /// Un punto de la barra de título en píxeles, para saber si ese monitor sigue ahí.
+    pub title_px: [i32; 2],
+}
+
+/// Carpeta a un clic en el menú.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+impl Shortcut {
+    /// Con el nombre de la carpeta (o la letra, si es un disco).
+    pub fn new(path: PathBuf) -> Self {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        Self { name, path }
+    }
+}
+
+/// Colores de la app.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// Azul muy oscuro, los del icono.
+    #[default]
+    PathShift,
+    Dark,
+    Light,
+    /// Claro u oscuro, lo que tenga puesto Windows.
+    Windows,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -31,17 +92,53 @@ pub struct Settings {
     /// Modo experto: permitir subcarpetas de Program Files / ProgramData.
     #[serde(default)]
     pub allow_program_dirs: bool,
+    /// Modo experto: al terminar de mover, quitar el original en vez de guardarlo
+    /// como respaldo.
+    #[serde(default)]
+    pub no_backups: bool,
     /// Idioma de la interfaz (`None` = el de Windows).
     #[serde(default)]
     pub language: Option<Lang>,
-    /// Tamaño de la interfaz (`None` = Normal, 90 %).
+    /// Escala real de la interfaz (`None` = Normal). En pantalla se enseña como parte
+    /// de la normal (`theme::percent`).
     #[serde(default)]
     pub ui_scale: Option<f32>,
+    /// Último tamaño que no es de los que se ofrecen, para poder volver a él.
+    #[serde(default)]
+    pub custom_scale: Option<f32>,
+    /// Cómo se ven «Mover» y «Solo enlazar» (la elige el usuario en la propia página).
+    #[serde(default)]
+    pub move_view: MoveView,
+    #[serde(default)]
+    pub links_order: LinksOrder,
+    /// Dónde va el menú y cómo se ven los atajos y los discos.
+    #[serde(default)]
+    pub interface: Interface,
+    /// Atajos: de dónde se suelen sacar cosas.
+    #[serde(default = "appdata")]
+    pub shortcuts_from: Vec<Shortcut>,
+    /// Dónde se suelen guardar.
+    #[serde(default)]
+    pub shortcuts_to: Vec<Shortcut>,
+    /// Colores de la app.
+    #[serde(default)]
+    pub colors: ColorMode,
+    /// Tamaño y posición de la ventana (`None` = los de fábrica).
+    #[serde(default)]
+    pub window: Option<WindowPlace>,
 }
 
 /// Junction: funciona sin Modo de desarrollador ni administrador.
 fn default_kind() -> LinkKind {
     LinkKind::Junction
+}
+
+/// Atajos de fábrica: las dos carpetas de AppData.
+fn appdata() -> Vec<Shortcut> {
+    [("Roaming", "APPDATA"), ("Local", "LOCALAPPDATA")]
+        .iter()
+        .filter_map(|(name, var)| Some(Shortcut { name: (*name).to_owned(), path: std::env::var_os(var)?.into() }))
+        .collect()
 }
 
 impl Default for Settings {
@@ -53,8 +150,17 @@ impl Default for Settings {
             one_click: false,
             permanent_delete: false,
             allow_program_dirs: false,
+            no_backups: false,
             language: None,
             ui_scale: None,
+            custom_scale: None,
+            move_view: MoveView::default(),
+            links_order: LinksOrder::default(),
+            interface: Interface::default(),
+            shortcuts_from: appdata(),
+            shortcuts_to: Vec::new(),
+            colors: ColorMode::default(),
+            window: None,
         }
     }
 }
@@ -84,21 +190,24 @@ impl Settings {
     pub fn preflight(&self) -> super::preflight::Options {
         super::preflight::Options {
             allow_program_dirs: self.expert && self.allow_program_dirs,
+            no_backups: self.expert && self.no_backups,
+            permanent: self.permanent_delete(),
         }
     }
 
     pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("PathShift").join("settings.json"))
+        data_dir::file(data_dir::SETTINGS)
     }
 
     /// Si no existe o está dañado se usan los valores por defecto (los más
     /// prudentes), sin sobrescribir el archivo dañado.
     pub fn load(path: &Path) -> Self {
-        fs::read(path)
+        let mut s: Self = fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.interface = s.interface.sane();
+        s
     }
 
     /// Escritura atómica: archivo temporal + renombrar encima.
@@ -115,6 +224,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::interface::MenuPlace;
     use crate::core::safe_fs::test_util::TempDir;
 
     #[test]
@@ -126,6 +236,11 @@ mod tests {
             expert: true,
             permanent_delete: true,
             ui_scale: Some(0.8),
+            move_view: MoveView::Simple,
+            links_order: LinksOrder::Size,
+            interface: Interface { menu: MenuPlace::Top, panel_y: 0.5, ..Default::default() },
+            shortcuts_from: vec![Shortcut::new(r"D:\Juegos".into())],
+            shortcuts_to: vec![Shortcut::new(r"D:\".into())],
             ..Default::default()
         };
         s.save(&path).unwrap();
@@ -139,11 +254,13 @@ mod tests {
             one_click: true,
             permanent_delete: true,
             allow_program_dirs: true,
+            no_backups: true,
             ..Default::default()
         };
-        assert!(!s.one_click() && !s.permanent_delete() && !s.preflight().allow_program_dirs);
+        assert!(!s.one_click() && !s.permanent_delete() && s.preflight() == Default::default());
         s.expert = true;
         assert!(s.one_click() && s.permanent_delete() && s.preflight().allow_program_dirs);
+        assert!(s.preflight().no_backups && s.preflight().permanent);
     }
 
     #[test]
@@ -155,6 +272,14 @@ mod tests {
         assert!(s.expert);
         assert_eq!(s.default_kind, LinkKind::Junction);
         assert!(s.default_dest.is_empty());
+        assert_eq!(s.move_view, MoveView::Visual);
+        assert_eq!(s.shortcuts_from.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Roaming", "Local"]);
+    }
+
+    #[test]
+    fn a_shortcut_is_named_after_its_folder() {
+        assert_eq!(Shortcut::new(r"D:\Mis juegos".into()).name, "Mis juegos");
+        assert_eq!(Shortcut::new(r"D:\".into()).name, r"D:\");
     }
 
     #[test]
@@ -172,6 +297,5 @@ mod tests {
         let path = tmp.path().join("settings.json");
         fs::write(&path, b"{ roto").unwrap();
         assert!(!Settings::load(&path).expert);
-        assert!(Settings::default_path().unwrap().ends_with(r"PathShift\settings.json"));
     }
 }

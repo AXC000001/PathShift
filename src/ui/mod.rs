@@ -2,15 +2,28 @@ pub mod create_link;
 mod find_links;
 pub mod settings;
 pub mod manager;
+pub mod shortcuts;
 mod move_link;
+mod move_visual;
+pub mod dock;
+mod drives;
+mod stepper;
+pub mod taskbar;
 pub mod theme;
+pub mod window_bar;
 
 use eframe::egui::Color32;
 
 // Colores de estado (alias cortos de los del tema).
-pub const GREEN: Color32 = theme::OK;
-pub const YELLOW: Color32 = theme::WARN;
-pub const RED: Color32 = theme::ERROR;
+pub fn green() -> Color32 {
+    theme::colors().ok
+}
+pub fn yellow() -> Color32 {
+    theme::colors().warn
+}
+pub fn red() -> Color32 {
+    theme::colors().error
+}
 
 use std::path::Path;
 use std::time::Duration;

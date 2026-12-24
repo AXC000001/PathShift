@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use walkdir::WalkDir;
 
 use super::i18n::t;
-use super::{count, detector, human_bytes, safe_fs, LinkKind};
+use super::{busy, count, detector, human_bytes, safe_fs, LinkKind};
 use crate::tr;
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
@@ -54,7 +54,7 @@ pub struct Plan {
     /// Solo presente si no hay bloqueos.
     pub spec: Option<MoveSpec>,
     /// Si el destino ya existe: un nombre libre junto a él para proponer
-    /// («Google» -> «Google (2)»).
+    /// («Google» -> «Google (x86)» o «Google (2)»).
     pub free_dest: Option<PathBuf>,
     /// Cómo quedan los dos discos (solo entre discos distintos, si se pudo medir).
     pub space: Option<SpaceForecast>,
@@ -118,6 +118,10 @@ pub struct Options {
     /// Permitir subcarpetas de Program Files / ProgramData (no sus raíces ni
     /// los componentes de Windows que hay dentro).
     pub allow_program_dirs: bool,
+    /// Quitar el original al terminar, en vez de guardarlo como respaldo.
+    pub no_backups: bool,
+    /// Lo que se quite se borra para siempre, sin pasar por la Papelera.
+    pub permanent: bool,
 }
 
 /// Revisa todo lo necesario para mover `source` a `dest` y enlazar, sin tocar nada.
@@ -161,9 +165,9 @@ pub fn build_plan(
             ));
         } else if opts.allow_program_dirs && roots.iter().any(|r| is_inside(path, r)) {
             plan.warn(tr!(
-                "⚡ El {role} está en una carpeta de programas. Algunos programas, \
+                "\u{E2DE} El {role} está en una carpeta de programas. Algunos programas, \
                  actualizaciones o antivirus pueden fallar con un enlace ahí.",
-                "⚡ The {role} is in a program folder. Some programs, \
+                "\u{E2DE} The {role} is in a program folder. Some programs, \
                  updates or antivirus software may fail with a link there."
             ));
         }
@@ -173,7 +177,7 @@ pub fn build_plan(
     }
 
     let source_ok = check_source(&mut plan, &source);
-    let dest_anchor = check_dest(&mut plan, &dest);
+    let dest_anchor = check_dest(&mut plan, &source, &dest);
     check_kind(&mut plan, kind);
 
     let same_volume = volume(&source) == volume(&dest);
@@ -205,16 +209,13 @@ pub fn build_plan(
         plan.scan = Some(scan);
     }
 
-    // Detectar el programa con Restart Manager se descartó: en carpetas reales
-    // tardaba ~20 s y fallaba con muchos archivos. Si algo está bloqueado, el
-    // paso «apartar original» falla y el rollback deja todo como estaba.
+    // Lo que ya está abierto lo detecta `scan_source`; esto es para lo que se
+    // abra después, durante la copia.
     plan.warn(t(
-        "Cierra la aplicación que usa esta carpeta antes de mover (mira también los \
-         iconos junto al reloj: muchas siguen abiertas ahí). Si algo la está usando, \
-         PathShift no podrá terminar y dejará todo como estaba.",
-        "Close the application that uses this folder before moving (also check the \
-         icons next to the clock: many keep running there). If something is using it, \
-         PathShift will not be able to finish and will leave everything as it was.",
+        "Cierra la aplicación que usa esta carpeta (mira también junto al reloj). Si algo \
+         la abre durante la copia, PathShift dejará todo como estaba.",
+        "Close the application that uses this folder (also check next to the clock). If \
+         something opens it during the copy, PathShift will leave everything as it was.",
     ));
 
     if plan.can_execute() {
@@ -225,6 +226,7 @@ pub fn build_plan(
             same_volume,
             plan.scan.as_ref(),
             dest_anchor.as_deref(),
+            opts,
         );
         plan.spec = Some(MoveSpec {
             source,
@@ -265,26 +267,56 @@ fn check_source(plan: &mut Plan, source: &Path) -> bool {
     true
 }
 
-/// Primer nombre libre junto a `dest`: «X (2)», «X (3)»… Libre = no existe ni
-/// él ni su copia parcial. `None` si no hay nombre o están todos ocupados.
-pub fn free_dest(dest: &Path) -> Option<PathBuf> {
+/// Primer nombre libre junto a `dest`. Primero uno que diga de dónde viene la
+/// carpeta («Google (x86)», «Google (Roaming)») y, si no se puede, «X (2)», «X (3)»…
+/// Libre = no existe ni él ni su copia parcial. `None` si no hay nombre o están
+/// todos ocupados.
+pub fn free_dest(source: &Path, dest: &Path) -> Option<PathBuf> {
     let name = dest.file_name()?.to_string_lossy().into_owned();
-    (2..=99)
-        .map(|n| dest.with_file_name(format!("{name} ({n})")))
+    let parent_name = |p: &Path| Some(p.parent()?.file_name()?.to_string_lossy().into_owned());
+    let origin = parent_name(source)
+        // Si el destino está en una carpeta que se llama igual, no aclara nada.
+        .filter(|o| !parent_name(dest).is_some_and(|d| d.eq_ignore_ascii_case(o)))
+        .map(|o| if o.eq_ignore_ascii_case("Program Files (x86)") { "x86".to_owned() } else { o });
+    origin
+        .into_iter()
+        .chain((2..=99).map(|n: u32| n.to_string()))
+        .map(|tag| dest.with_file_name(format!("{name} ({tag})")))
         .find(|p| {
             fs::symlink_metadata(p).is_err()
                 && fs::symlink_metadata(with_suffix(p, safe_fs::STAGING_SUFFIX)).is_err()
         })
 }
 
+/// Lo que se escribe o pega en una ruta, sin espacios ni las comillas que pone
+/// «Copiar como ruta de acceso» del Explorador.
+pub fn clean_path(text: &str) -> &str {
+    text.trim().trim_matches('"').trim()
+}
+
+/// Si `dest` es una carpeta que ya existe, el usuario indicó DÓNDE guardar: se
+/// añade el nombre de la carpeta a mover (igual que «Examinar»). Si ya termina en
+/// ese nombre no se cambia: ahí el destino está ocupado de verdad.
+pub fn dest_in_folder(source: &Path, dest: &Path) -> PathBuf {
+    let same_name = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| same_path(Path::new(a), Path::new(b));
+    match source.file_name() {
+        Some(name)
+            if dest.is_absolute() && dest.is_dir() && !dest.file_name().is_some_and(|d| same_name(d, name)) =>
+        {
+            dest.join(name)
+        }
+        _ => dest.to_path_buf(),
+    }
+}
+
 /// Devuelve la carpeta existente más cercana al destino (para medir espacio libre).
-fn check_dest(plan: &mut Plan, dest: &Path) -> Option<PathBuf> {
+fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<PathBuf> {
     if fs::symlink_metadata(dest).is_ok() {
         plan.block(tr!(
             "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.", "The destination {} already exists. Enter a new path: the folder will be created.",
             dest.display()
         ));
-        plan.free_dest = free_dest(dest);
+        plan.free_dest = free_dest(source, dest);
         return None;
     }
     let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
@@ -352,20 +384,20 @@ fn warn_risks(plan: &mut Plan, risks: &[(Risk, PathBuf)]) {
                 "Aquí hay un navegador ({}). Los navegadores atan tus sesiones y contraseñas \
                  guardadas a la ubicación de su programa: al moverlo es muy probable que se \
                  cierren todas tus sesiones, y sus actualizaciones pueden fallar. Si algo va \
-                 mal, «Deshacer» en Gestionar lo devuelve a su sitio.",
+                 mal, «Deshacer» en Mis enlaces lo devuelve a su sitio.",
                 "There is a web browser here ({}). Browsers tie your sessions and saved \
                  passwords to the location of their program: moving it will very likely \
                  sign you out everywhere, and its updates may fail. If something goes \
-                 wrong, «Undo» in Manage puts it back.",
+                 wrong, «Undo» in My links puts it back.",
                 path.display()
             ),
             Risk::AntiCheat => tr!(
                 "Aquí hay un sistema antitrampas ({}). Algunos (EasyAntiCheat, BattlEye, \
                  Vanguard) no dejan arrancar el juego si sus archivos están detrás de un \
-                 enlace. Si el juego deja de abrir, usa «Deshacer» en Gestionar.",
+                 enlace. Si el juego deja de abrir, usa «Deshacer» en Mis enlaces.",
                 "There is an anti-cheat system here ({}). Some (EasyAntiCheat, BattlEye, \
                  Vanguard) refuse to start the game if their files are behind a \
-                 link. If the game stops opening, use «Undo» in Manage.",
+                 link. If the game stops opening, use «Undo» in My links.",
                 path.display()
             ),
         });
@@ -386,6 +418,14 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
         }
     };
     note_risk(source.file_name(), source);
+    // Lo que está abierto impide apartar el original: mejor saberlo antes de copiar.
+    let mut open = Vec::new();
+    let mut note_open = |path: &Path| {
+        if open.len() < busy::MAX_OPEN && busy::is_open(path) {
+            open.push(path.to_path_buf());
+        }
+    };
+    note_open(source);
 
     // follow_links(false): nunca se entra en enlaces internos.
     for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
@@ -402,8 +442,10 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
             links.push(entry.path().to_path_buf());
         } else if ft.is_dir() {
             scan.dirs += 1;
+            note_open(entry.path());
         } else {
             scan.files += 1;
+            note_open(entry.path());
             match entry.metadata() {
                 Ok(m) => scan.bytes += m.len(),
                 Err(_) => unreadable.push(entry.path().to_path_buf()),
@@ -413,6 +455,18 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
     }
 
     warn_risks(plan, &risks);
+    if let Some(busy) = busy::confirm(open) {
+        plan.block(busy.explain());
+    } else {
+        let running = busy::running_inside(source);
+        if !running.is_empty() {
+            plan.warn(tr!(
+                "Hay programas de esta carpeta en marcha: {}. Ciérralos antes de mover.",
+                "Programs from this folder are running: {}. Close them before moving.",
+                running.join(", ")
+            ));
+        }
+    }
     if let Some(first) = unreadable.first() {
         plan.block(tr!(
             "No se pudieron leer {} (p. ej. {}). Cierra la aplicación que los usa \
@@ -439,8 +493,13 @@ fn scan_source(plan: &mut Plan, source: &Path, progress: &AtomicU64) -> Scan {
     scan
 }
 
+/// Espacio que se pide para copiar `bytes`: un 10 % de margen.
+pub fn space_needed(bytes: u64) -> u64 {
+    bytes.saturating_add(bytes / 10)
+}
+
 fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
-    let needed = bytes + bytes / 10;
+    let needed = space_needed(bytes);
     match free_space(anchor) {
         Some(free) if free >= needed => plan.ok(tr!(
             "Espacio libre en destino: {} (se necesitan {}).", "Free space at destination: {} ({} needed).",
@@ -463,6 +522,7 @@ fn build_steps(
     same_volume: bool,
     scan: Option<&Scan>,
     anchor: Option<&Path>,
+    opts: Options,
 ) -> Vec<String> {
     let mut steps = Vec::new();
     if let (Some(parent), Some(anchor)) = (dest.parent(), anchor) {
@@ -508,11 +568,23 @@ fn build_steps(
         steps.push(
             t("Verificar que el enlace funciona; si falla, quitarlo y restaurar el original", "Check that the link works; if it fails, remove it and restore the original").into(),
         );
-        steps.push(tr!(
+        steps.push(if opts.no_backups && opts.permanent {
+            tr!(
+                "Borrar el original para siempre: {} (libera {}).", "Delete the original forever: {} (frees {}).",
+                bak.display(),
+                human_bytes(bytes)
+            )
+        } else if opts.no_backups {
+            tr!(
+                "Enviar el original a la Papelera: {} (libera {} al vaciarla).", "Send the original to the Recycle Bin: {} (frees {} once emptied).",
+                bak.display(),
+                human_bytes(bytes)
+            )
+        } else { tr!(
             "El original queda en {} hasta que pulses «Liberar espacio» (liberará {}).", "The original stays at {} until you press «Free space» (it will free {}).",
             bak.display(),
             human_bytes(bytes)
-        ));
+        ) });
     }
     steps
 }
@@ -544,7 +616,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// `true` si `child` está estrictamente dentro de `parent` (por componentes).
-fn is_inside(child: &Path, parent: &Path) -> bool {
+pub(crate) fn is_inside(child: &Path, parent: &Path) -> bool {
     let (c, p) = (key(child), key(parent));
     c.len() > p.len() && c.starts_with(&p)
 }
@@ -663,6 +735,10 @@ fn protected_paths(opts: Options) -> Vec<Protected> {
             tree: true,
         });
     }
+    // La carpeta de datos de PathShift, esté donde esté.
+    if let Ok(path) = super::data_dir::current() {
+        list.push(Protected { path, tree: true });
+    }
     list
 }
 
@@ -706,6 +782,7 @@ mod tests {
     fn expert_plan(src: &Path, dst: &Path) -> Plan {
         let opts = Options {
             allow_program_dirs: true,
+            ..Default::default()
         };
         build_plan(src, dst, LinkKind::Junction, opts, &AtomicU64::new(0))
     }
@@ -840,6 +917,25 @@ mod tests {
     }
 
     #[test]
+    fn pasting_the_parent_folder_adds_the_name() {
+        let tmp = TempDir::new();
+        let (src, _) = precious_dir(tmp.path());
+        let apps = tmp.path().join("Apps");
+        fs::create_dir(&apps).unwrap();
+        let inside = apps.join("datos-reales");
+        assert_eq!(dest_in_folder(&src, &apps), inside);
+        assert!(plan(&src, &inside, LinkKind::Junction).can_execute());
+        // Ruta nueva: se respeta tal cual.
+        assert_eq!(dest_in_folder(&src, &inside), inside);
+        // Ya ocupada con ese nombre (sin importar mayúsculas): no se mete dentro.
+        let taken = apps.join("DATOS-reales");
+        fs::create_dir(&taken).unwrap();
+        assert_eq!(dest_in_folder(&src, &taken), taken);
+        assert_eq!(dest_in_folder(&src, Path::new(r"C:\")), Path::new(r"C:\datos-reales"));
+        assert_eq!(clean_path(" \"D:\\Mis datos\" "), r"D:\Mis datos");
+    }
+
+    #[test]
     fn existing_dest_suggests_a_free_name() {
         let tmp = TempDir::new();
         let (src, _) = precious_dir(tmp.path());
@@ -860,7 +956,21 @@ mod tests {
         assert!(ok.free_dest.is_none());
 
         // Sin nombre (raíz de disco) no hay propuesta.
-        assert!(free_dest(Path::new(r"C:\")).is_none());
+        assert!(free_dest(&src, Path::new(r"C:\")).is_none());
+    }
+
+    #[test]
+    fn free_name_tells_where_the_folder_came_from() {
+        let tmp = TempDir::new();
+        let dest = tmp.path().join("Google");
+        let free = |src: &str| free_dest(Path::new(src), &dest).unwrap();
+        let named = |n: &str| tmp.path().join(n);
+        assert_eq!(free(r"C:\Program Files (x86)\Google"), named("Google (x86)"));
+        assert_eq!(free(r"C:\Users\X\AppData\Roaming\Google"), named("Google (Roaming)"));
+        assert_eq!(free(r"C:\Google"), named("Google (2)")); // sin carpeta padre con nombre
+        // Ese nombre también está ocupado: se pasa a los números.
+        fs::create_dir(named("Google (x86)")).unwrap();
+        assert_eq!(free(r"C:\Program Files (x86)\Google"), named("Google (2)"));
     }
 
     #[test]

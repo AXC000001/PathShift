@@ -1,4 +1,4 @@
-//! Registro persistente de operaciones (`%LOCALAPPDATA%\PathShift\journal.json`).
+//! Registro persistente de operaciones (`journal.json`, en la carpeta de datos).
 //!
 //! Se escribe ANTES de cada paso, para que si la app o el PC se caen a mitad
 //! de una operación se pueda revertir al volver a abrir.
@@ -93,12 +93,6 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Ubicación por defecto: `%LOCALAPPDATA%\PathShift\journal.json`.
-    pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("PathShift").join("journal.json"))
-    }
-
     /// Abre el journal. Si está dañado devuelve error y NO lo sobrescribe.
     pub fn open(path: PathBuf) -> io::Result<Self> {
         let ops = match fs::read(&path) {
@@ -192,12 +186,6 @@ mod tests {
         let j = Journal::open(j.path.clone()).unwrap();
         assert!(j.get(2).is_none());
         assert!(j.get(1).is_some());
-    }
-
-    #[test]
-    fn default_path_is_in_local_appdata() {
-        let p = Journal::default_path().unwrap();
-        assert!(p.ends_with(r"PathShift\journal.json"));
     }
 
     #[test]

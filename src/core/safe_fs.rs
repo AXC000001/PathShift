@@ -28,6 +28,9 @@ pub const STAGING_SUFFIX: &str = ".pathshift-partial";
 pub const BACKUP_SUFFIX: &str = ".pathshift-bak";
 /// Copia que sobró tras deshacer.
 pub const OLD_SUFFIX: &str = ".pathshift-old";
+/// Carpeta que un programa creó donde iba el enlace, apartada al repararlo. Es del
+/// usuario: PathShift nunca la borra (no está en `is_owned`).
+pub const REPLACED_SUFFIX: &str = ".pathshift-new";
 
 #[derive(Debug)]
 pub enum SafeFsError {

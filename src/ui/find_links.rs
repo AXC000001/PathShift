@@ -7,14 +7,16 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use eframe::egui;
+use egui_phosphor::regular as icon;
 
-use super::create_link::{path_row, pick_folder};
-use super::{theme, GREEN, RED, YELLOW};
+use super::create_link::{path_row_drop, pick_folder};
+use super::shortcuts::Side;
+use super::{theme, green, red, yellow};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
 use crate::core::scan::{self, ScanResult};
 use crate::core::i18n::t;
-use crate::core::{count, mover};
+use crate::core::{count, mover, preflight};
 use crate::tr;
 
 #[derive(Default)]
@@ -27,6 +29,13 @@ pub struct FindState {
 }
 
 impl FindState {
+    /// Carpeta donde buscar (al usar un atajo).
+    pub fn set_root(&mut self, path: &std::path::Path) {
+        if self.job.is_none() {
+            self.root = path.display().to_string();
+        }
+    }
+
     /// Al cambiar de idioma: quita el mensaje escrito en el anterior.
     pub fn forget_texts(&mut self) {
         self.message = None;
@@ -41,60 +50,40 @@ struct ScanJob {
 
 /// Devuelve `true` si se registró algún enlace (hay que revisar la lista).
 pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> bool {
-    let mut registered = false;
-    egui::CollapsingHeader::new(t("🔎 Buscar enlaces que no creó PathShift", "🔎 Find links that PathShift did not create"))
-        .default_open(false)
-        .show(ui, |ui| {
-            theme::help(ui, t(
-                "Revisa una carpeta (solo lectura) y te deja registrar los enlaces que \
-                 encuentre, para vigilarlos y repararlos igual que los tuyos.",
-                "Checks a folder (read only) and lets you register the links it \
-                 finds, to watch and repair them just like yours.",
-            ));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(t("Atajos:", "Shortcuts:"));
-                for (name, var) in [("%APPDATA%", "APPDATA"), ("%LOCALAPPDATA%", "LOCALAPPDATA")] {
-                    if let Some(p) = std::env::var_os(var) {
-                        if ui.small_button(name).clicked() {
-                            st.root = PathBuf::from(p).display().to_string();
-                        }
-                    }
-                }
-            });
-            if path_row(
-                ui,
-                t("Carpeta a revisar:", "Folder to check:"),
-                t("Se buscan enlaces dentro de esta carpeta y sus subcarpetas.", "Links are searched for inside this folder and its subfolders."),
-                &mut st.root,
-                r"C:\Users\X\AppData\Roaming",
-            ) {
-                if let Some(p) = pick_folder(t("Carpeta a revisar", "Folder to check"), &st.root) {
-                    st.root = p.display().to_string();
-                }
-            }
-            ui.add_space(6.0);
+    poll(st);
+    let idle = st.job.is_none();
+    theme::card(ui, None, |ui| {
+        ui.add_enabled_ui(idle, |ui| theme::form(ui, |ui| fields(ui, st)));
+    });
+    ui.add_space(theme::GAP);
+    theme::card(ui, None, |ui| show_status(ui, st));
+    ui.add_space(theme::GAP);
 
-            poll(st);
+    let selected = st.result.as_ref().map_or(0, |(_, marks)| marks.iter().filter(|m| **m).count());
+    let mut registered = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(job) = &st.job {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr!(
-                        "Buscando… {} revisados", "Searching… {} checked",
-                        count(job.visited.load(Ordering::Relaxed), t("elemento", "item"), t("elementos", "items"))
-                    ));
-                    if ui.button(t("Cancelar", "Cancel")).clicked() {
-                        job.cancel.store(true, Ordering::Relaxed);
-                    }
-                });
-                ui.ctx().request_repaint_after(Duration::from_millis(150));
+                if ui.button(t("Cancelar", "Cancel")).clicked() {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
                 return;
             }
-
-            let root = PathBuf::from(st.root.trim());
+            // Con enlaces marcados, lo siguiente es registrarlos: pasa a ser el principal.
+            if selected > 0
+                && ui
+                    .add(theme::primary(&tr!("Registrar {selected}", "Register {selected}")))
+                    .on_hover_text(t("Solo los apunta en PathShift. No cambia nada en el disco.", "It only notes them in PathShift. Nothing changes on disk."))
+                    .clicked()
+            {
+                registered = register(st, journal);
+            }
+            let root = PathBuf::from(preflight::clean_path(&st.root));
             let can_search = root.is_absolute() && root.is_dir();
+            let label = t("Buscar", "Search");
+            let button = if selected > 0 { egui::Button::new(label) } else { theme::primary(label) };
             if ui
-                .add_enabled(can_search, egui::Button::new(t("🔎 Buscar", "🔎 Search")))
+                .add_enabled(can_search, button)
                 .on_disabled_hover_text(t("Elige una carpeta que exista.", "Choose a folder that exists."))
                 .clicked()
             {
@@ -102,15 +91,99 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
                 st.result = None;
                 st.job = Some(start(ui.ctx(), journal, root));
             }
-
-            if let Some((color, msg)) = &st.message {
-                theme::status(ui, *color, msg);
-            }
-            if show_result(ui, st, journal) {
-                registered = true;
-            }
         });
+    });
+    show_links(ui, st);
     registered
+}
+
+/// Carpeta a revisar.
+fn fields(ui: &mut egui::Ui, st: &mut FindState) {
+    let (browse, dropped) = path_row_drop(
+        ui,
+        Side::From,
+        t("Buscar en", "Search in"),
+        t("Se buscan enlaces dentro de esta carpeta y sus subcarpetas.", "Links are searched for inside this folder and its subfolders."),
+        &mut st.root,
+        r"C:\Users\X\AppData\Roaming",
+    );
+    if let Some(path) = dropped {
+        st.set_root(&path);
+    }
+    if browse {
+        if let Some(p) = pick_folder(t("Carpeta a revisar", "Folder to check"), &st.root) {
+            st.root = p.display().to_string();
+        }
+    }
+}
+
+/// Recuadro de estado: qué hacer, cómo va la búsqueda o qué se encontró.
+fn show_status(ui: &mut egui::Ui, st: &FindState) {
+    if let Some(job) = &st.job {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tr!(
+                "Buscando… {} revisados", "Searching… {} checked",
+                count(job.visited.load(Ordering::Relaxed), t("elemento", "item"), t("elementos", "items"))
+            ));
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+        return;
+    }
+    if let Some((color, msg)) = &st.message {
+        theme::status(ui, *color, msg);
+        return;
+    }
+    let (color, glyph, title, detail) = match &st.result {
+        None => (
+            theme::colors().teal,
+            icon::INFO,
+            t("Elige una carpeta o un atajo del menú y pulsa «Buscar»", "Choose a folder or a menu shortcut and press «Search»").to_owned(),
+            t("Solo mira: no cambia nada en el disco.", "It only looks: nothing changes on disk.").to_owned(),
+        ),
+        Some((r, _)) => {
+            let new = r.links.iter().filter(|l| !l.known).count();
+            let title = if r.links.is_empty() {
+                t("No hay enlaces de carpeta aquí", "There are no folder links here").to_owned()
+            } else {
+                tr!(
+                    "Encontré {}, {} sin registrar", "I found {}, {} not registered",
+                    count(r.links.len() as u64, t("enlace de carpeta", "folder link"), t("enlaces de carpeta", "folder links")),
+                    new
+                )
+            };
+            let (color, glyph) = if r.cancelled { (yellow(), icon::WARNING) } else { (green(), icon::CHECK_CIRCLE) };
+            (color, glyph, title, notes(r))
+        }
+    };
+    theme::row(ui, "find_status", (color, glyph), |_| {}, |ui| {
+        theme::status(ui, theme::colors().text, &title);
+        if !detail.is_empty() {
+            theme::help(ui, &detail);
+        }
+    });
+}
+
+/// Lo que se dejó fuera de la búsqueda, en una línea.
+fn notes(r: &ScanResult) -> String {
+    let links = |n: usize| count(n as u64, t("enlace", "link"), t("enlaces", "links"));
+    let mut notes = Vec::new();
+    if r.cancelled {
+        notes.push(t("Búsqueda cancelada: puede faltar alguno", "Search cancelled: some may be missing").to_owned());
+    }
+    if r.system_skipped > 0 {
+        notes.push(tr!("{} de Windows ignorados", "{} from Windows ignored", links(r.system_skipped)));
+    }
+    if r.file_links > 0 {
+        notes.push(tr!("{} a archivos ignorados", "{} to files ignored", links(r.file_links)));
+    }
+    if r.unreadable > 0 {
+        notes.push(tr!(
+            "{} sin permiso de lectura", "{} without read permission",
+            count(r.unreadable as u64, t("elemento", "item"), t("elementos", "items"))
+        ));
+    }
+    notes.join(". ")
 }
 
 fn start(ctx: &egui::Context, journal: &SharedJournal, root: PathBuf) -> ScanJob {
@@ -143,102 +216,69 @@ fn poll(st: &mut FindState) {
         Err(mpsc::TryRecvError::Empty) => {}
         Err(mpsc::TryRecvError::Disconnected) => {
             st.job = None;
-            st.message = Some((RED, t("❌ La búsqueda se detuvo inesperadamente.", "❌ The search stopped unexpectedly.").into()));
+            st.message = Some((red(), t("\u{E4F8} La búsqueda se detuvo inesperadamente.", "\u{E4F8} The search stopped unexpectedly.").into()));
         }
     }
 }
 
-/// Lista de resultados con casillas. Devuelve `true` si se registró algo.
-fn show_result(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> bool {
-    let Some((r, marks)) = &mut st.result else { return false };
-    ui.add_space(6.0);
-    if r.cancelled {
-        ui.colored_label(YELLOW, t("Búsqueda cancelada: la lista puede estar incompleta.", "Search cancelled: the list may be incomplete."));
-    }
-    let new = r.links.iter().filter(|l| !l.known).count() as u64;
-    ui.label(tr!(
-        "Encontré {} ({} sin registrar).", "I found {} ({} not registered).",
-        count(r.links.len() as u64, t("enlace de carpeta", "folder link"), t("enlaces de carpeta", "folder links")),
-        new
-    ));
-    let mut notes = Vec::new();
-    if r.system_skipped > 0 {
-        notes.push(tr!(
-            "{} de Windows ignorados", "{} from Windows ignored",
-            count(r.system_skipped as u64, t("enlace", "link"), t("enlaces", "links"))
-        ));
-    }
-    if r.file_links > 0 {
-        notes.push(tr!(
-            "{} a archivos ignorados", "{} to files ignored",
-            count(r.file_links as u64, t("enlace", "link"), t("enlaces", "links"))
-        ));
-    }
-    if r.unreadable > 0 {
-        notes.push(tr!(
-            "{} sin permiso de lectura", "{} without read permission",
-            count(r.unreadable as u64, t("elemento", "item"), t("elementos", "items"))
-        ));
-    }
-    if !notes.is_empty() {
-        ui.weak(format!("({})", notes.join(", ")));
-    }
-
-    egui::ScrollArea::vertical()
-        .id_salt("found_links")
-        .max_height(220.0)
-        .show(ui, |ui| {
-            for (link, mark) in r.links.iter().zip(marks.iter_mut()) {
-                let text = format!(
-                    "{}  ->  {}   ({})",
-                    link.path.display(),
-                    link.target.display(),
-                    link.kind.name()
-                );
-                if link.known {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut true, text))
-                        .on_disabled_hover_text(t("Ya está registrado.", "Already registered."));
-                } else {
-                    ui.checkbox(mark, text);
-                }
-            }
-        });
-
-    let selected = marks.iter().filter(|m| **m).count();
-    let mut registered = false;
-    if new > 0
-        && ui
-            .add_enabled(
-                selected > 0,
-                egui::Button::new(tr!("📌 Registrar seleccionados ({selected})", "📌 Register selected ({selected})")),
-            )
-            .on_hover_text(t("Solo los apunta en el registro. No cambia nada en el disco.", "It only notes them in the log. Nothing changes on disk."))
-            .clicked()
-    {
-        let mut j = lock(journal);
-        let (mut ok, mut errors) = (0u64, Vec::new());
-        for (link, _) in r.links.iter().zip(marks.iter()).filter(|(l, m)| **m && !l.known) {
-            match mover::register(&mut j, &link.path, &link.target, link.kind) {
-                Ok(_) => ok += 1,
-                Err(e) => errors.push(e.to_string()),
-            }
+/// Lista de enlaces encontrados, con una casilla en los que se pueden registrar.
+fn show_links(ui: &mut egui::Ui, st: &mut FindState) {
+    let Some((r, marks)) = &mut st.result else { return };
+    ui.add_space(theme::GAP);
+    for (link, mark) in r.links.iter().zip(marks.iter_mut()) {
+        let route = format!("{}  >  {}", link.path.display(), link.target.display());
+        let name = link.path.file_name().unwrap_or(link.path.as_os_str()).to_string_lossy();
+        let mut toggled = false;
+        theme::row_with(
+            ui,
+            &link.path,
+            |ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                let mut known = true;
+                let value = if link.known { &mut known } else { &mut *mark };
+                ui.add_enabled(!link.known, egui::Checkbox::without_text(value));
+            },
+            |ui| {
+                let tag = if link.known { t("ya registrado", "already registered") } else { link.kind.name() };
+                ui.label(egui::RichText::new(tag).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+            },
+            |ui| {
+                toggled = theme::slide_with(ui, name, egui::Sense::click()).clicked();
+                let text = egui::RichText::new(&route).size(theme::SIZE_SMALL).color(theme::colors().text_weak);
+                theme::slide(ui, text);
+            },
+        );
+        if toggled && !link.known {
+            *mark = !*mark;
         }
-        st.message = Some(if errors.is_empty() {
-            (
-                GREEN,
-                tr!("✅ {} para vigilar.", "✅ {} to watch.", count(ok, t("enlace registrado", "registered link"), t("enlaces registrados", "registered links"))),
-            )
-        } else {
-            (
-                RED,
-                tr!(
-                    "Se registraron {ok}; con problemas: {}", "{ok} were registered; with problems: {}",
-                    errors.join("; ")
-                ),
-            )
-        });
-        st.result = None;
-        registered = ok > 0;
+        theme::divider(ui);
     }
-    registered
+}
+
+/// Apunta los marcados en el registro. Devuelve `true` si se registró alguno.
+fn register(st: &mut FindState, journal: &SharedJournal) -> bool {
+    let Some((r, marks)) = st.result.take() else { return false };
+    let mut j = lock(journal);
+    let (mut ok, mut errors) = (0u64, Vec::new());
+    for (link, _) in r.links.iter().zip(marks).filter(|(l, m)| *m && !l.known) {
+        match mover::register(&mut j, &link.path, &link.target, link.kind) {
+            Ok(_) => ok += 1,
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    st.message = Some(if errors.is_empty() {
+        (
+            green(),
+            tr!(
+                "\u{E184} {}. Míralos en «Mis enlaces».", "\u{E184} {}. See them in «My links».",
+                count(ok, t("enlace registrado", "registered link"), t("enlaces registrados", "registered links"))
+            ),
+        )
+    } else {
+        (
+            red(),
+            tr!("Se registraron {ok}; con problemas: {}", "{ok} were registered; with problems: {}", errors.join("; ")),
+        )
+    });
+    ok > 0
 }

@@ -82,9 +82,58 @@ pub fn mounted() -> Vec<(PathBuf, Option<VolumeId>)> {
         .collect()
 }
 
+/// Espacio de un disco, para el menú lateral.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Disk {
+    /// `C:`
+    pub letter: String,
+    pub free: u64,
+    pub total: u64,
+}
+
+impl Disk {
+    /// Parte ocupada, de 0.0 a 1.0.
+    pub fn used(&self) -> f32 {
+        if self.total == 0 { 0.0 } else { self.total.saturating_sub(self.free) as f32 / self.total as f32 }
+    }
+}
+
+/// Discos internos y externos con su espacio. No se miran las unidades de red
+/// (si no responden, Windows tarda muchos segundos) ni los lectores de CD.
+pub fn disks() -> Vec<Disk> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+    const REMOVABLE: u32 = 2;
+    const FIXED: u32 = 3;
+    // SAFETY: sin argumentos; devuelve una máscara de bits.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .filter_map(|i| {
+            let letter = format!("{}:", char::from(b'A' + i));
+            let root: Vec<u16> = format!("{letter}\\\0").encode_utf16().collect();
+            let (mut free, mut total) = (0u64, 0u64);
+            // SAFETY: `root` termina en 0; los punteros de salida son válidos o nulos.
+            let ok = unsafe {
+                matches!(GetDriveTypeW(root.as_ptr()), REMOVABLE | FIXED)
+                    && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0
+            };
+            (ok && total > 0).then_some(Disk { letter, free, total })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disks_include_the_windows_drive() {
+        let windir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let root = drive_root(&windir).unwrap();
+        let disks = disks();
+        let d = disks.iter().find(|d| root == Path::new(&format!("{}\\", d.letter))).unwrap();
+        assert!(d.free <= d.total);
+    }
 
     #[test]
     fn root_helpers() {

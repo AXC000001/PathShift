@@ -3,6 +3,8 @@
 use std::fs;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+
 use super::safe_fs;
 
 const UNKNOWN: u8 = 0;
@@ -47,25 +49,35 @@ fn probe_symlink() -> bool {
 /// ¿Está activo el Modo de desarrollador de Windows?
 /// (`HKLM\...\AppModelUnlock\AllowDevelopmentWithoutDevLicense` = 1)
 pub fn developer_mode() -> bool {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock";
+    registry_u32(HKEY_LOCAL_MACHINE, key, "AllowDevelopmentWithoutDevLicense") == Some(1)
+}
+
+/// ¿Tiene Windows las aplicaciones en modo claro? (Si no se sabe, no.)
+pub fn windows_is_light() -> bool {
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    registry_u32(HKEY_CURRENT_USER, key, "AppsUseLightTheme") == Some(1)
+}
+
+/// Lee un número del registro de Windows (solo lectura).
+fn registry_u32(root: HKEY, key: &str, value: &str) -> Option<u32> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let key = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock");
-    let value = wide("AllowDevelopmentWithoutDevLicense");
+    let (key, value) = (wide(key), wide(value));
     let mut data: u32 = 0;
     let mut size = std::mem::size_of::<u32>() as u32;
     // SAFETY: cadenas terminadas en 0 y búfer de 4 bytes válidos durante la llamada.
     let rc = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            root,
             key.as_ptr(),
             value.as_ptr(),
             RRF_RT_REG_DWORD,
             std::ptr::null_mut(),
-            (&mut data as *mut u32).cast(),
+            (&raw mut data).cast(),
             &mut size,
         )
     };
-    rc == 0 && data == 1
+    (rc == 0).then_some(data)
 }
 
 /// ¿Se está ejecutando PathShift como administrador?

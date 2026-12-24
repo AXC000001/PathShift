@@ -1,184 +1,702 @@
-//! Estilo visual de PathShift: «Azul del icono» (azul pizarra muy oscuro, azul de
-//! acento y detalles en turquesa, los colores del icono).
+//! Estilo visual de PathShift. De serie, «Azul del icono» (azul pizarra muy oscuro,
+//! azul de acento y detalles en turquesa); también hay oscuro neutro y claro.
 //!
 //! Todos los colores y medidas viven aquí: ninguna pantalla inventa los suyos.
 //! Para cambiar el aspecto de toda la app basta con tocar las constantes.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use eframe::egui::{self, Color32, FontId, Margin, RichText, Rounding, Stroke, TextStyle, Vec2};
+
+use crate::core::detector;
+use crate::core::settings::ColorMode;
 
 // ---------------------------------------------------------------- colores
 
-/// Fondo de la ventana (lo más oscuro).
-pub const BG: Color32 = Color32::from_rgb(15, 20, 28);
-/// Tarjetas, barras y ventanas: un escalón más claro que el fondo.
-pub const SURFACE: Color32 = Color32::from_rgb(22, 29, 40);
-/// Botones en reposo.
-pub const CONTROL: Color32 = Color32::from_rgb(31, 40, 54);
-/// Botones con el ratón encima.
-pub const CONTROL_HOVER: Color32 = Color32::from_rgb(41, 53, 71);
-/// Bordes finos.
-pub const BORDER: Color32 = Color32::from_rgb(42, 52, 69);
-/// Cuadros de texto (más oscuros que el fondo, para que se vea dónde se escribe).
-pub const FIELD: Color32 = Color32::from_rgb(11, 15, 21);
-/// Fondo de lo seleccionado (opción elegida en un selector).
-pub const SELECTED: Color32 = Color32::from_rgb(30, 58, 107);
+/// Juego de colores de la app.
+pub struct Palette {
+    pub dark: bool,
+    /// Fondo de la ventana.
+    pub bg: Color32,
+    /// Tarjetas, barras y ventanas: un escalón distinto del fondo.
+    pub surface: Color32,
+    /// Botones en reposo.
+    pub control: Color32,
+    /// Botones con el ratón encima.
+    pub control_hover: Color32,
+    /// Bordes finos.
+    pub border: Color32,
+    /// Cuadros de texto.
+    pub field: Color32,
+    /// Fondo de lo seleccionado (opción elegida en un selector).
+    pub selected: Color32,
+    /// Texto normal.
+    pub text: Color32,
+    /// Texto secundario (ayudas, datos de menos importancia).
+    pub text_weak: Color32,
+    /// Azul del icono: el botón principal de cada pantalla (con texto blanco).
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    /// Turquesa del icono: barras de progreso, datos destacados.
+    pub teal: Color32,
+    /// Estados: bien, cuidado y error.
+    pub ok: Color32,
+    pub warn: Color32,
+    pub error: Color32,
+}
 
-/// Texto normal.
-pub const TEXT: Color32 = Color32::from_rgb(227, 232, 239);
-/// Texto secundario (ayudas, datos de menos importancia).
-pub const TEXT_WEAK: Color32 = Color32::from_rgb(139, 151, 168);
+/// «PathShift»: azul pizarra muy oscuro, los colores del icono.
+const PATHSHIFT: Palette = Palette {
+    dark: true,
+    bg: Color32::from_rgb(15, 20, 28),
+    surface: Color32::from_rgb(22, 29, 40),
+    control: Color32::from_rgb(31, 40, 54),
+    control_hover: Color32::from_rgb(41, 53, 71),
+    border: Color32::from_rgb(42, 52, 69),
+    field: Color32::from_rgb(11, 15, 21),
+    selected: Color32::from_rgb(30, 58, 107),
+    text: Color32::from_rgb(227, 232, 239),
+    text_weak: Color32::from_rgb(139, 151, 168),
+    accent: Color32::from_rgb(37, 99, 235),
+    accent_hover: Color32::from_rgb(59, 118, 246),
+    teal: Color32::from_rgb(20, 184, 166),
+    ok: Color32::from_rgb(95, 208, 138),
+    warn: Color32::from_rgb(232, 180, 74),
+    error: Color32::from_rgb(240, 104, 96),
+};
 
-/// Azul del icono: el botón principal de cada pantalla.
-pub const ACCENT: Color32 = Color32::from_rgb(37, 99, 235);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(59, 118, 246);
-/// Turquesa del icono: pestaña activa, barras de progreso, enlaces.
-pub const TEAL: Color32 = Color32::from_rgb(20, 184, 166);
+/// «Oscuro»: gris neutro, como las apps de Windows.
+const DARK: Palette = Palette {
+    bg: Color32::from_rgb(28, 28, 28),
+    surface: Color32::from_rgb(38, 38, 38),
+    control: Color32::from_rgb(52, 52, 52),
+    control_hover: Color32::from_rgb(65, 65, 65),
+    border: Color32::from_rgb(64, 64, 64),
+    field: Color32::from_rgb(20, 20, 20),
+    selected: Color32::from_rgb(34, 64, 116),
+    text: Color32::from_rgb(238, 238, 238),
+    text_weak: Color32::from_rgb(166, 166, 166),
+    error: Color32::from_rgb(244, 118, 110),
+    ..PATHSHIFT
+};
 
-/// Estados: bien, cuidado y error.
-pub const OK: Color32 = Color32::from_rgb(95, 208, 138);
-pub const WARN: Color32 = Color32::from_rgb(232, 180, 74);
-pub const ERROR: Color32 = Color32::from_rgb(240, 104, 96);
+/// «Claro».
+const LIGHT: Palette = Palette {
+    dark: false,
+    bg: Color32::from_rgb(243, 245, 249),
+    surface: Color32::from_rgb(255, 255, 255),
+    control: Color32::from_rgb(237, 240, 245),
+    control_hover: Color32::from_rgb(224, 229, 237),
+    border: Color32::from_rgb(207, 214, 224),
+    field: Color32::from_rgb(255, 255, 255),
+    selected: Color32::from_rgb(212, 226, 255),
+    text: Color32::from_rgb(27, 36, 48),
+    text_weak: Color32::from_rgb(88, 100, 117),
+    accent: Color32::from_rgb(37, 99, 235),
+    accent_hover: Color32::from_rgb(29, 78, 216),
+    teal: Color32::from_rgb(11, 120, 110),
+    ok: Color32::from_rgb(20, 116, 58),
+    warn: Color32::from_rgb(146, 88, 0),
+    error: Color32::from_rgb(190, 40, 30),
+};
+
+const PALETTES: [&Palette; 3] = [&PATHSHIFT, &DARK, &LIGHT];
+/// Cuál de `PALETTES` está puesta.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Los colores en uso. Pedirlos en cada dibujo: pueden cambiar con la app abierta.
+pub fn colors() -> &'static Palette {
+    PALETTES[ACTIVE.load(Ordering::Relaxed)]
+}
+
+/// Tres colores que enseñan cómo es cada opción.
+pub fn sample(choice: ColorMode) -> [Color32; 3] {
+    let of = |p: &Palette| [p.bg, p.accent, p.teal];
+    match choice {
+        ColorMode::PathShift => of(&PATHSHIFT),
+        ColorMode::Dark => of(&DARK),
+        ColorMode::Light => of(&LIGHT),
+        ColorMode::Windows => [DARK.bg, DARK.text_weak, LIGHT.bg],
+    }
+}
+
+/// Pone los colores elegidos. Devuelve `true` si cambiaron.
+pub fn set_colors(ctx: &egui::Context, choice: ColorMode) -> bool {
+    let new = match choice {
+        ColorMode::PathShift => 0,
+        ColorMode::Dark => 1,
+        ColorMode::Light => 2,
+        ColorMode::Windows => {
+            // Windows puede cambiar con la app quieta: volver a mirar de vez en cuando.
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+            if detector::windows_is_light() { 2 } else { 1 }
+        }
+    };
+    if ACTIVE.swap(new, Ordering::Relaxed) == new {
+        return false;
+    }
+    paint(ctx);
+    true
+}
+
+/// Lleva los colores en uso a egui y a la barra de título de la ventana.
+fn paint(ctx: &egui::Context) {
+    let (theme, title_bar) = if colors().dark {
+        (egui::Theme::Dark, egui::SystemTheme::Dark)
+    } else {
+        (egui::Theme::Light, egui::SystemTheme::Light)
+    };
+    ctx.set_theme(theme);
+    ctx.style_mut_of(theme, style);
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(title_bar));
+}
 
 // ---------------------------------------------------------------- medidas
 
-/// Esquinas de botones, campos y tarjetas.
-pub const RADIUS: f32 = 6.0;
+/// Esquinas de botones, campos y filas.
+pub const RADIUS: f32 = 8.0;
+/// Esquinas de tarjetas, listas y ventanas: lo que lleva cosas dentro.
+pub const CARD_RADIUS: f32 = 12.0;
 /// Alto de los botones y cuadros de texto.
-pub const CONTROL_H: f32 = 32.0;
-/// Separación entre bloques de una pantalla.
-pub const GAP: f32 = 12.0;
+pub const CONTROL_H: f32 = 40.0;
+/// Alto de las filas de una lista.
+pub const ROW_H: f32 = 32.0;
+/// Los espacios salen de 4, 8, 16 y 24. Separación entre bloques de una pantalla.
+pub const GAP: f32 = 16.0;
+/// Separación entre las filas de un formulario (campos con su botón al lado).
+pub const FORM_GAP: f32 = 16.0;
+/// Margen interior de las tarjetas.
+pub const PAD: f32 = 16.0;
 
 /// Tamaños de letra: solo estos.
-pub const SIZE_TITLE: f32 = 24.0;
-pub const SIZE_BIG: f32 = 18.0;
+pub const SIZE_TITLE: f32 = 22.0;
 pub const SIZE_BODY: f32 = 16.0;
 pub const SIZE_SMALL: f32 = 14.0;
+/// Iconos: junto a un texto, a la cabeza de una fila y los que mandan.
+pub const ICON: f32 = 18.0;
+pub const ICON_BIG: f32 = 24.0;
+pub const ICON_HUGE: f32 = 32.0;
 
 // ---------------------------------------------------------------- tamaño de la interfaz
 
-/// Tamaños rápidos (como en Configuración): Chico, Normal (el de inicio) y Grande.
-pub const SCALE_SMALL: f32 = 0.8;
-pub const SCALE_DEFAULT: f32 = 0.9;
-pub const SCALE_LARGE: f32 = 1.0;
-/// Límites del ajuste fino y de Ctrl + / Ctrl −.
-pub const SCALE_MIN: f32 = 0.7;
-pub const SCALE_MAX: f32 = 1.6;
+/// Escala real de lo que se enseña como «100 %».
+const SCALE_BASE: f32 = 0.9;
+/// Tamaño de inicio: «Normal · 100 %».
+pub const SCALE_DEFAULT: f32 = SCALE_BASE;
+/// Límites del ajuste fino y de Ctrl + / Ctrl −: 50 % y 200 %. Más pequeño no se podría
+/// leer ni el botón para volver.
+pub const SCALE_MIN: f32 = 0.5 * SCALE_BASE;
+pub const SCALE_MAX: f32 = 2.0 * SCALE_BASE;
+/// Lo que cambian Ctrl + y Ctrl −: 10 %.
+pub const SCALE_STEP: f32 = 0.1 * SCALE_BASE;
 
-/// Redondea a pasos de 5 % y lo deja dentro de los límites.
-pub fn clamp_scale(z: f32) -> f32 {
-    ((z * 20.0).round() / 20.0).clamp(SCALE_MIN, SCALE_MAX)
+/// Escala real -> el número que ve el usuario.
+pub fn percent(z: f32) -> f32 {
+    (z / SCALE_BASE * 100.0).round()
 }
 
-/// Aplica el estilo a toda la app (siempre oscuro, aunque Windows esté en claro).
+/// Lo contrario de `percent`.
+pub fn from_percent(p: f32) -> f32 {
+    clamp_scale(p / 100.0 * SCALE_BASE)
+}
+
+/// Lo mínimo que necesita la ventana para que nada se corte (al 100 %).
+pub const MIN_WINDOW: Vec2 = Vec2::new(844.0, 500.0);
+
+/// El mayor tamaño de interfaz con el que la ventana aún cabe en este monitor.
+pub fn max_scale(ctx: &egui::Context) -> f32 {
+    let points = ctx.input(|i| i.viewport().monitor_size).map(|m| m * ctx.zoom_factor());
+    points.map_or(SCALE_MAX, scale_that_fits)
+}
+
+/// `monitor`: su tamaño, ya descontada la escala de Windows.
+fn scale_that_fits(monitor: Vec2) -> f32 {
+    const TASKBAR: f32 = 48.0;
+    let fits = (monitor.x / MIN_WINDOW.x).min((monitor.y - TASKBAR) / MIN_WINDOW.y);
+    ((fits / SCALE_BASE * 20.0).floor() / 20.0 * SCALE_BASE).clamp(SCALE_DEFAULT, SCALE_MAX)
+}
+
+/// Redondea a pasos de 5 % (de los que ve el usuario) y lo deja dentro de los límites.
+pub fn clamp_scale(z: f32) -> f32 {
+    ((z / SCALE_BASE * 20.0).round() / 20.0 * SCALE_BASE).clamp(SCALE_MIN, SCALE_MAX)
+}
+
+/// Aplica el estilo a toda la app (al abrir).
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.style_mut_of(egui::Theme::Dark, style);
-    // Ctrl + / Ctrl − / Ctrl 0 los maneja la app (Ctrl 0 vuelve a 90 %, no a 100 %).
+    ctx.set_fonts(fonts());
+    paint(ctx);
+    // Ctrl + / Ctrl − / Ctrl 0 los maneja la app (Ctrl 0 vuelve a Normal).
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
+/// Letra de Windows (Segoe UI), leída del propio sistema: no se distribuye con la
+/// app. Si faltara, se usa la que trae egui.
+///
+/// Iconos (Phosphor): en los textos van como `\u{E…}`; la lista con sus nombres
+/// está en `egui_phosphor::regular`.
+fn fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    let mut strong = fonts.families[&FontFamily::Proportional].clone();
+    let dir = std::env::var_os("SystemRoot").map(|r| std::path::Path::new(&r).join("Fonts"));
+    let read = |file: &str| dir.as_ref().and_then(|d| std::fs::read(d.join(file)).ok());
+    if let Some(data) = read("segoeui.ttf") {
+        fonts.font_data.insert("segoe".into(), FontData::from_owned(data));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    }
+    if let Some(data) = read("seguisb.ttf") {
+        fonts.font_data.insert("segoe-strong".into(), FontData::from_owned(data));
+        strong.insert(0, "segoe-strong".into());
+    }
+    fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
+    fonts
+}
+
+/// Nombre de la letra seminegrita, para los títulos.
+const STRONG: &str = "strong";
+
+/// Texto de título (seminegrita).
+pub fn title(text: impl Into<String>) -> RichText {
+    RichText::new(text).font(strong_font(SIZE_TITLE)).color(colors().text)
+}
+
+/// La letra seminegrita, para lo que se pinta a mano.
+pub fn strong_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(STRONG.into()))
+}
+
 fn style(s: &mut egui::Style) {
+
     use egui::FontFamily::{Monospace, Proportional};
     s.text_styles = [
         (TextStyle::Heading, FontId::new(SIZE_TITLE, Proportional)),
         (TextStyle::Body, FontId::new(SIZE_BODY, Proportional)),
         (TextStyle::Button, FontId::new(SIZE_BODY, Proportional)),
         (TextStyle::Small, FontId::new(SIZE_SMALL, Proportional)),
-        (TextStyle::Monospace, FontId::new(SIZE_SMALL + 1.0, Monospace)),
+        (TextStyle::Monospace, FontId::new(SIZE_SMALL, Monospace)),
     ]
     .into();
 
     let sp = &mut s.spacing;
-    sp.item_spacing = Vec2::new(10.0, 8.0);
-    sp.button_padding = Vec2::new(12.0, 5.0);
+    sp.item_spacing = Vec2::splat(8.0);
+    sp.button_padding = Vec2::new(16.0, 8.0);
     sp.interact_size = Vec2::new(CONTROL_H, CONTROL_H);
-    sp.window_margin = Margin::same(18.0);
-    sp.menu_margin = Margin::same(10.0);
+    sp.window_margin = Margin::same(PAD);
+    sp.menu_margin = Margin::same(8.0);
     sp.icon_width = 19.0;
     sp.icon_width_inner = 11.0;
 
     let v = &mut s.visuals;
     let r = Rounding::same(RADIUS);
-    v.dark_mode = true;
+    v.dark_mode = colors().dark;
     v.override_text_color = None;
-    v.panel_fill = BG;
-    v.window_fill = SURFACE;
-    v.window_stroke = Stroke::new(1.0_f32, BORDER);
-    v.window_rounding = Rounding::same(10.0);
+    v.panel_fill = colors().bg;
+    v.window_fill = colors().surface;
+    v.window_stroke = Stroke::new(1.0_f32, colors().border);
+    v.window_rounding = Rounding::same(CARD_RADIUS);
     v.menu_rounding = r;
-    v.faint_bg_color = SURFACE;
-    v.extreme_bg_color = FIELD;
-    v.code_bg_color = FIELD;
-    v.hyperlink_color = TEAL;
-    v.warn_fg_color = WARN;
-    v.error_fg_color = ERROR;
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    v.faint_bg_color = colors().surface;
+    v.extreme_bg_color = colors().field;
+    v.code_bg_color = colors().field;
+    v.hyperlink_color = colors().teal;
+    v.warn_fg_color = colors().warn;
+    v.error_fg_color = colors().error;
+    // Texto marcado y parte llena de los deslizadores; en claro, un azul que deje leer.
+    v.selection.bg_fill = if colors().dark { colors().accent } else { Color32::from_rgb(150, 190, 255) };
+    v.selection.stroke = Stroke::new(1.0_f32, colors().accent_hover);
     v.slider_trailing_fill = true;
     v.collapsing_header_frame = true;
 
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = SURFACE;
-    w.noninteractive.weak_bg_fill = SURFACE;
-    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.noninteractive.bg_fill = colors().surface;
+    w.noninteractive.weak_bg_fill = colors().surface;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors().border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, colors().text);
     w.noninteractive.rounding = r;
 
     for (wv, fill, stroke) in [
-        (&mut w.inactive, CONTROL, BORDER),
-        (&mut w.hovered, CONTROL_HOVER, TEXT_WEAK),
-        (&mut w.active, CONTROL_HOVER, TEAL),
-        (&mut w.open, CONTROL_HOVER, BORDER),
+        (&mut w.inactive, colors().control, colors().border),
+        (&mut w.hovered, colors().control_hover, colors().text_weak),
+        (&mut w.active, colors().control_hover, colors().teal),
+        (&mut w.open, colors().control_hover, colors().border),
     ] {
         wv.bg_fill = fill;
         wv.weak_bg_fill = fill;
         wv.bg_stroke = Stroke::new(1.0_f32, stroke);
-        wv.fg_stroke = Stroke::new(1.5_f32, TEXT);
+        wv.fg_stroke = Stroke::new(1.5_f32, colors().text);
         wv.rounding = r;
         wv.expansion = 0.0;
     }
     // Las casillas y los deslizadores usan `bg_fill` para su interior.
-    w.inactive.bg_fill = FIELD;
+    w.inactive.bg_fill = if colors().dark { colors().field } else { colors().border };
 }
 
 // ---------------------------------------------------------------- piezas
 
 /// El botón importante de la pantalla (solo uno a la vista).
 pub fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(SIZE_BIG).color(Color32::WHITE).strong())
-        .fill(ACCENT)
-        .stroke(Stroke::new(1.0_f32, ACCENT_HOVER))
-        .min_size(Vec2::new(0.0, CONTROL_H + 4.0))
+    egui::Button::new(RichText::new(text).color(Color32::WHITE))
+        .fill(colors().accent)
+        .stroke(Stroke::new(1.0_f32, colors().accent))
+        .min_size(Vec2::new(0.0, CONTROL_H))
 }
 
-/// Un botón secundario a la altura del principal (para ponerlos juntos).
-pub fn secondary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(SIZE_BIG)).min_size(Vec2::new(0.0, CONTROL_H + 4.0))
+/// Un texto que se puede pulsar, sin forma de botón («Ver detalles», «Cambiar»).
+pub fn quiet(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).size(SIZE_SMALL).color(colors().text_weak)).frame(false)
+}
+
+/// Un botón que propone el siguiente paso de una fila (p. ej. «Reparar»).
+pub fn suggested(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(text.into()).fill(colors().selected).stroke(Stroke::new(1.0_f32, colors().accent))
+}
+
+/// Fila con icono a la izquierda, textos en medio y `right` al final.
+pub fn row(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    icon: (Color32, &str),
+    right: impl FnOnce(&mut egui::Ui),
+    texts: impl FnOnce(&mut egui::Ui),
+) {
+    let left = |ui: &mut egui::Ui| {
+        ui.label(RichText::new(icon.1).size(ICON_BIG).color(icon.0));
+    };
+    row_with(ui, id, left, right, texts);
+}
+
+/// Como `row`, con cualquier cosa a la izquierda. `right` se dibuja de derecha a
+/// izquierda. Todo centrado en alto aunque los textos ocupen varias líneas.
+pub fn row_with(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    left: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+    texts: impl FnOnce(&mut egui::Ui),
+) {
+    // El alto de los textos no se sabe hasta dibujarlos: se guarda y, si cambia,
+    // se repite el fotograma antes de enseñarlo.
+    let id = ui.id().with(id);
+    let known = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(CONTROL_H);
+    let height = known.max(CONTROL_H);
+    let size = Vec2::new(ui.available_width(), height);
+    let measured = ui
+        .allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_min_height(height);
+            right(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                left(ui);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space((height - known) / 2.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.scope(texts).response.rect.height()
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner;
+    if (measured - known).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_discard("alto de la fila");
+    }
+}
+
+/// Una línea que, si no cabe, se corta con «…», se desliza al pasar el ratón y, si se
+/// deja quieto, enseña el texto completo en un recuadro.
+pub fn slide(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Response {
+    slide_with(ui, text, egui::Sense::hover())
+}
+
+/// Como `slide`, para textos que además se pulsan.
+pub fn slide_with(ui: &mut egui::Ui, text: impl Into<RichText>, sense: egui::Sense) -> egui::Response {
+    let text = text.into();
+    let whole = text.text().to_owned();
+    let (resp, cut) = slide_line(ui, text, sense);
+    if cut { full_text(resp, &whole) } else { resp }
+}
+
+/// Como `slide`, para lo que ya tiene su propio recuadro de ayuda.
+pub fn slide_quiet(ui: &mut egui::Ui, text: impl Into<RichText>) {
+    slide_line(ui, text.into(), egui::Sense::hover());
+}
+
+/// El recuadro con el texto completo.
+fn full_text(resp: egui::Response, text: &str) -> egui::Response {
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(520.0);
+        ui.add(egui::Label::new(text).selectable(false).wrap());
+    })
+}
+
+/// La línea, y si no cabía entera.
+fn slide_line(ui: &mut egui::Ui, text: RichText, sense: egui::Sense) -> (egui::Response, bool) {
+    let text = egui::WidgetText::from(text);
+    let layout = |ui: &egui::Ui, wrap, width| text.clone().into_galley(ui, Some(wrap), width, TextStyle::Body);
+    let whole = layout(ui, egui::TextWrapMode::Extend, f32::INFINITY);
+    let width = whole.size().x.min(ui.available_width());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, whole.size().y), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.text()));
+    let over = whole.size().x - width;
+    if over < 0.5 {
+        ui.painter().galley(rect.min, whole, colors().text);
+    } else if let Some(dx) = slide_by(ui, resp.id, resp.hovered() || resp.is_tooltip_open(), over) {
+        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(rect.min - Vec2::new(dx, 0.0), whole, colors().text);
+    } else {
+        let cut = layout(ui, egui::TextWrapMode::Truncate, width);
+        ui.painter().galley(rect.min, cut, colors().text);
+    }
+    (resp, over >= 0.5)
+}
+
+/// Cuánto va recorrido un texto que sobresale `over`; `None` si el ratón no está encima.
+fn slide_by(ui: &egui::Ui, id: egui::Id, hovered: bool, over: f32) -> Option<f32> {
+    let id = id.with("slide");
+    if !hovered {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return None;
+    }
+    let now = ui.input(|i| i.time);
+    let start = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+    let dx = slide_offset((now - start) as f32, over);
+    if dx < over {
+        ui.ctx().request_repaint();
+    }
+    Some(dx)
+}
+
+/// Espera un momento, avanza a paso de lectura y se queda en el final.
+fn slide_offset(seconds: f32, over: f32) -> f32 {
+    ((seconds - 0.35) * 90.0).clamp(0.0, over)
+}
+
+/// Campo para una ruta. Si no cabe, se desliza y se enseña entera al pasar el ratón
+/// (salvo al escribir).
+pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) {
+    const SIDE: f32 = 12.0;
+    let edit = egui::TextEdit::singleline(value)
+        .hint_text(hint)
+        .vertical_align(egui::Align::Center)
+        .margin(Vec2::new(SIDE, 4.0));
+    let resp = ui.add_sized([width, CONTROL_H], edit);
+    let font = FontId::new(SIZE_BODY, egui::FontFamily::Proportional);
+    let inside = resp.rect.shrink2(Vec2::new(SIDE, 2.0));
+    let hovered = (resp.hovered() || resp.is_tooltip_open()) && !resp.has_focus();
+    let text = ui.painter().layout_no_wrap(if hovered { value.clone() } else { String::new() }, font, colors().text);
+    let over = text.size().x - inside.width();
+    if let Some(dx) = slide_by(ui, resp.id, hovered && over > 0.0, over) {
+        let painter = ui.painter().with_clip_rect(inside.intersect(ui.clip_rect()));
+        painter.rect_filled(inside, 0.0, colors().field);
+        painter.galley(egui::pos2(inside.left() - dx, inside.center().y - text.size().y / 2.0), text, colors().text);
+        full_text(resp, value);
+    }
+}
+
+/// Opción de `choices`: valor, icono, nombre y explicación.
+pub type Choice<'a, T> = (T, &'a str, &'a str, &'a str);
+
+/// Tarjetas para elegir una opción, con su explicación. Si no caben en fila, en columna.
+pub fn choices<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[Choice<T>],
+    enabled: impl Fn(T) -> bool,
+) -> Vec<egui::Response> {
+    const GAP_X: f32 = 8.0;
+    const TEXT_X: f32 = 44.0;
+    let n = options.len().max(1) as f32;
+    let row_w = (ui.available_width() - GAP_X * (n - 1.0)) / n;
+    let in_row = row_w >= 180.0;
+    let width = if in_row { row_w } else { ui.available_width() };
+    let body = |size| FontId::new(size, egui::FontFamily::Proportional);
+    // Todas del mismo alto: el de la explicación más larga.
+    let details: Vec<_> = options
+        .iter()
+        .map(|o| ui.painter().layout(o.3.to_owned(), body(SIZE_SMALL), Color32::PLACEHOLDER, width - TEXT_X - 10.0))
+        .collect();
+    let height = details.iter().map(|g| g.size().y).fold(0.0, f32::max) + 45.0;
+    let mut out = Vec::new();
+    let draw = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP_X);
+        for ((v, icon, name, _), detail) in options.iter().zip(details) {
+            let (on, usable) = (*value == *v, enabled(*v));
+            let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, usable, on, *name));
+            let (fill, edge) = if on {
+                (colors().selected, colors().accent)
+            } else if usable && resp.hovered() {
+                (colors().control_hover, colors().text_weak)
+            } else {
+                (colors().control, colors().border)
+            };
+            let edge = if resp.has_focus() { colors().teal } else { edge };
+            let fade = |c: Color32| if usable { c } else { c.gamma_multiply(0.5) };
+            let p = ui.painter();
+            p.rect(rect, Rounding::same(RADIUS), fade(fill), Stroke::new(1.0_f32, fade(edge)));
+            let at = rect.min + Vec2::new(TEXT_X, 11.0);
+            p.text(rect.min + Vec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, icon, body(ICON_BIG), fade(colors().teal));
+            p.text(at, egui::Align2::LEFT_TOP, name, body(SIZE_BODY), fade(colors().text));
+            let weak = if on { colors().text } else { colors().text_weak };
+            p.galley(at + Vec2::new(0.0, 23.0), detail, fade(weak));
+            if resp.clicked() {
+                *value = *v;
+            }
+            out.push(resp);
+        }
+    };
+    if in_row {
+        ui.horizontal(draw);
+    } else {
+        ui.vertical(draw);
+    }
+    out
+}
+
+/// Opciones unidas en una sola barra que llena el ancho.
+pub fn joined<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+    enabled: impl Fn(T) -> bool,
+) -> Vec<egui::Response> {
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_H), egui::Sense::hover());
+    ui.painter().rect(bar, Rounding::same(RADIUS), colors().field, Stroke::new(1.0_f32, colors().border));
+    let inner = bar.shrink(3.0);
+    let width = inner.width() / options.len().max(1) as f32;
+    let mut out = Vec::new();
+    for (i, (v, label)) in options.iter().enumerate() {
+        let left = inner.left() + width * i as f32;
+        let rect = egui::Rect::from_min_size(egui::pos2(left, inner.top()), Vec2::new(width, inner.height()));
+        let (on, usable) = (*value == *v, enabled(*v));
+        let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
+        let resp = ui.interact(rect, ui.id().with(("joined", i)), sense);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, usable, on, *label));
+        let (fill, edge) = if on {
+            (colors().selected, colors().accent)
+        } else if usable && resp.hovered() {
+            (colors().control, Color32::TRANSPARENT)
+        } else {
+            (Color32::TRANSPARENT, Color32::TRANSPARENT)
+        };
+        let edge = if resp.has_focus() { colors().teal } else { edge };
+        ui.painter().rect(rect, Rounding::same(RADIUS - 2.0), fill, Stroke::new(1.0_f32, edge));
+        let color = if on || resp.hovered() && usable { colors().text } else { colors().text_weak };
+        let color = if usable { color } else { color.gamma_multiply(0.5) };
+        let font = FontId::new(SIZE_BODY, egui::FontFamily::Proportional);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
+        if resp.clicked() {
+            *value = *v;
+        }
+        out.push(resp);
+    }
+    out
+}
+
+/// Tarjeta centrada para elegir entre dos cosas: icono, nombre y explicación.
+/// `color`: el de la elegida (borde e icono).
+pub fn big_choice(ui: &mut egui::Ui, on: bool, color: Color32, texts: (&str, &str, &str), width: f32) -> egui::Response {
+    let (icon, name, detail) = texts;
+    let c = colors();
+    let font = |size| FontId::new(size, egui::FontFamily::Proportional);
+    let weak = if on { c.text } else { c.text_weak };
+    let detail = ui.painter().layout(detail.to_owned(), font(SIZE_SMALL), weak, width - 2.0 * PAD);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 84.0 + detail.size().y), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+    let (fill, edge) = if on {
+        (mix(c.surface, color, 0.2), color)
+    } else if resp.hovered() {
+        (c.control_hover, c.text_weak)
+    } else {
+        (c.control, c.border)
+    };
+    let edge = if resp.has_focus() { c.teal } else { edge };
+    let p = ui.painter();
+    p.rect(rect, Rounding::same(RADIUS), fill, Stroke::new(1.0_f32, edge));
+    let at = |dy: f32| rect.center_top() + Vec2::new(0.0, dy);
+    p.text(at(27.0), egui::Align2::CENTER_CENTER, icon, font(ICON_BIG), if on { c.text } else { c.text_weak });
+    p.text(at(56.0), egui::Align2::CENTER_CENTER, name, strong_font(SIZE_BODY), c.text);
+    p.galley(at(70.0) - Vec2::new(detail.size().x / 2.0, 0.0), detail, weak);
+    resp
+}
+
+/// `a` con una parte (0.0 a 1.0) de `b`.
+pub fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
+    let f = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Interruptor. Solo dibuja `on`: quien lo usa decide qué pasa al pulsarlo.
+pub fn switch(ui: &mut egui::Ui, on: bool, name: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
+    let c = colors();
+    let t = ui.ctx().animate_bool(resp.id, on);
+    let edge = if resp.has_focus() { c.teal } else if resp.hovered() { c.text_weak } else { c.border };
+    let p = ui.painter();
+    p.rect(rect, Rounding::same(12.0), mix(c.field, c.warn, t), Stroke::new(1.0_f32, edge));
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    p.circle_filled(egui::pos2(x, rect.center().y), 7.5, mix(c.text_weak, c.surface, t));
+    resp
+}
+
+/// Dibuja dentro de un hueco ya reservado, sin mover lo que viene después.
+pub fn inside<R>(ui: &mut egui::Ui, rect: egui::Rect, layout: egui::Layout, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)))
+}
+
+/// Una fila centrada a lo ancho (p. ej. dos botones).
+pub fn centered_row(ui: &mut egui::Ui, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) {
+    // El ancho no se sabe hasta dibujarla: se guarda y se repite el fotograma.
+    let id = ui.id().with(id);
+    let known = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let space = ((ui.available_width() - known) / 2.0).max(0.0);
+    let measured = ui
+        .horizontal(|ui| {
+            ui.add_space(space);
+            ui.scope(|ui| ui.horizontal(add).response.rect.width()).inner
+        })
+        .inner;
+    if (measured - known).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_discard("ancho de la fila");
+    }
 }
 
 /// Un botón que borra algo o es peligroso.
 pub fn danger(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(ERROR))
+    egui::Button::new(RichText::new(text.into()).color(colors().error))
 }
 
-/// Pestaña de arriba: texto grande; la activa va subrayada en turquesa.
-pub fn tab(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
-    let color = if selected { TEXT } else { TEXT_WEAK };
-    let resp = ui.add(
-        egui::Button::new(RichText::new(text).size(SIZE_BIG).color(color))
-            .frame(false)
-            .min_size(Vec2::new(0.0, CONTROL_H + 6.0)),
-    );
-    let r = resp.rect;
-    if selected {
-        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(2.5_f32, TEAL));
-    } else if resp.hovered() {
-        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.5_f32, BORDER));
+
+/// Color según lo lleno que esté un disco: bien, a partir del 70 % cuidado y del 90 % lleno.
+pub fn level(used: f32) -> Color32 {
+    if used >= 0.9 {
+        colors().error
+    } else if used >= 0.7 {
+        colors().warn
+    } else {
+        colors().teal
     }
-    resp
 }
 
-/// Selector de opciones pegadas (como «Mover y enlazar | Solo enlazar»).
+/// Barrita de espacio de un disco: tramos seguidos (parte de 0.0 a 1.0 y color).
+pub fn meter(ui: &mut egui::Ui, parts: &[(f32, Color32)]) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+    let r = Rounding::same(3.0);
+    ui.painter().rect_filled(rect, r, colors().border);
+    let mut x = rect.left();
+    for (part, color) in parts {
+        let end = (x + rect.width() * part.max(0.0)).min(rect.right());
+        let piece = egui::Rect::from_x_y_ranges(x..=end, rect.y_range());
+        ui.painter().rect_filled(piece, r, *color);
+        x = end;
+    }
+}
+
+/// Selector: un botón por opción, con la elegida en azul.
 /// `enabled` decide cuáles se pueden elegir; devuelve la respuesta de cada una.
 pub fn segmented<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
@@ -188,13 +706,12 @@ pub fn segmented<T: PartialEq + Copy>(
 ) -> Vec<egui::Response> {
     let mut out = Vec::new();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
         for (v, label) in options {
             let on = *value == *v;
-            let text = RichText::new(*label).color(if on { TEXT } else { TEXT_WEAK });
+            let text = RichText::new(*label).color(colors().text);
             let button = egui::Button::new(text)
-                .fill(if on { SELECTED } else { CONTROL })
-                .stroke(Stroke::new(1.0_f32, if on { ACCENT } else { BORDER }))
+                .fill(if on { colors().selected } else { colors().control })
+                .stroke(Stroke::new(1.0_f32, if on { colors().accent } else { colors().border }))
                 .min_size(Vec2::new(0.0, CONTROL_H));
             let resp = ui.add_enabled(enabled(*v), button);
             if resp.clicked() {
@@ -208,12 +725,12 @@ pub fn segmented<T: PartialEq + Copy>(
 
 /// Tarjeta: recuadro con título opcional para agrupar.
 pub fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    card_frame(BORDER)
+    card_frame(colors().border)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(title) = title {
-                ui.label(RichText::new(title).size(SIZE_BIG).strong().color(TEXT));
-                ui.add_space(2.0);
+                ui.label(RichText::new(title).font(strong_font(SIZE_BODY)).color(colors().text));
+                ui.add_space(4.0);
             }
             add(ui)
         })
@@ -223,22 +740,70 @@ pub fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egu
 /// Marco de tarjeta con un borde de color (p. ej. rojo para lo peligroso).
 pub fn card_frame(border: Color32) -> egui::Frame {
     egui::Frame::none()
-        .fill(SURFACE)
+        .fill(colors().surface)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(RADIUS + 2.0))
-        .inner_margin(Margin::same(14.0))
+        .rounding(Rounding::same(CARD_RADIUS))
+        .inner_margin(Margin::same(PAD))
 }
 
-/// Título de pantalla con una línea de ayuda debajo.
-pub fn header(ui: &mut egui::Ui, title: &str, help_text: &str) {
-    ui.label(RichText::new(title).size(SIZE_TITLE).strong().color(TEXT));
-    help(ui, help_text);
-    ui.add_space(GAP - 4.0);
+/// Encabezado de página: título, lo que vaya a su derecha y una línea de ayuda (o "").
+/// Todas las páginas lo usan, para que el contenido empiece con el mismo aire.
+pub fn header(ui: &mut egui::Ui, title: &str, help_text: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.label(self::title(title));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+        });
+        if !help_text.is_empty() {
+            help(ui, help_text);
+        }
+    });
+    // Sin ayuda, la fila del título ya trae aire por debajo.
+    ui.add_space(if help_text.is_empty() { GAP - 8.0 } else { GAP - 4.0 });
+}
+
+/// Filas de un formulario, con aire entre ellas.
+pub fn form(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = FORM_GAP;
+        add(ui);
+    });
+}
+
+/// Contenido con desplazamiento dentro de `rect`, sin aire entre filas. La barrita sale en
+/// el margen, a la derecha, solo si no cabe todo.
+pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) {
+    inside(ui, rect.with_max_x(rect.right() + 7.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let sp = ui.spacing_mut();
+        sp.item_spacing.y = 0.0;
+        sp.scroll = egui::style::ScrollStyle {
+            bar_width: 5.0,
+            floating_width: 4.0,
+            floating_allocated_width: 0.0,
+            bar_inner_margin: 0.0,
+            bar_outer_margin: 1.0,
+            dormant_handle_opacity: 0.6,
+            ..egui::style::ScrollStyle::floating()
+        };
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
+            ui.set_max_width(rect.width());
+            add(ui);
+        });
+    });
+}
+
+/// Línea fina entre filas, con el mismo aire arriba y abajo.
+pub fn divider(ui: &mut egui::Ui) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add(egui::Separator::default().spacing(16.0));
+    });
 }
 
 /// Texto de ayuda (pequeño y gris).
 pub fn help(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(SIZE_SMALL).color(TEXT_WEAK)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(SIZE_SMALL).color(colors().text_weak)).wrap());
 }
 
 /// Mensaje de estado (verde, ámbar o rojo) que se parte en varias líneas.
@@ -246,36 +811,225 @@ pub fn status(ui: &mut egui::Ui, color: Color32, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
 }
 
-/// Marco de la barra de pestañas y de los avisos de arriba.
+
+/// Marco de los avisos de arriba.
 pub fn bar_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .inner_margin(Margin::symmetric(16.0, 6.0))
+        .fill(colors().surface)
+        .stroke(Stroke::new(1.0_f32, colors().border))
+        .inner_margin(Margin::symmetric(16.0, 8.0))
 }
 
 /// Marco del contenido de cada pestaña.
 pub fn page_frame() -> egui::Frame {
-    egui::Frame::none().fill(BG).inner_margin(Margin::symmetric(22.0, 16.0))
+    egui::Frame::none().fill(colors().bg).inner_margin(Margin { top: 16.0, ..Margin::same(24.0) })
+}
+
+/// Ancho máximo de los formularios: más anchos cuesta seguirlos con la vista.
+const PAGE_MAX: f32 = 1100.0;
+
+/// Contenido centrado y sin pasar de `PAGE_MAX`.
+pub fn centered<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let all = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_center_size(all.center(), Vec2::new(all.width().min(PAGE_MAX), all.height()));
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), add).inner
+}
+
+/// Lo que `middle` recuerda entre fotogramas.
+#[derive(Clone, Copy)]
+struct Middle {
+    key: egui::Id,
+    top: f32,
+    /// Fotogramas que faltan para dar por buena la medida.
+    settle: u8,
+}
+
+/// Alto que quedó escondido en `above_buttons` (hay que desplazarse para verlo).
+fn hidden_id() -> egui::Id {
+    egui::Id::new("page_hidden")
+}
+pub fn set_hidden(ui: &egui::Ui, height: f32) {
+    ui.data_mut(|d| d.insert_temp(hidden_id(), height));
+}
+
+/// Página corta: su contenido va algo por encima del centro. Solo se recoloca al
+/// cambiar `key` o el tamaño de la ventana; si el contenido crece, crece hacia abajo.
+pub fn middle<R>(ui: &mut egui::Ui, key: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = egui::Id::new("page_middle");
+    let all = ui.available_size();
+    let key = egui::Id::new((key, all.x.round() as i32, all.y.round() as i32));
+    let known = ui.data(|d| d.get_temp::<Middle>(id)).filter(|m| m.key == key);
+    let mut m = known.unwrap_or(Middle { key, top: 0.0, settle: 4 });
+    set_hidden(ui, 0.0);
+    ui.add_space(m.top);
+    let out = ui.scope(add);
+    let hidden = ui.data(|d| d.get_temp::<f32>(hidden_id())).unwrap_or(0.0);
+    let room = (all.y - out.response.rect.height() - hidden).max(0.0);
+    let top = if m.settle > 0 { room * 0.4 } else { m.top.min(room) };
+    if m.settle > 0 {
+        m.settle -= 1;
+        ui.ctx().request_repaint();
+    }
+    if (top - m.top).abs() > 0.5 {
+        ui.ctx().request_discard("sitio de la página");
+    }
+    m.top = top;
+    ui.data_mut(|d| d.insert_temp(id, m));
+    out.inner
 }
 
 /// Barra de progreso con los colores de la app.
 pub fn progress(fraction: f32, text: String) -> egui::ProgressBar {
     egui::ProgressBar::new(fraction)
-        .fill(TEAL.gamma_multiply(0.75))
+        .fill(colors().teal.gamma_multiply(0.75))
         .rounding(Rounding::same(RADIUS))
-        .text(RichText::new(text).color(TEXT))
+        .text(RichText::new(text).color(colors().text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Contraste según WCAG (4.5 = texto normal legible).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_waits_then_slides_to_its_end() {
+        assert_eq!(slide_offset(0.2, 200.0), 0.0);
+        assert!((slide_offset(1.35, 200.0) - 90.0).abs() < 0.01);
+        assert_eq!(slide_offset(60.0, 200.0), 200.0);
+    }
+
+    /// Dibuja `add` en una ventana estrecha con el ratón encima y dice por dónde
+    /// empieza el texto en cada momento.
+    fn text_left(add: impl FnMut(&mut egui::Ui), mouse: bool, times: &[f64]) -> Vec<f32> {
+        // El recuadro con el texto completo sale más abajo: no cuenta.
+        let line = |all: Vec<egui::Pos2>| all.iter().filter(|p| p.y < 24.0).fold(f32::INFINITY, |x, p| x.min(p.x));
+        texts(add, mouse, times).into_iter().map(line).collect()
+    }
+
+    /// Dónde está cada texto dibujado, en cada momento.
+    fn texts(mut add: impl FnMut(&mut egui::Ui), mouse: bool, times: &[f64]) -> Vec<Vec<egui::Pos2>> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 100.0));
+        let mut out = Vec::new();
+        for time in times {
+            let at = egui::pos2(60.0, 20.0);
+            let events = if mouse { vec![egui::Event::PointerMoved(at)] } else { Vec::new() };
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(*time), events, ..Default::default() };
+            let drawn = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| add(ui));
+            });
+            let places = drawn.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.pos),
+                _ => None,
+            });
+            out.push(places.collect());
+        }
+        out
+    }
+
+    #[test]
+    fn a_cut_text_is_shown_whole_under_a_still_mouse() {
+        let long = r"D:\Una carpeta\Con un nombre larguísimo\Que no cabe en la ventana";
+        let mut path = long.to_owned();
+        let times = [0.0, 0.1, 0.2, 1.5, 3.0, 3.1];
+        // Textos de más respecto a cuando el ratón no está encima.
+        let extra = |with: Vec<Vec<egui::Pos2>>, without: Vec<Vec<egui::Pos2>>| with[5].len() - without[5].len();
+        assert_eq!(extra(texts(|ui| _ = slide(ui, long), true, &times), texts(|ui| _ = slide(ui, long), false, &times)), 1);
+        assert_eq!(texts(|ui| _ = slide(ui, "Corto"), true, &times)[5].len(), 1, "si cabe, no sale");
+        assert_eq!(texts(|ui| slide_quiet(ui, long), true, &times)[5].len(), 1);
+        let below = |all: Vec<Vec<egui::Pos2>>| all[5].iter().filter(|p| p.y >= 24.0).count();
+        assert_eq!(below(texts(|ui| path_field(ui, &mut path, "", 150.0), true, &times)), 1);
+        assert_eq!(below(texts(|ui| path_field(ui, &mut path, "", 150.0), false, &times)), 0);
+    }
+
+    #[test]
+    fn long_text_slides_only_under_the_mouse() {
+        let long = r"D:\Una carpeta\Con un nombre larguísimo\Que no cabe en la ventana";
+        let mut path = long.to_owned();
+        let times = [0.0, 0.1, 0.2, 1.5, 60.0, 61.0];
+        let check = |x: Vec<f32>, what: &str| {
+            assert_eq!(x[1], x[2], "{what}: espera un momento");
+            assert!(x[3] < x[1] - 50.0 && x[4] < x[3], "{what}: avanza {x:?}");
+            assert_eq!(x[4], x[5], "{what}: se queda al final");
+        };
+        check(text_left(|ui| _ = slide(ui, long), true, &times), "texto");
+        check(text_left(|ui| path_field(ui, &mut path, "", 150.0), true, &times), "campo");
+        let still = text_left(|ui| _ = slide(ui, long), false, &times);
+        assert!(still.iter().all(|x| *x == still[0]));
+        let short = text_left(|ui| _ = slide(ui, "Corto"), true, &times);
+        assert!(short.iter().all(|x| *x == short[0]));
+    }
+
+    #[test]
+    fn every_palette_is_readable() {
+        for (i, p) in PALETTES.iter().enumerate() {
+            for (name, text) in [("text", p.text), ("weak", p.text_weak), ("teal", p.teal), ("ok", p.ok), ("warn", p.warn), ("error", p.error)] {
+                for (on, back) in [("bg", p.bg), ("surface", p.surface)] {
+                    let c = contrast(text, back);
+                    assert!(c >= 4.5, "paleta {i}: {name} sobre {on} = {c:.2}");
+                }
+            }
+            assert!(contrast(p.text, p.control) >= 4.5 && contrast(p.text, p.selected) >= 4.5, "paleta {i}: botones");
+            assert!(contrast(Color32::WHITE, p.accent) >= 4.5, "paleta {i}: botón principal");
+        }
+    }
+
     #[test]
     fn scale_steps_and_limits() {
-        assert_eq!(clamp_scale(0.9), 0.9);
-        assert_eq!(clamp_scale(0.93), 0.95);
+        assert_eq!([SCALE_MIN, SCALE_DEFAULT, SCALE_MAX].map(percent), [50.0, 100.0, 200.0]);
+        assert_eq!([SCALE_MIN, SCALE_MAX].map(percent), [50.0, 200.0]);
+        assert_eq!(clamp_scale(0.9), SCALE_DEFAULT);
+        // Los tamaños guardados por versiones anteriores siguen casi iguales.
+        assert_eq!([0.7, 0.8, 1.0].map(|z| percent(clamp_scale(z))), [80.0, 90.0, 110.0]);
+        assert_eq!(percent(from_percent(133.0)), 135.0);
         assert_eq!(clamp_scale(0.1), SCALE_MIN);
         assert_eq!(clamp_scale(5.0), SCALE_MAX);
+        // 4K al 150 %, 1080p al 100 % y al 150 %, y un portátil pequeño.
+        let fits = |x, y| percent(scale_that_fits(Vec2::new(x, y)));
+        assert_eq!(fits(2560.0, 1440.0), 200.0);
+        assert_eq!(fits(1920.0, 1080.0), 200.0);
+        assert_eq!(fits(1280.0, 720.0), 145.0);
+        assert_eq!(fits(1024.0, 600.0), 120.0);
+        assert_eq!(fits(800.0, 480.0), 100.0);
+    }
+
+    #[test]
+    fn drive_colors_follow_how_full_it_is() {
+        assert_eq!([0.2, 0.69, 0.7, 0.89, 0.9, 1.0].map(level), {
+            let c = colors();
+            [c.teal, c.teal, c.warn, c.warn, c.error, c.error]
+        });
+    }
+
+    /// Dónde empieza una página de `alto` en una ventana de 600, fotograma a fotograma.
+    #[test]
+    fn a_short_page_is_centered_and_grows_down() {
+        let ctx = egui::Context::default();
+        let top_with = |height: f32, key: u8| {
+            let mut top = 0.0;
+            for _ in 0..6 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 600.0));
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                        top = middle(ui, key, |ui| ui.allocate_space(Vec2::new(100.0, height)).1.top());
+                    });
+                });
+            }
+            top.round()
+        };
+        assert_eq!(top_with(200.0, 0), 160.0);
+        assert_eq!(top_with(300.0, 0), 160.0, "crece hacia abajo");
+        assert_eq!(top_with(500.0, 0), 100.0, "sube lo justo para caber");
+        assert_eq!(top_with(200.0, 1), 160.0, "otra página se vuelve a centrar");
+        assert_eq!(top_with(900.0, 2), 0.0);
     }
 }

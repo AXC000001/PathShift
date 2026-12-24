@@ -1,14 +1,20 @@
+pub mod busy;
 pub mod copier;
+pub mod data_dir;
 pub mod detector;
 pub mod health;
 pub mod i18n;
+pub mod instance;
+pub mod interface;
 pub mod journal;
 pub mod mover;
 pub mod preflight;
 pub mod safe_fs;
 pub mod scan;
 pub mod settings;
+pub mod shell_menu;
 pub mod symlink;
+pub mod update;
 pub mod volume;
 
 use std::fmt;
@@ -36,7 +42,7 @@ impl LinkKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            LinkKind::Symlink => "⭐ Symlink",
+            LinkKind::Symlink => "Symlink",
             LinkKind::Junction => "Junction",
             LinkKind::Hardlink => "Hardlink",
         }
@@ -51,20 +57,37 @@ impl LinkKind {
         }
     }
 
-    pub fn tooltip(self) -> &'static str {
+    /// Para qué sirve, en pocas palabras.
+    pub fn summary(self) -> &'static str {
+        use i18n::t;
         match self {
-            LinkKind::Symlink => {
+            LinkKind::Symlink => t("Flexible; puede pedir permiso", "Flexible; may need permission"),
+            LinkKind::Junction => t("La recomendada para carpetas", "Recommended for folders"),
+            LinkKind::Hardlink => t("Solo archivos del mismo disco", "Only files on the same drive"),
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        use i18n::t;
+        match self {
+            LinkKind::Symlink => t(
                 "Enlace simbólico: funciona con archivos y carpetas, incluso en otro disco.\n\
-                 Requiere Developer Mode activo o ejecutar como administrador."
-            }
-            LinkKind::Junction => {
+                 Requiere el Modo de desarrollador o abrir PathShift como administrador.",
+                "Symbolic link: works with files and folders, even on another drive.\n\
+                 Needs Developer Mode or running PathShift as administrator.",
+            ),
+            LinkKind::Junction => t(
                 "Junction: solo carpetas, puede apuntar a otro disco local.\n\
-                 No requiere permisos especiales."
-            }
-            LinkKind::Hardlink => {
+                 No requiere permisos especiales.",
+                "Junction: folders only, can point to another local drive.\n\
+                 Needs no special permissions.",
+            ),
+            LinkKind::Hardlink => t(
                 "Hardlink: solo archivos y en el mismo disco.\n\
-                 No requiere permisos especiales."
-            }
+                 No requiere permisos especiales.",
+                "Hardlink: files only and on the same drive.\n\
+                 Needs no special permissions.",
+            ),
         }
     }
 }

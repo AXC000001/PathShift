@@ -3,28 +3,33 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::move_link::{self, MoveState};
-use super::{theme, GREEN, RED, YELLOW};
+use super::move_visual::{self, Trip};
+use super::shortcuts::{drop_on, Side};
+use super::taskbar::Progress;
+use super::{theme, green, red, yellow};
 use crate::app::SharedJournal;
-use crate::core::settings::Settings;
+use crate::core::preflight::SpaceForecast;
+use crate::core::settings::{MoveView, Settings};
+use crate::core::volume::Disk;
 use crate::core::i18n::t;
 use crate::core::{self, detector, LinkError, LinkKind};
 use crate::tr;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    #[default]
-    MoveAndLink,
-    LinkOnly,
-}
-
 #[derive(Default)]
 pub struct CreateLinkState {
-    mode: Mode,
     move_state: MoveState,
     link_only: LinkOnlyState,
 }
 
 impl CreateLinkState {
+    pub fn poll(&mut self) {
+        self.move_state.poll();
+    }
+
+    pub fn progress(&self) -> Option<Progress> {
+        self.move_state.progress()
+    }
+
     /// Hay una operación en curso que no debe interrumpirse.
     pub fn is_busy(&self) -> bool {
         self.move_state.is_running()
@@ -36,12 +41,28 @@ impl CreateLinkState {
         self.link_only.status = None;
     }
 
-    /// Carpeta soltada sobre la ventana: abre «Mover y enlazar» con ella como origen.
+    /// Carpeta soltada sobre la ventana: pasa a ser la carpeta a mover.
     pub fn drop_folder(&mut self, path: &Path) {
         if !self.is_busy() {
-            self.mode = Mode::MoveAndLink;
             self.move_state.drop_source(path);
         }
+    }
+
+    /// Lo que cambiará el espacio de los discos, según la última simulación.
+    pub fn forecast(&self) -> Option<&SpaceForecast> {
+        self.move_state.forecast()
+    }
+
+    /// Un atajo usado en «Mover carpeta».
+    pub fn move_shortcut(&mut self, side: Side, path: &Path) {
+        if !self.is_busy() {
+            self.move_state.use_shortcut(side, path);
+        }
+    }
+
+    /// Un atajo usado en «Solo enlazar».
+    pub fn link_shortcut(&mut self, side: Side, path: &Path) {
+        self.link_only.use_shortcut(side, path);
     }
 
     /// Aplica el tipo de enlace por defecto (al abrir o al cambiarlo en Configuración).
@@ -50,50 +71,71 @@ impl CreateLinkState {
     }
 }
 
-pub fn show(
+/// Página «Mover carpeta», con el selector de vista (`view`) en el título.
+pub fn show_move(
     ui: &mut egui::Ui,
     st: &mut CreateLinkState,
     journal: Option<&SharedJournal>,
     cfg: &Settings,
+    disks: &[Disk],
+    view: &mut MoveView,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(t("Crear enlace", "Create link")).size(theme::SIZE_TITLE).strong().color(theme::TEXT));
-        ui.add_space(12.0);
-        // Con una copia en curso no se cambia de modo (la operación sigue en el otro).
-        let free = !st.is_busy();
-        let resp = theme::segmented(
-            ui,
-            &mut st.mode,
-            &[
-                (Mode::MoveAndLink, t("📦 Mover y enlazar", "📦 Move and link")),
-                (Mode::LinkOnly, t("🔗 Solo enlazar", "🔗 Link only")),
-            ],
-            |_| free,
-        );
-        resp[0].clone().on_hover_text(t("Mueve una carpeta a otro disco y deja un enlace en su lugar.", "Moves a folder to another drive and leaves a link in its place."));
-        resp[1].clone().on_hover_text(t("Crea un enlace hacia una carpeta que ya existe. No mueve nada.", "Creates a link to a folder that already exists. Nothing is moved."));
+    theme::middle(ui, ("move", *view), |ui| {
+        theme::header(ui, t("Mover una carpeta", "Move a folder"), "", |ui| view_switch(ui, view));
+        move_link::show(ui, &mut st.move_state, journal, cfg, disks, *view);
     });
-    ui.add_space(4.0);
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| match st.mode {
-            Mode::MoveAndLink => move_link::show(ui, &mut st.move_state, journal, cfg),
-            Mode::LinkOnly => show_link_only(ui, &mut st.link_only),
-        });
+}
+
+/// «Visual» o «Sencilla», a la derecha del título. Vale para las dos páginas.
+fn view_switch(ui: &mut egui::Ui, view: &mut MoveView) {
+    // Al revés: se dibuja de derecha a izquierda.
+    let options = [(MoveView::Simple, t("Sencilla", "Simple")), (MoveView::Visual, t("Visual", "Visual"))];
+    for resp in theme::segmented(ui, view, &options, |_| true) {
+        resp.on_hover_text(t(
+            "Cambia cómo se ven «Mover carpeta» y «Solo enlazar». Hacen lo mismo.",
+            "Changes how «Move folder» and «Link only» look. They do the same.",
+        ));
+    }
+}
+
+/// Contenido con desplazamiento que deja siempre a la vista los botones de debajo.
+pub(super) fn above_buttons<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let height = ui.available_height() - theme::CONTROL_H - theme::GAP - ui.spacing().item_spacing.y;
+    let out = egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(height).show(ui, add);
+    theme::set_hidden(ui, (out.content_size.y - out.inner_rect.height()).max(0.0));
+    ui.add_space(theme::GAP);
+    out.inner
+}
+
+/// Página «Solo enlazar».
+pub fn show_link_only(ui: &mut egui::Ui, st: &mut CreateLinkState, view: &mut MoveView) {
+    let help = t(
+        "Crea un enlace en una ruta nueva que apunta a una carpeta que ya existe. No mueve nada.",
+        "Creates a link at a new path that points to a folder that already exists. Nothing is moved.",
+    );
+    theme::middle(ui, ("link", *view), |ui| {
+        theme::header(ui, t("Solo enlazar", "Link only"), help, |ui| view_switch(ui, view));
+        link_only(ui, &mut st.link_only, *view);
+    });
 }
 
 // ---------- Widgets compartidos ----------
 
 /// Ancho de las etiquetas de la izquierda (rutas, tipo de enlace), para que todo quede alineado.
-const LABEL_W: f32 = 160.0;
+const LABEL_W: f32 = 136.0;
 
 /// Etiqueta de la columna izquierda, alineada a la izquierda y centrada en alto.
-fn label_cell(ui: &mut egui::Ui, text: &str) -> egui::Response {
+pub(super) fn label_cell(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    label_cell_sized(ui, text, theme::CONTROL_H)
+}
+
+/// Como `label_cell`, para filas más bajas.
+pub(super) fn label_cell_sized(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, height: f32) -> egui::Response {
     ui.allocate_ui_with_layout(
-        egui::vec2(LABEL_W, theme::CONTROL_H),
+        egui::vec2(LABEL_W, height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_size(egui::vec2(LABEL_W, theme::CONTROL_H));
+            ui.set_min_size(egui::vec2(LABEL_W, height));
             ui.label(text)
         },
     )
@@ -109,28 +151,35 @@ pub(super) fn path_row(
     value: &mut String,
     hint: &str,
 ) -> bool {
-    const BUTTON_W: f32 = 120.0;
+    const BUTTON_W: f32 = 104.0;
     ui.horizontal(|ui| {
         label_cell(ui, label).on_hover_text(help);
         // De derecha a izquierda: el botón primero y el campo llena lo que queda, así
         // todos los «Examinar» quedan alineados.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let browse = ui
-                .add_sized([BUTTON_W, theme::CONTROL_H], egui::Button::new(t("📂 Examinar…", "📂 Browse…")))
+                .add_sized([BUTTON_W, theme::CONTROL_H], egui::Button::new(t("Examinar", "Browse")))
                 .clicked();
             let field_w = ui.available_width().max(150.0);
-            ui.add_sized(
-                [field_w, theme::CONTROL_H],
-                egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .vertical_align(egui::Align::Center)
-                .margin(egui::vec2(8.0, 4.0)),
-            );
+            theme::path_field(ui, value, hint, field_w);
             browse
         })
         .inner
     })
     .inner
+}
+
+/// Como `path_row`, donde además se puede soltar un atajo: devuelve también su carpeta.
+pub(super) fn path_row_drop(
+    ui: &mut egui::Ui,
+    side: Side,
+    label: &str,
+    help: &str,
+    value: &mut String,
+    hint: &str,
+) -> (bool, Option<PathBuf>) {
+    let row = ui.scope(|ui| path_row(ui, label, help, value, hint));
+    (row.inner, drop_on(ui, row.response.rect.expand(4.0), side))
 }
 
 /// Última carpeta elegida en esta sesión (solo en memoria: al cerrar se olvida).
@@ -145,11 +194,40 @@ pub(super) fn pick_folder(title: &str, near: &str) -> Option<PathBuf> {
     if let Some(dir) = start_dir(near, last) {
         dialog = dialog.set_directory(dir);
     }
+    // Con dueña, el diálogo no se queda detrás de la ventana ni esta guarda clics.
+    if let Some(owner) = Owner::current() {
+        dialog = dialog.set_parent(&owner);
+    }
     let picked = dialog.pick_folder()?;
     if let Ok(mut g) = LAST_PICKED.lock() {
         *g = Some(picked.clone());
     }
     Some(picked)
+}
+
+/// La ventana de PathShift, como dueña de un diálogo.
+struct Owner(std::num::NonZeroIsize);
+
+impl Owner {
+    fn current() -> Option<Self> {
+        // SAFETY: solo pregunta por la ventana activa de este hilo.
+        let hwnd = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+        std::num::NonZeroIsize::new(hwnd as isize).map(Self)
+    }
+}
+
+impl raw_window_handle::HasWindowHandle for Owner {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let raw = raw_window_handle::Win32WindowHandle::new(self.0);
+        // SAFETY: es la ventana de la app, que sigue abierta mientras dura el diálogo.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw.into()) })
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for Owner {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Ok(raw_window_handle::DisplayHandle::windows())
+    }
 }
 
 fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {
@@ -189,26 +267,42 @@ pub(super) fn kind_selector(
     kind: &mut LinkKind,
     enabled: impl Fn(LinkKind) -> bool,
 ) {
-    ui.horizontal(|ui| {
-        label_cell(ui, t("Tipo de enlace:", "Link type:"));
-        let options: Vec<(LinkKind, &str)> = LinkKind::ALL.iter().map(|k| (*k, k.label())).collect();
-        let resps = theme::segmented(ui, kind, &options, &enabled);
-        for (k, resp) in LinkKind::ALL.iter().zip(resps) {
-            resp.on_hover_text(k.tooltip())
-                .on_disabled_hover_text(tr!("{}\n\n(Próximamente)", "{}\n\n(Coming soon)", k.tooltip()));
-        }
+    // Más juntos que las filas del formulario: la explicación es de la barra.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            label_cell(ui, t("Tipo de enlace", "Link type"));
+            let options: Vec<(LinkKind, &str)> = LinkKind::ALL.iter().map(|k| (*k, k.label())).collect();
+            kind_choices(theme::joined(ui, kind, &options, &enabled));
+        });
+        ui.spacing_mut().interact_size.y = 0.0; // si no, la fila mide como un botón
+        ui.horizontal(|ui| {
+            ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+            theme::help(ui, kind.summary());
+        });
     });
     symlink_hint(ui, *kind);
+}
+
+/// Ayuda de cada tipo de enlace al pasar el ratón.
+pub(super) fn kind_choices(resps: Vec<egui::Response>) {
+    for (k, resp) in LinkKind::ALL.iter().zip(resps) {
+        if resp.sense.click {
+            resp.on_hover_text(k.tooltip());
+        } else {
+            resp.on_hover_text(tr!("{}\n\n(No disponible aquí)", "{}\n\n(Not available here)", k.tooltip()));
+        }
+    }
 }
 
 /// Aviso si se eligió Symlink pero este proceso no puede crearlos.
 pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
     if kind == LinkKind::Symlink && !detector::can_create_symlinks() {
         ui.colored_label(
-            YELLOW,
-            t("⚠ Para usar Symlink activa el Modo de desarrollador (Configuración) o cierra \
+            yellow(),
+            t("\u{E4E0} Para usar Symlink activa el Modo de desarrollador (Configuración) o cierra \
              PathShift y ábrelo con clic derecho > «Ejecutar como administrador». \
-             Junction funciona sin nada de eso.", "⚠ To use Symlink turn on Developer Mode (Settings) or close \
+             Junction funciona sin nada de eso.", "\u{E4E0} To use Symlink turn on Developer Mode (Settings) or close \
              PathShift and open it with right click > «Run as administrator». \
              Junction works without any of that."),
         );
@@ -229,64 +323,153 @@ struct LinkOnlyState {
     created_link: Option<PathBuf>,
 }
 
-fn show_link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
-    theme::help(ui, t("Crea un enlace en una ruta nueva que apunta a una carpeta que ya existe. No mueve nada.", "Creates a link at a new path that points to a folder that already exists. Nothing is moved."));
-    ui.add_space(theme::GAP);
-    theme::card(ui, None, |ui| link_only_fields(ui, st));
+impl LinkOnlyState {
+    /// Elige la carpeta padre del enlace y le añade el nombre de la carpeta real.
+    fn pick_link(&mut self) {
+        if let Some(parent) = pick_folder(t("Carpeta donde se creará el enlace", "Folder where the link will be created"), &self.link_path) {
+            self.link_in(&parent);
+        }
+    }
+
+    fn link_in(&mut self, parent: &Path) {
+        let name = Path::new(self.target_path.trim())
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        self.link_path = parent.join(name).display().to_string();
+    }
+
+    /// `near`: dónde se abre «Examinar».
+    fn pick_target(&mut self, near: &str) {
+        if let Some(p) = pick_folder(t("Carpeta real (existente)", "Real folder (existing)"), near) {
+            self.target_path = p.display().to_string();
+        }
+    }
+
+    /// «Desde» dice dónde poner el enlace; en «Hacia» se elige la carpeta real.
+    fn use_shortcut(&mut self, side: Side, path: &Path) {
+        self.status = None;
+        match side {
+            Side::From => self.link_in(path),
+            Side::To => self.pick_target(&path.display().to_string()),
+        }
+    }
+
+    /// El enlace que se ve en los campos es el que se acaba de crear.
+    fn just_created(&self) -> bool {
+        self.created_link.as_deref().is_some_and(|p| p == Path::new(self.link_path.trim()))
+    }
+}
+
+fn link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState, view: MoveView) {
+    above_buttons(ui, |ui| {
+        match view {
+            MoveView::Simple => {
+                theme::card(ui, None, |ui| theme::form(ui, |ui| link_only_fields(ui, st)));
+                ui.add_space(theme::GAP);
+                theme::card(ui, None, |ui| kind_selector(ui, &mut st.kind, |k| k == LinkKind::Symlink));
+            }
+            MoveView::Visual => link_only_visual(ui, st),
+        }
+        if let Some((color, text)) = &st.status {
+            ui.add_space(theme::GAP);
+            theme::card(ui, None, |ui| theme::status(ui, *color, text));
+        }
+    });
     link_only_actions(ui, st);
 }
 
-/// Rutas y tipo de enlace de «Solo enlazar».
-fn link_only_fields(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
-    if path_row(
+/// Dónde estará el enlace > a qué carpeta lleva.
+fn link_only_visual(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
+    use egui_phosphor::regular as icon;
+    let (link, target) = (PathBuf::from(st.link_path.trim()), PathBuf::from(st.target_path.trim()));
+    let trip = if st.just_created() { Trip::Done } else { Trip::Idle };
+    let inside = |p: &Path, empty: &str| match p.parent().filter(|_| p.file_name().is_some()) {
+        Some(parent) => tr!("Dentro de {}", "Inside {}", parent.display()),
+        None => empty.to_owned(),
+    };
+    let (mut pick_link, mut pick_target) = (false, false);
+    let (left, right) = move_visual::pair(
         ui,
-        t("Enlace nuevo:", "New link:"),
+        trip,
+        |ui| {
+            let detail = inside(&link, t("Una ruta que aún no exista", "A path that does not exist yet"));
+            move_visual::title(ui, t("El enlace estará en", "The link will be at"), icon::LINK, &link, t("Elige dónde", "Choose where"), &detail);
+            pick_link = move_visual::path_field(ui, &mut st.link_path, r"C:\Users\X\Juegos\MiJuego");
+        },
+        |ui| {
+            let detail = inside(&target, t("Una carpeta que ya tengas", "A folder you already have"));
+            move_visual::title(ui, t("Apunta a", "Points to"), icon::FOLDER, &target, t("Elige la carpeta", "Choose the folder"), &detail);
+            pick_target = move_visual::path_field(ui, &mut st.target_path, r"D:\Juegos\MiJuego");
+        },
+    );
+    if pick_link {
+        st.pick_link();
+    }
+    if pick_target {
+        st.pick_target(&st.target_path.clone());
+    }
+    for (rect, side) in [(left, Side::From), (right, Side::To)] {
+        if let Some(path) = drop_on(ui, rect, side) {
+            st.use_shortcut(side, &path);
+        }
+    }
+    if !st.just_created() {
+        link_path_hint(ui, &mut st.link_path, 0.0);
+    }
+    ui.add_space(theme::GAP);
+    move_visual::kind_card(ui, &mut st.kind, |k| k == LinkKind::Symlink);
+    symlink_hint(ui, st.kind);
+}
+
+/// Rutas de «Solo enlazar».
+fn link_only_fields(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
+    let (browse, dropped) = path_row_drop(
+        ui,
+        Side::From,
+        t("Enlace nuevo", "New link"),
         t("Ruta donde aparecerá el enlace. No debe existir todavía.\n\
          «Examinar» elige la carpeta padre y usa el nombre de la carpeta real.", "Path where the link will appear. It must not exist yet.\n\
          «Browse» picks the parent folder and uses the real folder's name."),
         &mut st.link_path,
         r"C:\Users\X\Juegos\MiJuego",
-    ) {
-        if let Some(parent) = pick_folder(t("Carpeta donde se creará el enlace", "Folder where the link will be created"), &st.link_path) {
-            let name = Path::new(st.target_path.trim())
-                .file_name()
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            st.link_path = parent.join(name).display().to_string();
-        }
+    );
+    if browse {
+        st.pick_link();
     }
-    let just_created = st
-        .created_link
-        .as_deref()
-        .is_some_and(|p| p == Path::new(st.link_path.trim()));
-    if !just_created {
-        link_path_hint(ui, &mut st.link_path);
+    if let Some(path) = dropped {
+        st.use_shortcut(Side::From, &path);
+    }
+    if !st.just_created() {
+        link_path_hint(ui, &mut st.link_path, LABEL_W + ui.spacing().item_spacing.x);
     }
 
-    ui.add_space(6.0);
-    if path_row(
+    let (browse, dropped) = path_row_drop(
         ui,
-        t("Carpeta real:", "Real folder:"),
+        Side::To,
+        t("Carpeta real", "Real folder"),
         t("Carpeta existente a la que apuntará el enlace.", "Existing folder the link will point to."),
         &mut st.target_path,
         r"D:\Juegos\MiJuego",
-    ) {
-        if let Some(p) = pick_folder(t("Carpeta real (existente)", "Real folder (existing)"), &st.target_path) {
-            st.target_path = p.display().to_string();
-        }
+    );
+    if browse {
+        st.pick_target(&st.target_path.clone());
     }
-
-    ui.add_space(12.0);
-    kind_selector(ui, &mut st.kind, |k| k == LinkKind::Symlink);
+    if let Some(path) = dropped {
+        st.use_shortcut(Side::To, &path);
+    }
 }
 
-/// Botón «Crear enlace» y su resultado.
+/// Botón «Crear enlace».
 fn link_only_actions(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
-    ui.add_space(theme::GAP);
     let ready = !st.link_path.trim().is_empty() && !st.target_path.trim().is_empty();
+    // `horizontal` limita el alto: si no, el botón se centra en toda la página.
     let clicked = ui
-        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled(ready, theme::primary(t("🔗 Crear enlace", "🔗 Create link"))).clicked()
+        .horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled(ready, theme::primary(t("Crear enlace", "Create link"))).clicked()
+            })
+            .inner
         })
         .inner;
     if clicked {
@@ -295,33 +478,29 @@ fn link_only_actions(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         st.status = Some(match core::create_link(st.kind, &link, &target) {
             Ok(()) => {
                 let msg = tr!(
-                    "✅ Enlace creado: {}  ->  {}", "✅ Link created: {}  ->  {}",
+                    "\u{E184} Enlace creado: {}  ->  {}", "\u{E184} Link created: {}  ->  {}",
                     link.display(),
                     target.display()
                 );
                 st.created_link = Some(link);
-                (GREEN, msg)
+                (green(), msg)
             }
-            Err(e @ LinkError::PrivilegeNotHeld) => (YELLOW, format!("⚠ {e}")),
-            Err(e) => (RED, format!("❌ Error: {e}")),
+            Err(e @ LinkError::PrivilegeNotHeld) => (yellow(), format!("\u{E4E0} {e}")),
+            Err(e) => (red(), format!("\u{E4F8} Error: {e}")),
         });
-    }
-
-    if let Some((color, text)) = &st.status {
-        ui.add_space(theme::GAP);
-        theme::status(ui, *color, text);
     }
 }
 
 /// Si la ruta del enlace ya existe, lo avisa al momento y ofrece un nombre libre.
-fn link_path_hint(ui: &mut egui::Ui, link_path: &mut String) {
+/// `indent`: para alinearlo con el campo.
+fn link_path_hint(ui: &mut egui::Ui, link_path: &mut String, indent: f32) {
     let path = PathBuf::from(link_path.trim());
     if path.as_os_str().is_empty() || std::fs::symlink_metadata(&path).is_err() {
         return;
     }
-    ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
-        ui.colored_label(YELLOW, t("⚠ Esa ruta ya existe. El enlace se crea en una ruta NUEVA.", "⚠ That path already exists. The link is created at a NEW path."));
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(indent);
+        ui.colored_label(yellow(), t("\u{E4E0} Esa ruta ya existe. El enlace se crea en una ruta NUEVA.", "\u{E4E0} That path already exists. The link is created at a NEW path."));
         if let Some(free) = free_sibling(&path) {
             if ui.button(tr!("Usar {}", "Use {}", free.display())).clicked() {
                 *link_path = free.display().to_string();

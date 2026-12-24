@@ -47,7 +47,7 @@ cada paso, para poder retomar o revertir si la app se cae.
 
 | Paso | Acción | Rollback si falla aquí |
 |---|---|---|
-| 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink; aviso de cerrar la app. Si algo ya bloquea, NO se recorre la carpeta | nada |
+| 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink, nada abierto dentro (`busy`). Si algo ya bloquea, NO se recorre la carpeta | nada |
 | 1 Copiar | origen -> `destino.pathshift-partial` | borrar copia parcial |
 | 2 Verificar copia | nº de archivos + bytes (estricto: hash) | borrar copia |
 | 3 Renombrar copia | `...-partial` -> destino | borrar copia |
@@ -67,10 +67,14 @@ usuario confirme.
 ## Decisiones de stack
 
 - Sin `fs_extra`: copiador propio (control de enlaces internos, progreso, verificación).
-- Detectar qué programa usa la carpeta: DESCARTADO (decisión del usuario). Se probó
-  Restart Manager (`RmGetList`): ~20 s en una carpeta real de AppData y error con
-  15 000 archivos. Queda solo el aviso «cierra la aplicación»; si algo está
-  bloqueado, «apartar original» falla y el rollback deja todo como estaba.
+- Detectar qué programa usa la carpeta: `core/busy.rs` (pedido por el usuario tras
+  un fallo real en «apartar original»). Windows no deja renombrar una carpeta con
+  algo abierto dentro (archivo, subcarpeta o carpeta de trabajo de un programa).
+  Dos fases: abrir cada elemento sin compartir (rápido) y, solo de lo ocupado, pedir
+  los procesos con `NtQueryInformationFile` (~9 ms cada uno). El preflight BLOQUEA
+  y nombra el programa; si se abre durante la copia, lo nombra el error. Un .exe de
+  dentro en marcha, sin nada abierto, solo avisa. Restart Manager se probó antes y
+  se descartó (~20 s y error con 15 000 archivos).
 - Hardlinks solo funcionan en el mismo volumen: no sirven para mover a otro disco.
 - "Enlace" = `FileType::is_symlink()` (symlinks y junctions). Otros reparse points
   (archivos de OneDrive solo en la nube) son datos del usuario, no enlaces.
@@ -120,7 +124,7 @@ usuario confirme.
      Si el disco no está conectado: avisar y no tocar nada.
    - Prevenir (paso aparte, opcional): enlace a `\\?\Volume{GUID}\...` en vez de
      a la letra; probar compatibilidad con apps antes de ofrecerlo.
-7. Configuración (`core/settings.rs` -> `%LOCALAPPDATA%\PathShift\settings.json`)
+7. Configuración (`core/settings.rs` -> `settings.json` en la carpeta de datos)
    - 7a hecho y probado: «Despedir a la niñera» = modo experto. Quita SOLO las
      ventanas de confirmación (mover, liberar, deshacer, sobrantes, reparar).
      NUNCA quita: rutas prohibidas, simulación obligatoria, journal/rollback,
@@ -129,7 +133,15 @@ usuario confirme.
      su advertencia; al volver la niñera se apagan): «Mover en un clic» (el motor
      repite el preflight igual), «Borrar respaldos para siempre»
      (`safe_fs::delete_owned`, mismas restricciones que la Papelera), «Carpetas de
-     programas» (`preflight::Options`; nunca las raíces ni `windows_component`).
+     programas» (`preflight::Options`; nunca las raíces ni `windows_component`),
+     «No guardar respaldos» (`Settings.no_backups`: al terminar bien, el mismo
+     `mover::release_space` de siempre; si falla, el respaldo se queda y se avisa).
+     Se eligen en dos tarjetas (`theme::big_choice`) y los avisos salen dentro de la
+     página, centrados, NO en ventanas.
+   - 7d: carpeta de datos a elección (`core/data_dir.rs`): `location.json` se queda en
+     `%LOCALAPPDATA%\PathShift` y apunta a ella; el bloqueo de ventana única no se
+     mueve. Si no está disponible: aviso y no se mueve nada, NUNCA historial vacío en
+     silencio. Si el destino ya tiene datos, no se pisan: se pregunta.
      Rechazado a propósito: quitar el rollback, o permitir Windows / raíz / perfil / Store.
    - 7c: estado de symlinks (Modo desarrollador / admin / prueba real, con
      «Volver a comprobar»), aviso al elegir Symlink sin permiso, carpeta destino
@@ -141,7 +153,12 @@ usuario confirme.
      NO usar la carpeta desde donde se lanzó la app (salía `target\debug`).
 8. Mejoras tras publicar (v0.1.0 en GitHub):
    - Destino ocupado: el plan propone un nombre libre (`preflight::free_dest`,
-     «X (2)») con botón «Usar» que vuelve a simular.
+     «X (carpeta de origen)», p. ej. «Google (x86)», o «X (2)») con botón «Usar» que
+     vuelve a simular. Decidido: NO fusionar con la carpeta existente (se mezclarían
+     los archivos y no se podría deshacer).
+   - Nueva ubicación que ya existe = dónde guardar: se le añade el nombre de la
+     carpeta a mover (`preflight::dest_in_folder`, lo aplica la UI al simular o
+     mover). Las rutas pegadas entre comillas se limpian (`clean_path`).
    - «Quitar del historial» / «Limpiar historial» en Gestionar
      (`mover::can_forget` / `forget`): solo operaciones deshechas o revertidas
      SIN copias en disco; solo borra la entrada del journal, nunca archivos.
@@ -158,15 +175,98 @@ usuario confirme.
      arrastrar desde un Explorador normal). Decidido: solo avisarlo, no saltarse
      esa protección.
    - v0.3.0 rediseño «Azul del icono»: TODO color y medida sale de `ui/theme.rs`
-     (piezas `primary`, `secondary`, `danger`, `tab`, `segmented`, `card`,
+     (piezas `primary`, `suggested`, `quiet`, `danger`, `row`, `segmented`, `ui/stepper.rs` (selector con flechas y lista vertical), `card`,
      `header`, `help`, `status`, `progress`). Un solo botón `primary` por pantalla.
-     Tamaño de interfaz = `zoom_factor`: 80 / 90 (por defecto) / 100 % + ajuste fino
-     70-160 %, Ctrl + / − / 0 propios (`zoom_with_keyboard` apagado), se guarda en
+     Tamaño de interfaz: 50 a 200 % de 25 en 25 (100 por defecto) + ajuste fino, que se guarda como «Personalizado» (`custom_scale`). El
+     100 % que se enseña es `zoom_factor` 0.9 (`theme::percent`); en disco va el real
+     (menos si el monitor es pequeño: `theme::max_scale`; se suma a la
+     escala de Windows, que egui ya obedece), Ctrl + / − / 0 propios (`zoom_with_keyboard` apagado), se guarda en
      `Settings.ui_scale`.
    - Releases: subir SOLO el .exe que compila GitHub Actions (`release.yml`). El
      .exe compilado en local lleva rutas absolutas del PC (p. ej. `C:\Users\<usuario>\.cargo\…`).
+   - v0.4.0 (en curso, elegido con el usuario a partir de bocetos): menú
+     (`ui/dock.rs`; orden: Mover carpeta, Solo enlazar,
+     Mis enlaces, Buscar enlaces, Configuración; ninguna destaca sobre otra) - hecho. «Mover» con dos vistas que elige el
+     usuario y se recuerda (`Settings.move_view`; Visual en `ui/move_visual.rs`, que
+     solo dibuja, y Sencilla en `move_link::fields`; NO cambia sola: solo se adapta lo
+     que muestra) - hecho. «Mis enlaces» en filas (`ui/manager.rs`): lo
+     que necesita atención arriba y desplegado; lo demás, una línea con «Liberar
+     espacio» si toca y menú «···» (ver carpetas, deshacer, dejar de vigilar); lo
+     deshecho o revertido sin nada pendiente, en «Historial» plegado - hecho.
+     Medidas: el usuario pidió fidelidad a los bocetos; salen de ellos (letra base 13 px
+     -> 16 aquí) y viven en `theme.rs`: esquinas 8 (controles) y 12 (recuadros), aire
+     4/8/16/24, altos 32 (filas de lista) y 40 (controles), letra 22/16/14. Letra: Segoe UI leída de Windows al
+     abrir (no se distribuye). Sin iconos en los botones principales; en «Mover» el
+     recuadro de estado va ENCIMA de los botones; una sola acción por fila en «Mis
+     enlaces»; «Buscar enlaces» es página propia. El aviso de enlaces rotos va abajo.
+   - Colores (`Settings.colors`): PathShift (por defecto), Oscuro, Claro y Según Windows.
+     Son paletas en `theme.rs`: pedir siempre `theme::colors().x` al dibujar, nunca
+     guardar un color fijo; un test exige contraste >= 4.5 en todas.
+   - Reparar un enlace pisado (`health::relink_replaced`): renombra la carpeta nueva a
+     `*.pathshift-new` (`-2`, `-3`…) y rehace el enlace; si falla, la devuelve. Ese
+     sufijo NO es borrable por `safe_fs`: son datos del usuario.
+   - Una sola ventana (`core/instance.rs`): `pathshift.lock` abierto sin compartir; la
+     segunda deja su carpeta en `open-request.json` y se cierra. Dos a la vez pisarían
+     el journal.
+   - Clic derecho (`core/shell_menu.rs`): `HKCU\Software\Classes\Directory\shell\PathShift`,
+     apagado de fábrica; al abrir se pone al día la ruta del .exe. Solo rellena el origen.
+   - Actualizaciones (`core/update.rs`): única conexión a internet, SOLO al pulsar el
+     botón, con el `curl.exe` de Windows. Nunca descargar ni instalar solo.
+   - Barra de tareas (`ui/taskbar.rs`, ITaskbarList3) y ventana recordada
+     (`Settings.window`, ignorada si ese monitor ya no está).
+   - Decidido NO añadir: cola de carpetas, estadísticas, buscador en la lista, quedarse
+     en segundo plano.
+   - Aire entre elementos: `theme::header` en TODAS las páginas, `theme::form` para filas
+     de campos (14), `GAP` entre recuadros. «Buscar enlaces» sigue el orden de «Mover»:
+     campos, recuadro de estado, botones a la derecha y filas de resultados.
+   - La app abre siempre en «Mover carpeta» (pedido por el usuario).
+   - Rediseño de Mover y Solo enlazar (bocetos aprobados por el usuario): el selector
+     Visual / Sencilla vale para las dos y SOLO para ellas (en las listas estorba).
+     Visual = explicar (dos recuadros, tarjetas
+     `theme::choices`, la flecha enseña el paso real con `Trip`); Sencilla = formulario
+     (`theme::joined`), con el espacio de cada disco debajo de su campo
+     (`move_visual::space_row`) y el tipo de enlace en su recuadro. Sin botones de disco en los recuadros: para eso están
+     los atajos de «Hacia» (decidido por el usuario). Las dos páginas se centran a lo alto (`theme::middle`: 40 % del sitio que
+     sobra, y al crecer crecen hacia abajo); listas y Configuración, arriba. Botones siempre a la
+     vista (`create_link::above_buttons`). Tras mover, solo «Mover otra carpeta».
+   - Menú y tarjeta de atajos y discos (`ui/dock.rs`, ajustes en `core/interface.rs`),
+     aprobados por el usuario con ejemplos. El menú va en cualquiera de los cuatro lados; de
+     pie, iconos que se abren al pasar el ratón; acostado, pestañas centradas (arriba, dentro
+     de la barra de la ventana). La tarjeta es aparte (decidido: NO juntarla con el menú),
+     solo tan alta como su contenido (`share`), y se arrastra por el título a cualquier lado y altura.
+     Cerrada y abierta mide lo mismo de alto: el atajo señalado no se mueve, y a la derecha
+     las letras van a la derecha para que «Quitar» no caiga bajo el ratón. Cada zona (Desde, Hacia, Discos) tiene su desplazamiento y su alto, que se cambia
+     arrastrando la línea de debajo (`taller`, `Interface::panel_zones` / `tray_zones`; doble
+     clic: el de su contenido). Todo flota SOBRE la página, sin empujarla, y solo se abre una cosa a la vez
+     (`Attention`). «Ver atajos y discos»: al pasar el ratón, siempre, en bandeja u oculto;
+     la tecla (Ctrl + B, se puede cambiar, `Combo::is_free`) los enseña. Sin chinchetas
+     (decidido): siempre a la vista o no, solo desde Configuración. Lo que está siempre a la
+     vista se encoge si la página se queda sin sitio (`fit`).
+   - Configuración en tres grupos: Interfaz, General y Avanzado, elegidos con el selector
+     de flechas en el encabezado (pedido por el usuario). «Restaurar interfaz» solo
+     toca `Settings.interface`.
+   - Discos (`ui/drives.rs`). Color de un
+     disco: `theme::level` (70 % ámbar, 90 % rojo). Tras simular enseñan el antes y después.
+   - Atajos (`ui/shortcuts.rs`): dos grupos, «Desde» y «Hacia». Se pulsan o se arrastran a
+     los campos (`drop_on`) y entre grupos; el arrastre es interno, así que funciona también
+     como administrador. Roaming y Local vienen de fábrica y se pueden quitar.
+   - Formularios con tope de ancho y centrados (`theme::centered`); las listas, a todo lo
+     ancho. La ventana se puede estirar; su mínimo sigue al tamaño de la interfaz
+     (`WindowBar::keep_min_size`). La letra NO crece al estirar.
+   - Texto que no cabe: `theme::slide` (se desliza bajo el ratón y enseña un recuadro con
+     todo) y `theme::path_field`; `slide_quiet` si ya hay otro recuadro. No usar
+     `Label::truncate`.
+   - Barra de arriba propia (`ui/window_bar.rs`), a todo lo ancho: logo y nombre, el menú si
+     va arriba, y los botones de la ventana. La ventana
+     sigue siendo normal (NO usar `with_decorations(false)`); una subclase quita el hueco
+     en `WM_NCCALCSIZE` y contesta `WM_NCHITTEST`, así Windows sigue moviendo, estirando,
+     acomodando (`HTMAXBUTTON`) y poniendo sombra. Todo lo que se dibuje en esa franja
+     arrastra la ventana, menos lo que `add` devuelve como zonas que se pulsan (`holes`). Si falla, queda la barra de Windows.
+   - Iconos: fuente Phosphor (`egui-phosphor`), escritos `\u{E…}` en los textos. No
+     usar emojis: egui no los dibuja bien.
    - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
-   - egui: la fuente no tiene «→» (sale □): en textos de UI usar «>» o «->».
+   - egui: `allocate_new_ui` puede mover el cursor hacia atrás; para dibujar en un hueco ya
+     reservado, `theme::inside`.
 
 Descartado por decisión del usuario: pestaña «Analizar» (ranking de tamaños);
 para eso existen WizTree/WinDirStat.

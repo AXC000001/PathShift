@@ -1,0 +1,271 @@
+//! Selector con flechas: cambia de una en una, y al pulsar el nombre abre la lista
+//! con la opción elegida justo encima, las anteriores arriba y las siguientes abajo.
+
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, Vec2};
+use egui_phosphor::regular as icon;
+
+use super::theme;
+use crate::core::i18n::t;
+
+/// Ancho de los selectores de Configuración (el mismo para todos: así quedan alineados).
+pub const WIDTH: f32 = 320.0;
+/// Aire entre cada flecha y el nombre.
+const GAP: f32 = 8.0;
+const ROW_H: f32 = theme::CONTROL_H;
+/// Margen de la lista, contando su borde.
+const LIST_PAD: f32 = 4.0;
+
+/// Una opción: valor, nombre y colores de muestra (o ninguno).
+pub struct Choice<T> {
+    pub value: T,
+    pub name: String,
+    pub sample: Option<[Color32; 3]>,
+}
+
+impl<T> Choice<T> {
+    pub fn new(value: T, name: impl Into<String>) -> Self {
+        Self { value, name: name.into(), sample: None }
+    }
+}
+
+/// La opción de al lado; de la última se pasa a la primera.
+fn next_to(at: usize, count: usize, forward: bool) -> usize {
+    if forward { (at + 1) % count } else { (at + count - 1) % count }
+}
+
+/// Dibuja el selector, de `width` de ancho. `label` lo identifica (también para lectores de pantalla).
+/// Devuelve la opción nueva, si se cambió.
+pub fn show<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, width: f32, value: T, options: &[Choice<T>]) -> Option<T> {
+    let at = options.iter().position(|o| o.value == value)?;
+    let c = theme::colors();
+    let id = ui.id().with(("stepper", label));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, theme::CONTROL_H), Sense::hover());
+    let side = theme::CONTROL_H;
+    let square = Vec2::splat(side);
+    let mut picked = None;
+    for (forward, place) in [(false, Rect::from_min_size(rect.min, square)), (true, Rect::from_min_size(rect.right_top() - Vec2::new(side, 0.0), square))] {
+        let word = if forward { t("siguiente", "next") } else { t("anterior", "previous") };
+        if arrow(ui, id.with(forward), place, forward, &format!("{label}: {word}")) {
+            picked = Some(next_to(at, options.len(), forward));
+        }
+    }
+
+    let middle = rect.shrink2(Vec2::new(side + GAP, 0.0));
+    let resp = ui.interact(middle, id.with("name"), Sense::click());
+    let chosen = &options[at];
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("{label}: {}", chosen.name)));
+    let edge = if resp.has_focus() {
+        c.teal
+    } else if resp.hovered() {
+        c.accent
+    } else {
+        c.border
+    };
+    ui.painter().rect(middle, theme::RADIUS, c.field, Stroke::new(1.0_f32, edge));
+    option_text(ui.painter(), middle, chosen, c.text);
+    if let Some(i) = list(ui, id, &resp, middle, at, options) {
+        picked = Some(i);
+    }
+    picked.filter(|i| *i != at).map(|i| options[i].value)
+}
+
+/// Cuadrito con flecha: se llena de azul y la flecha se adelanta bajo el ratón.
+fn arrow(ui: &egui::Ui, id: egui::Id, rect: Rect, forward: bool, name: &str) -> bool {
+    let c = theme::colors();
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let lit = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.12);
+    let rest = theme::mix(c.surface, c.accent, 0.16);
+    let edge = if resp.has_focus() { c.teal } else { theme::mix(theme::mix(c.border, c.accent, 0.25), c.accent, lit) };
+    let p = ui.painter();
+    p.rect(rect, theme::RADIUS, theme::mix(rest, c.accent, lit), Stroke::new(1.0_f32, edge));
+    let shift = if forward { 3.0 } else { -3.0 } * lit;
+    let glyph = if forward { icon::CARET_RIGHT } else { icon::CARET_LEFT };
+    let color = theme::mix(theme::mix(c.accent_hover, c.text, 0.45), Color32::WHITE, lit);
+    p.text(rect.center() + Vec2::new(shift, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(theme::ICON), color);
+    resp.clicked()
+}
+
+/// Nombre centrado, con su muestra de colores delante.
+fn option_text<T>(p: &egui::Painter, rect: Rect, option: &Choice<T>, color: Color32) {
+    const DOT: f32 = 7.0;
+    const STEP: f32 = 11.0;
+    let text = p.layout_no_wrap(option.name.clone(), egui::FontId::proportional(theme::SIZE_BODY), color);
+    let dots = if option.sample.is_some() { 2.0 * DOT + 2.0 * STEP + 10.0 } else { 0.0 };
+    let left = rect.center().x - (text.size().x + dots) / 2.0;
+    for (i, fill) in option.sample.iter().flatten().enumerate() {
+        let at = egui::pos2(left + DOT + STEP * i as f32, rect.center().y);
+        p.circle(at, DOT, *fill, Stroke::new(1.0_f32, theme::colors().text_weak));
+    }
+    p.galley(egui::pos2(left + dots, rect.center().y - text.size().y / 2.0), text, color);
+}
+
+/// La lista, mientras esté abierta. Devuelve la opción pulsada.
+fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: usize, options: &[Choice<T>]) -> Option<usize> {
+    let ctx = ui.ctx();
+    let id = id.with("list");
+    // Se guarda cuándo se dibujó por última vez: al cambiar de página queda cerrada.
+    let now = ctx.cumulative_pass_nr();
+    let was_open = ctx.data(|d| d.get_temp::<u64>(id)).is_some_and(|last| now <= last + 1);
+    if resp.clicked() {
+        if was_open {
+            ctx.data_mut(|d| d.remove::<u64>(id));
+            return None;
+        }
+    } else if !was_open {
+        return None;
+    }
+    let c = theme::colors();
+    let mut picked = None;
+    let top = over.center().y - ROW_H * (at as f32 + 0.5) - LIST_PAD;
+    let size = Vec2::new(over.width(), ROW_H * options.len() as f32 + 2.0 * LIST_PAD);
+    // Encima del nombre; si se sale de la ventana, se corre lo justo.
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain(true).show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        ui.painter().rect(rect, theme::CARD_RADIUS, c.control, Stroke::new(1.0_f32, theme::mix(c.border, c.text_weak, 0.4)));
+        for (i, option) in options.iter().enumerate() {
+            let row = Rect::from_min_size(rect.min + Vec2::new(LIST_PAD, LIST_PAD + ROW_H * i as f32), Vec2::new(rect.width() - 2.0 * LIST_PAD, ROW_H));
+            let r = ui.interact(row, id.with(i), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, i == at, &option.name));
+            if !was_open && i == at {
+                r.request_focus();
+            }
+            let fill = if i == at {
+                c.selected
+            } else if r.hovered() || r.has_focus() {
+                c.control_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            let edge = if i == at { c.accent } else if r.has_focus() { c.teal } else { Color32::TRANSPARENT };
+            ui.painter().rect(row.shrink(1.0), theme::RADIUS, fill, Stroke::new(1.0_f32, edge));
+            option_text(ui.painter(), row, option, c.text);
+            if r.clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    let leave = was_open && (area.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+    if picked.is_some() || leave {
+        ctx.data_mut(|d| d.remove::<u64>(id));
+        if !area.response.clicked_elsewhere() {
+            resp.request_focus();
+        }
+    } else {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, Event, PointerButton};
+
+    /// Selector de cinco opciones en una ventana de 600 x 400.
+    struct Bench {
+        ctx: egui::Context,
+        value: usize,
+        place: Rect,
+    }
+
+    impl Bench {
+        fn new(value: usize) -> Self {
+            let mut b = Self { ctx: egui::Context::default(), value, place: Rect::NOTHING };
+            b.frame(vec![], true);
+            b
+        }
+
+        /// `visible`: si se está viendo la página del selector.
+        fn frame(&mut self, events: Vec<Event>, visible: bool) {
+            let options: Vec<_> = (0..5).map(|i| Choice::new(i, format!("Opción {i}"))).collect();
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0));
+            let ctx = self.ctx.clone();
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add_space(180.0);
+                    if visible {
+                        self.place = Rect::from_min_size(ui.cursor().min, Vec2::new(WIDTH, theme::CONTROL_H));
+                        if let Some(v) = show(ui, "Prueba", WIDTH, self.value, &options) {
+                            self.value = v;
+                        }
+                    }
+                });
+            });
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![Event::PointerMoved(at)], true);
+            self.frame(vec![button(true)], true);
+            self.frame(vec![button(false)], true);
+            self.frame(vec![], true);
+        }
+
+        fn open(&self) -> bool {
+            self.ctx.memory(|m| m.layer_id_at(self.place.center())).is_some_and(|l| l.order == egui::Order::Foreground)
+        }
+    }
+
+    #[test]
+    fn arrows_go_around() {
+        let mut b = Bench::new(3);
+        let (left, right) = (b.place.left_center() + Vec2::new(10.0, 0.0), b.place.right_center() - Vec2::new(10.0, 0.0));
+        for (at, expect) in [(right, 4), (right, 0), (left, 4), (left, 3)] {
+            b.click(at);
+            assert_eq!(b.value, expect);
+        }
+    }
+
+    #[test]
+    fn the_list_opens_over_the_chosen_option() {
+        let mut b = Bench::new(2);
+        let center = b.place.center();
+        b.click(center);
+        b.click(center);
+        assert_eq!(b.value, 2, "la elegida está justo debajo del ratón");
+        for (from, rows, expect) in [(2, -1.0, 1), (1, 2.0, 3), (3, -3.0, 0)] {
+            assert_eq!(b.value, from);
+            b.click(center);
+            b.click(center + Vec2::new(0.0, rows * ROW_H));
+            assert_eq!(b.value, expect);
+        }
+    }
+
+    #[test]
+    fn a_very_quick_click_opens_it_and_it_stays() {
+        let mut b = Bench::new(2);
+        let at = b.place.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        b.frame(vec![Event::PointerMoved(at), button(true), button(false)], true);
+        for _ in 0..5 {
+            b.frame(vec![], true);
+            assert!(b.open());
+        }
+    }
+
+    #[test]
+    fn the_list_closes_without_changing_anything() {
+        let mut b = Bench::new(2);
+        let center = b.place.center();
+        let row_above = center - Vec2::new(0.0, ROW_H);
+        // Fuera de la lista.
+        b.click(center);
+        assert!(b.open());
+        b.click(pos2(580.0, 20.0));
+        b.click(row_above);
+        assert_eq!(b.value, 2);
+        // Esc.
+        b.click(center);
+        b.frame(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], true);
+        b.click(row_above);
+        assert_eq!(b.value, 2);
+        // Al volver a la página sigue cerrada.
+        b.click(center);
+        b.frame(vec![], false);
+        b.frame(vec![], false);
+        b.frame(vec![], true);
+        b.click(row_above);
+        assert_eq!(b.value, 2);
+    }
+}

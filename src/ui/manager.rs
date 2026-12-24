@@ -1,4 +1,4 @@
-//! Pestaña «Gestionar»: operaciones hechas, estado del enlace, liberar espacio y deshacer.
+//! Página «Mis enlaces»: operaciones hechas, estado del enlace, liberar espacio y deshacer.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::{theme, GREEN, RED, YELLOW};
+use super::stepper::{self, Choice};
+use super::taskbar::Progress;
+use super::{theme, green, red, yellow};
 use crate::app::{lock, SharedJournal};
 use crate::core::health::{self, Health};
 use crate::core::journal::{Operation, Stage};
 use crate::core::preflight::{self, with_suffix, BACKUP_SUFFIX};
-use crate::core::settings::Settings;
+use crate::core::safe_fs::REPLACED_SUFFIX;
+use crate::core::settings::{LinksOrder, Settings};
 use crate::core::i18n::t;
 use crate::core::{count, human_bytes, mover, volume};
 use crate::tr;
@@ -27,6 +30,17 @@ pub struct ManagerState {
     health: HashMap<u64, Health>,
     checked: bool,
     search: super::find_links::FindState,
+    /// Qué enlaces se ven. No se guarda: al abrir la app salen todos.
+    shown: Shown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shown {
+    #[default]
+    All,
+    Problems,
+    /// Con respaldos o copias que se pueden quitar.
+    ToFree,
 }
 
 impl ManagerState {
@@ -34,6 +48,19 @@ impl ManagerState {
     pub fn forget_texts(&mut self) {
         self.message = None;
         self.search.forget_texts();
+    }
+
+    /// Recoge el resultado aunque se esté viendo otra página.
+    pub fn poll(&mut self) {
+        poll_job(self);
+    }
+
+    pub fn progress(&self) -> Option<Progress> {
+        // Solo «Deshacer» copia datos y sabe cuánto falta.
+        self.job.as_ref().map(|job| match job.action {
+            Action::Undo => Progress::of(job.copied.load(Ordering::Relaxed), job.total),
+            _ => Progress::Unknown,
+        })
     }
 
     pub fn is_busy(&self) -> bool {
@@ -73,6 +100,8 @@ enum Action {
     Undo,
     DiscardLeftovers,
     Repair,
+    /// Apartar la carpeta que ocupó el sitio del enlace y volver a ponerlo.
+    Relink,
 }
 
 struct Confirm {
@@ -92,6 +121,10 @@ impl Confirm {
             target: None,
         }
     }
+
+    fn repair(op: &Operation, target: &Path) -> Self {
+        Self { target: Some(target.to_owned()), ..Self::new(Action::Repair, op) }
+    }
 }
 
 struct Job {
@@ -103,30 +136,20 @@ struct Job {
     started: Instant,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(t("Gestionar", "Manage")).size(theme::SIZE_TITLE).strong().color(theme::TEXT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(st.job.is_none(), egui::Button::new(t("🔄 Revisar enlaces", "🔄 Check links")))
-                .on_hover_text(t("Comprueba otra vez que cada enlace funciona.", "Checks again that every link works."))
-                .clicked()
-            {
-                st.checked = false;
-            }
-        });
+pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings, order: &mut LinksOrder) {
+    theme::header(ui, t("Mis enlaces", "My links"), "", |ui| {
+        if ui
+            .add_enabled(st.job.is_none(), egui::Button::new(t("Revisar", "Check")))
+            .on_hover_text(t("Comprueba otra vez que cada enlace funciona.", "Checks again that every link works."))
+            .clicked()
+        {
+            st.checked = false;
+        }
     });
-    theme::help(ui, t(
-        "Carpetas que moviste con PathShift y enlaces que registraste: estado del enlace, \
-         reparar, liberar espacio o deshacer.",
-        "Folders you moved with PathShift and links you registered: link status, \
-         repair, free space or undo.",
-    ));
-    ui.add_space(theme::GAP - 4.0);
 
     poll_job(st);
     let Some(journal) = journal else {
-        ui.colored_label(RED, t("No se pudo abrir el registro de operaciones.", "The operations log could not be opened."));
+        ui.colored_label(red(), t("No se pudo abrir el registro de operaciones.", "The operations log could not be opened."));
         return;
     };
     if !st.checked && st.job.is_none() {
@@ -137,10 +160,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         show_progress(ui, job);
         return; // el journal está ocupado mientras tanto
     }
-    if theme::card(ui, None, |ui| super::find_links::show(ui, &mut st.search, journal)) {
-        st.checked = false;
-    }
-    ui.add_space(theme::GAP);
     if let Some((color, msg)) = &st.message {
         theme::status(ui, *color, msg);
         ui.add_space(8.0);
@@ -162,60 +181,57 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
             return;
         }
     };
-    if ops.is_empty() {
-        ui.weak(t(
-            "Todavía no hay nada. Usa «Crear enlace > Mover y enlazar», o busca enlaces \
-             que ya tengas.",
-            "Nothing here yet. Use «Create link > Move and link», or look for links \
-             you already have.",
-        ));
-        return;
+    let (mut rows, history) = split(ops, mover::leftovers);
+    if rows.len() > 1 {
+        list_options(ui, st, &rows, order);
+    } else {
+        // Sin selector a la vista no puede quedar un filtro puesto.
+        st.shown = Shown::All;
     }
+    sort_rows(&mut rows, *order);
 
-    show_totals(ui, &ops);
-
-    // Operaciones terminadas que ya no dejan nada en disco: se pueden quitar.
-    let finished: Vec<u64> = ops
-        .iter()
-        .filter(|(op, _)| mover::can_forget(op))
-        .map(|(op, _)| op.id)
-        .collect();
     let mut forget = None;
-    if !finished.is_empty() {
-        let label = tr!("🧹 Limpiar historial ({})", "🧹 Clear history ({})", finished.len());
-        if ui
-            .button(label)
-            .on_hover_text(t(
-                "Quita de la lista las operaciones deshechas o revertidas que ya no dejan \
-                 nada en disco. No toca tus archivos.",
-                "Removes from the list the undone or rolled back operations that leave \
-                 nothing on disk. Your files are not touched.",
-            ))
-            .clicked()
-        {
-            forget = Some(Forget::All(finished));
-        }
-        ui.add_space(6.0);
-    }
-
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (op, superseded) in &ops {
-                if let Some(f) = op_card(ui, st, op, *superseded, cfg.permanent_delete()) {
+            show_totals(ui, rows.iter().map(|r| &r.op));
+            if rows.is_empty() {
+                theme::help(ui, t(
+                    "Todavía no hay enlaces. Usa «Mover carpeta», o «Buscar enlaces» \
+                     si ya tienes alguno.",
+                    "No links yet. Use «Move folder», or «Find links» \
+                     if you already have some.",
+                ));
+            }
+            // Lo que necesita atención, arriba (el orden de cada grupo no cambia).
+            let visible: Vec<_> = rows.iter().filter(|r| is_shown(r, st.shown, &st.health, has_backup(&r.op))).collect();
+            if visible.is_empty() && !rows.is_empty() {
+                theme::help(ui, match st.shown {
+                    Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
+                    _ => t("Ningún enlace con problemas.", "No links with problems."),
+                });
+            }
+            let (urgent, fine): (Vec<&Row>, Vec<&Row>) = visible.into_iter().partition(|r| needs_attention(r, &st.health));
+            for row in urgent.into_iter().chain(fine) {
+                if let Some(f) = link_row(ui, st, row, cfg.permanent_delete()) {
                     forget = Some(f);
                 }
-                ui.add_space(6.0);
+                theme::divider(ui);
+            }
+            if st.shown == Shown::All && !history.is_empty() {
+                if let Some(f) = show_history(ui, &history) {
+                    forget = Some(f);
+                }
             }
         });
     match forget {
         Some(Forget::Unregister(id)) => {
             st.message = Some(match mover::unregister(&mut lock(journal), id) {
                 Ok(()) => (
-                    GREEN,
-                    t("✅ Ya no se vigila ese enlace. El enlace y tus datos siguen igual.", "✅ That link is no longer watched. The link and your data stay the same.").to_owned(),
+                    green(),
+                    t("\u{E184} Ya no se vigila ese enlace. El enlace y tus datos siguen igual.", "\u{E184} That link is no longer watched. The link and your data stay the same.").to_owned(),
                 ),
-                Err(e) => (RED, format!("❌ {e}")),
+                Err(e) => (red(), format!("\u{E4F8} {e}")),
             });
             st.checked = false;
         }
@@ -224,25 +240,59 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
             let result = ids.iter().try_for_each(|id| mover::forget(&mut j, *id));
             st.message = Some(match result {
                 Ok(()) => (
-                    GREEN,
+                    green(),
                     tr!(
-                        "✅ Historial limpio: se quitaron {}. Tus archivos no se tocaron.", "✅ History cleared: {} removed. Your files were not touched.",
+                        "\u{E184} Historial limpio: se quitaron {}. Tus archivos no se tocaron.", "\u{E184} History cleared: {} removed. Your files were not touched.",
                         count(ids.len() as u64, t("operación", "operation"), t("operaciones", "operations"))
                     ),
                 ),
-                Err(e) => (RED, format!("❌ {e}")),
+                Err(e) => (red(), format!("\u{E4F8} {e}")),
             });
         }
         Some(Forget::One(id)) => {
             st.message = Some(match mover::forget(&mut lock(journal), id) {
-                Ok(()) => (GREEN, t("✅ Quitada del historial. Tus archivos no se tocaron.", "✅ Removed from the history. Your files were not touched.").to_owned()),
-                Err(e) => (RED, format!("❌ {e}")),
+                Ok(()) => (green(), t("\u{E184} Quitada del historial. Tus archivos no se tocaron.", "\u{E184} Removed from the history. Your files were not touched.").to_owned()),
+                Err(e) => (red(), format!("\u{E4F8} {e}")),
             });
         }
         None => {}
     }
 
     confirm_window(ui.ctx(), st, journal, cfg);
+}
+
+impl ManagerState {
+    /// Un atajo usado en «Buscar enlaces».
+    pub fn search_in(&mut self, path: &Path) {
+        self.search.set_root(path);
+    }
+}
+
+/// Página «Buscar enlaces».
+pub fn show_search(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>) {
+    let help = t(
+        "Encuentra enlaces que no hizo PathShift, para vigilarlos y repararlos como los tuyos.",
+        "Finds links that PathShift did not make, to watch and repair them like yours.",
+    );
+    theme::header(ui, t("Buscar enlaces", "Find links"), help, |_| {});
+    let Some(journal) = journal else {
+        ui.colored_label(red(), t("No se pudo abrir el registro de operaciones.", "The operations log could not be opened."));
+        return;
+    };
+    // Con una operación en marcha el registro está ocupado: buscar bloquearía la ventana.
+    if st.job.is_some() || journal.try_lock().is_err() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(t("Hay otra operación en curso…", "Another operation is in progress…"));
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        return;
+    }
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        if super::find_links::show(ui, &mut st.search, journal) {
+            st.refresh(journal);
+        }
+    });
 }
 
 /// Lo que se sacó de un disco con las operaciones que siguen enlazadas.
@@ -283,31 +333,30 @@ fn moved_totals<'a>(
     out
 }
 
-fn show_totals(ui: &mut egui::Ui, ops: &[(Operation, bool)]) {
-    let totals = moved_totals(ops.iter().map(|(op, _)| op), |op| {
+fn show_totals<'a>(ui: &mut egui::Ui, ops: impl IntoIterator<Item = &'a Operation>) {
+    let totals = moved_totals(ops, |op| {
         with_suffix(&op.source, BACKUP_SUFFIX).is_dir()
     });
     for m in &totals {
-        let mut line = tr!(
-            "📊 Has sacado {} de {} ({}).",
-            "📊 You moved {} off {} ({}).",
-            human_bytes(m.bytes),
+        let mut rest = tr!(
+            "sacados de {} en {}", "moved off {} in {}",
             m.drive,
             count(m.folders, t("carpeta", "folder"), t("carpetas", "folders"))
         );
         if m.pending > 0 {
-            line.push(' ');
-            line.push_str(&tr!(
-                "{} siguen ahí como respaldo hasta que pulses «Liberar espacio».",
-                "{} is still there as a backup until you press «Free space».",
+            rest.push_str(&tr!(
+                ". Al liberar los respaldos recuperas {}", ". Free the backups to get back {}",
                 human_bytes(m.pending)
             ));
         }
-        ui.label(line);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(egui::RichText::new(human_bytes(m.bytes)).color(theme::colors().teal));
+            ui.label(egui::RichText::new(rest).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+        });
     }
-    if !totals.is_empty() {
-        ui.add_space(6.0);
-    }
+    ui.add_space(8.0);
 }
 
 /// Entradas que el usuario pidió sacar del registro.
@@ -320,91 +369,361 @@ enum Forget {
     All(Vec<u64>),
 }
 
-/// Devuelve qué quitar del registro, si se pulsó alguno de esos botones.
-fn op_card(
-    ui: &mut egui::Ui,
-    st: &mut ManagerState,
-    op: &Operation,
-    superseded: bool,
-    permanent: bool,
-) -> Option<Forget> {
-    let mut forget = None;
-    theme::card_frame(theme::BORDER).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.strong(format!("{}  ->  {}", op.source.display(), op.dest.display()));
-        if op.registered {
-            ui.weak(tr!("{} · registrado (no lo creó PathShift)", "{} · registered (not created by PathShift)", op.kind.name()));
-        } else {
-            ui.weak(format!(
-                "{} · {} · {}",
-                op.kind.name(),
-                human_bytes(op.bytes),
-                op.stage.label()
-            ));
-        }
+/// Una fila de la lista: la operación y las copias sobrantes que deja en disco.
+struct Row {
+    op: Operation,
+    /// Solo en operaciones deshechas.
+    left: Vec<PathBuf>,
+}
 
-        match op.stage {
-            Stage::Done => {
-                if done_card(ui, st, op, permanent) {
-                    forget = Some(Forget::Unregister(op.id));
-                }
+/// Separa los enlaces (y lo que aún pide algo) del historial: operaciones
+/// deshechas o revertidas que ya no tienen nada que gestionar.
+/// `ops` trae cada operación y si otra posterior la reemplazó.
+fn split(ops: Vec<(Operation, bool)>, leftovers: impl Fn(&Operation) -> Vec<PathBuf>) -> (Vec<Row>, Vec<Operation>) {
+    let (mut rows, mut history) = (Vec::new(), Vec::new());
+    for (op, superseded) in ops {
+        let left = if op.stage == Stage::Undone && !superseded { leftovers(&op) } else { Vec::new() };
+        if matches!(op.stage, Stage::Undone | Stage::RolledBack) && left.is_empty() {
+            history.push(op);
+        } else {
+            rows.push(Row { op, left });
+        }
+    }
+    (rows, history)
+}
+
+/// ¿Hay que enseñar algo más que la fila? (enlace con problemas, a medias o con sobrantes)
+fn needs_attention(row: &Row, health: &HashMap<u64, Health>) -> bool {
+    row.op.stage != Stage::Done || health.get(&row.op.id).is_some_and(|h| !h.is_ok())
+}
+
+/// ¿Sigue el original apartado, ocupando espacio?
+fn has_backup(op: &Operation) -> bool {
+    op.stage == Stage::Done && !op.registered && !op.same_volume && with_suffix(&op.source, BACKUP_SUFFIX).is_dir()
+}
+
+fn is_shown(row: &Row, shown: Shown, health: &HashMap<u64, Health>, backup: bool) -> bool {
+    match shown {
+        Shown::All => true,
+        // Una deshecha con copias sobrantes funciona bien: solo ocupa espacio.
+        Shown::Problems => row.op.stage != Stage::Undone && needs_attention(row, health),
+        Shown::ToFree => backup || !row.left.is_empty(),
+    }
+}
+
+/// Ordena la lista, que llega con lo más reciente primero (y así quedan los empates).
+fn sort_rows(rows: &mut [Row], order: LinksOrder) {
+    let name = |r: &Row| folder_name(&r.op).to_lowercase();
+    match order {
+        LinksOrder::Recent => {}
+        LinksOrder::Name => rows.sort_by_cached_key(name),
+        LinksOrder::Size => rows.sort_by_key(|r| std::cmp::Reverse(r.op.bytes)),
+        LinksOrder::Drive => rows.sort_by_cached_key(|r| (preflight::drive_label(&r.op.dest), name(r))),
+    }
+}
+
+/// «Mostrar» y «Ordenar por», en una línea si caben.
+fn list_options(ui: &mut egui::Ui, st: &mut ManagerState, rows: &[Row], order: &mut LinksOrder) {
+    const WIDTH: f32 = stepper::WIDTH;
+    let count = |shown| rows.iter().filter(|r| is_shown(r, shown, &st.health, has_backup(&r.op))).count();
+    let filters = [
+        (Shown::All, t("Todos", "All")),
+        (Shown::Problems, t("Con problemas", "With problems")),
+        (Shown::ToFree, t("Por liberar", "To free up")),
+    ]
+    .map(|(v, name)| Choice::new(v, format!("{name} · {}", count(v))));
+    let orders = [
+        (LinksOrder::Recent, t("Más reciente", "Most recent")),
+        (LinksOrder::Name, t("Nombre", "Name")),
+        (LinksOrder::Size, t("Tamaño", "Size")),
+        (LinksOrder::Drive, t("Disco de destino", "Destination drive")),
+    ]
+    .map(|(v, name)| Choice::new(v, name));
+    let (show, sort) = (t("Mostrar", "Show"), t("Ordenar por", "Sort by"));
+    theme::card(ui, None, |ui| {
+        let wide = ui.available_width() >= 2.0 * WIDTH + 200.0;
+        // Pegado al borde derecho, como los botones de cada fila.
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let mut filter = |ui: &mut egui::Ui| {
+            if let Some(v) = stepper::show(ui, show, WIDTH, st.shown, &filters) {
+                st.shown = v;
             }
-            Stage::Undone => {
-                ui.colored_label(
-                    GREEN,
-                    tr!("↩ Deshecha: los datos volvieron a {}.", "↩ Undone: the data went back to {}.", op.source.display()),
-                );
-                let left = if superseded { Vec::new() } else { mover::leftovers(op) };
-                if superseded {
-                    ui.weak(t("Después volviste a mover esta carpeta: lo que quede se gestiona en esa operación.", "You moved this folder again later: whatever is left is managed in that operation."));
-                } else if !left.is_empty() {
-                    let list: Vec<String> = left.iter().map(|p| p.display().to_string()).collect();
-                    ui.colored_label(
-                        YELLOW,
-                        tr!("Quedan copias sobrantes ocupando espacio: {}", "Leftover copies are still using space: {}", list.join(", ")),
-                    );
-                    let label = if permanent {
-                        t("🔥 Borrar sobrantes para siempre", "🔥 Delete leftovers forever")
-                    } else {
-                        t("🗑 Mandar sobrantes a la Papelera", "🗑 Send leftovers to the Recycle Bin")
-                    };
-                    if ui.add(if permanent { theme::danger(label) } else { egui::Button::new(label) }).clicked() {
-                        st.confirm = Some(Confirm::new(Action::DiscardLeftovers, op));
+        };
+        let mut sorter = |ui: &mut egui::Ui| {
+            if let Some(v) = stepper::show(ui, sort, WIDTH, *order, &orders) {
+                *order = v;
+            }
+        };
+        if wide {
+            ui.horizontal(|ui| {
+                ui.label(show);
+                filter(ui);
+                ui.with_layout(right, |ui| {
+                    sorter(ui);
+                    ui.label(sort);
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(show);
+                ui.with_layout(right, filter);
+            });
+            ui.horizontal(|ui| {
+                ui.label(sort);
+                ui.with_layout(right, sorter);
+            });
+        }
+    });
+    ui.add_space(theme::GAP);
+}
+
+/// Nombre de la carpeta, para el título de la fila.
+fn folder_name(op: &Operation) -> String {
+    op.source
+        .file_name()
+        .map_or_else(|| op.source.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn paths_text(op: &Operation) -> String {
+    format!("{}  ->  {}", op.source.display(), op.dest.display())
+}
+
+/// Botón «···». `add` dibuja las opciones.
+fn more_menu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let dots = egui::RichText::new(egui_phosphor::regular::DOTS_THREE).size(theme::ICON_BIG);
+    egui::menu::menu_custom_button(ui, egui::Button::new(dots).frame(false), |ui| {
+        ui.set_min_width(230.0);
+        add(ui);
+    })
+    .response
+    .on_hover_text(t("Más opciones", "More options"));
+}
+
+/// Opciones para abrir las carpetas en el Explorador. Solo si la ruta existe
+/// (si no, el Explorador abriría otra carpeta).
+fn explorer_items(ui: &mut egui::Ui, op: &Operation) {
+    let aside = health::set_aside(&op.source);
+    let aside = aside.iter().map(|p| (p, t("\u{E256} Ver carpeta apartada", "\u{E256} Show set-aside folder")));
+    for (path, label) in [
+        (&op.source, t("\u{E256} Ver origen", "\u{E256} Show source")),
+        (&op.dest, t("\u{E256} Ver destino", "\u{E256} Show destination")),
+    ].into_iter().chain(aside) {
+        if std::fs::symlink_metadata(path).is_ok()
+            && ui.button(label).on_hover_text(super::explorer_hint()).clicked()
+        {
+            super::show_in_explorer(path);
+            ui.close_menu();
+        }
+    }
+}
+
+/// Devuelve qué quitar del registro, si se pidió en el menú.
+fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool) -> Option<Forget> {
+    let op = &row.op;
+    let mut forget = None;
+    let health = (op.stage == Stage::Done)
+        .then(|| st.health.get(&op.id).cloned().unwrap_or_else(|| health::check(op, &[])));
+    let ok = health.as_ref().is_some_and(Health::is_ok);
+    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+    let has_bak = has_backup(op);
+
+    let (color, detail) = match &health {
+        Some(h) => health_text(op, h),
+        None if op.stage == Stage::Undone => {
+            let list: Vec<String> = row.left.iter().map(|p| p.display().to_string()).collect();
+            (yellow(), tr!("Deshecha. Quedan copias sobrantes ocupando espacio en {}", "Undone. Leftover copies are still using space at {}", list.join(", ")))
+        }
+        None => (yellow(), t("Quedó a medias. Usa «Revertir» en el aviso de arriba.", "It was left unfinished. Use «Revert» in the notice above.").to_owned()),
+    };
+    let icon = if ok {
+        (color, "\u{E184}")
+    } else if color == red() {
+        (color, "\u{E4F8}")
+    } else {
+        (color, "\u{E4E0}")
+    };
+    let repairs = health.as_ref().map(Health::repair_targets).unwrap_or_default();
+
+    theme::row(
+        ui,
+        op.id,
+        icon,
+        |ui| {
+            more_menu(ui, |ui| {
+                ui.weak(about(op, has_bak));
+                ui.separator();
+                explorer_items(ui, op);
+                for target in repairs {
+                    if ui.button(tr!("\u{E5D4} Reparar: apuntar a {}", "\u{E5D4} Repair: point to {}", target.display())).clicked() {
+                        st.confirm = Some(Confirm::repair(op, target));
+                        ui.close_menu();
                     }
                 }
-            }
-            Stage::RolledBack => {
-                ui.weak(t("Se revirtió: no se movió nada.", "It was rolled back: nothing was moved."));
-            }
-            _ => {
-                ui.colored_label(
-                    YELLOW,
-                    t("⚠ Quedó a medias. Usa «Revertir» en el aviso de arriba.", "⚠ It was left unfinished. Use «Revert» in the notice above."),
-                );
-            }
-        }
-        ui.horizontal(|ui| {
-            // Solo si la ruta existe (si no, el Explorador abriría otra carpeta).
-            for (path, label) in [
-                (&op.source, t("📂 Ver origen", "📂 Show source")),
-                (&op.dest, t("📂 Ver destino", "📂 Show destination")),
-            ] {
-                if std::fs::symlink_metadata(path).is_ok()
-                    && ui.small_button(label).on_hover_text(super::explorer_hint()).clicked()
+                if op.registered {
+                    if ui
+                        .button(t("\u{E220} Dejar de vigilar", "\u{E220} Stop watching"))
+                        .on_hover_text(t("Lo quita de esta lista. No toca el enlace ni tus datos.", "Removes it from this list. The link and your data are not touched."))
+                        .clicked()
+                    {
+                        forget = Some(Forget::Unregister(op.id));
+                        ui.close_menu();
+                    }
+                } else if op.stage == Stage::Done
+                    && ui
+                        .add_enabled(ok, egui::Button::new(t("\u{E08A} Deshacer", "\u{E08A} Undo")))
+                        .on_hover_text(t("Devuelve los datos a su sitio original y quita el enlace.", "Puts the data back in its original place and removes the link."))
+                        .on_disabled_hover_text(t("Primero hay que reparar el enlace.", "The link has to be repaired first."))
+                        .clicked()
                 {
-                    super::show_in_explorer(path);
+                    st.confirm = Some(Confirm::new(Action::Undo, op));
+                    ui.close_menu();
                 }
+            });
+            // Un solo botón por fila: lo siguiente que conviene hacer.
+            if let Some(target) = repairs.first() {
+                if ui
+                    .add(theme::suggested(t("Reparar", "Repair")))
+                    .on_hover_text(tr!(
+                        "Apunta el enlace a {}. No mueve ni borra datos.", "Points the link to {}. No data is moved or deleted.",
+                        target.display()
+                    ))
+                    .clicked()
+                {
+                    st.confirm = Some(Confirm::repair(op, target));
+                }
+            } else if health == Some(Health::SourceReplaced) && op.source.is_dir() && op.dest.is_dir() {
+                if ui
+                    .add(theme::suggested(t("Reparar", "Repair")))
+                    .on_hover_text(t("Aparta la carpeta nueva, sin borrarla, y vuelve a poner el enlace.", "Sets the new folder aside, without deleting it, and puts the link back."))
+                    .clicked()
+                {
+                    st.confirm = Some(Confirm::new(Action::Relink, op));
+                }
+            } else if op.stage == Stage::Undone {
+                let how = if permanent {
+                    t("Borra para siempre las copias sobrantes.", "Deletes the leftover copies forever.")
+                } else {
+                    t("Manda las copias sobrantes a la Papelera.", "Sends the leftover copies to the Recycle Bin.")
+                };
+                if ui.add(recycle(t("Quitar sobrantes", "Remove leftovers"), permanent)).on_hover_text(how).clicked() {
+                    st.confirm = Some(Confirm::new(Action::DiscardLeftovers, op));
+                }
+            } else if has_bak {
+                release_button(ui, st, op, &bak, ok, permanent);
+            } else if ok
+                && ui.button(t("Abrir", "Open")).on_hover_text(super::explorer_hint()).clicked()
+            {
+                super::show_in_explorer(&op.dest);
             }
-            if mover::can_forget(op)
+            let size = if op.registered { t("registrado", "registered").to_owned() } else { human_bytes(op.bytes) };
+            ui.label(egui::RichText::new(size).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+        },
+        |ui| {
+            theme::slide(ui, folder_name(op)).on_hover_text(paths_text(op));
+            let color = if ok { theme::colors().text_weak } else { color };
+            let text = egui::RichText::new(detail).size(theme::SIZE_SMALL).color(color);
+            if ok {
+                theme::slide(ui, text);
+            } else {
+                ui.add(egui::Label::new(text).wrap());
+            }
+        },
+    );
+    forget
+}
+
+/// Botón que quita copias: en rojo si se borran para siempre.
+fn recycle(label: &str, permanent: bool) -> egui::Button<'static> {
+    if permanent { theme::danger(label) } else { egui::Button::new(label.to_owned()) }
+}
+
+/// Línea informativa del menú: tipo de enlace y qué pasó con el original.
+fn about(op: &Operation, has_bak: bool) -> String {
+    let note = if op.registered {
+        t("no lo creó PathShift", "not created by PathShift").to_owned()
+    } else if has_bak || op.stage != Stage::Done {
+        human_bytes(op.bytes)
+    } else if op.same_volume {
+        t("mismo disco", "same drive").to_owned()
+    } else {
+        t("respaldo ya liberado", "backup already freed").to_owned()
+    };
+    format!("{} · {note}", op.kind.name())
+}
+
+fn release_button(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, bak: &Path, ok: bool, permanent: bool) {
+    let how = if permanent {
+        t("Lo borra para siempre.", "It is deleted forever.")
+    } else {
+        t("Lo manda a la Papelera.", "It goes to the Recycle Bin.")
+    };
+    let hover = tr!(
+        "El original sigue en {} ocupando unos {}. {how}", "The original is still at {} using about {}. {how}",
+        bak.display(),
+        human_bytes(op.bytes)
+    );
+    if ui
+        .add_enabled(ok, recycle(t("Liberar espacio", "Free space"), permanent))
+        .on_hover_text(hover)
+        .on_disabled_hover_text(t("Primero hay que reparar el enlace.", "The link has to be repaired first."))
+        .clicked()
+    {
+        st.confirm = Some(Confirm::new(Action::ReleaseSpace, op));
+    }
+}
+
+/// Operaciones terminadas, plegadas. Devuelve qué quitar, si se pidió.
+fn show_history(ui: &mut egui::Ui, history: &[Operation]) -> Option<Forget> {
+    let mut forget = None;
+    let title = tr!(
+        "Historial, {}", "History, {}",
+        count(history.len() as u64, t("movimiento terminado", "finished move"), t("movimientos terminados", "finished moves"))
+    );
+    ui.visuals_mut().collapsing_header_frame = false;
+    egui::CollapsingHeader::new(egui::RichText::new(title).size(theme::SIZE_SMALL).color(theme::colors().text_weak))
+        .id_salt("history")
+        .default_open(false)
+        .show_unindented(ui, |ui| {
+            // Solo las que ya no dejan nada en disco se pueden quitar.
+            let finished: Vec<u64> = history.iter().filter(|op| mover::can_forget(op)).map(|op| op.id).collect();
+            for op in history {
+                let icon = if op.stage == Stage::Undone { "\u{E08A}" } else { "\u{E4F8}" };
+                theme::row(
+                    ui,
+                    op.id,
+                    (theme::colors().text_weak, icon),
+                    |ui| {
+                        more_menu(ui, |ui| {
+                            explorer_items(ui, op);
+                            if finished.contains(&op.id)
+                                && ui.button(t("\u{EC54} Quitar del historial", "\u{EC54} Remove from history")).clicked()
+                            {
+                                forget = Some(Forget::One(op.id));
+                                ui.close_menu();
+                            }
+                        });
+                    },
+                    |ui| {
+                        let what = if op.stage == Stage::Undone {
+                            t("Deshecha: los datos volvieron a su sitio", "Undone: the data went back to its place")
+                        } else {
+                            t("Se revirtió: no se movió nada", "Rolled back: nothing was moved")
+                        };
+                        theme::slide(ui, folder_name(op)).on_hover_text(paths_text(op));
+                        theme::help(ui, what);
+                    },
+                );
+                theme::divider(ui);
+            }
+            if !finished.is_empty()
                 && ui
-                    .small_button(t("🧹 Quitar del historial", "🧹 Remove from history"))
-                    .on_hover_text(t("Solo la quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched."))
+                    .button(t("Limpiar historial", "Clear history"))
+                    .on_hover_text(t("Solo vacía esta lista. No toca tus archivos.", "It only empties this list. Your files are not touched."))
                     .clicked()
             {
-                forget = Some(Forget::One(op.id));
+                forget = Some(Forget::All(finished));
             }
         });
-    });
     forget
 }
 
@@ -417,147 +736,58 @@ fn label_hint(op: &Operation) -> String {
         .unwrap_or_default()
 }
 
-fn show_health(ui: &mut egui::Ui, op: &Operation, health: &Health) {
-    let (src, dst) = (op.source.display(), op.dest.display());
+/// Estado del enlace en una frase y su color (verde, ámbar o rojo).
+fn health_text(op: &Operation, health: &Health) -> (egui::Color32, String) {
+    let dst = op.dest.display();
     match health {
-        Health::Ok => {
-            ui.colored_label(GREEN, t("✔ El enlace funciona.", "✔ The link works."));
-        }
-        Health::TargetMissing {
-            drive_present,
-            found,
-        } => {
-            ui.colored_label(RED, tr!("✖ No se encuentra {dst}.", "✖ {dst} cannot be found."));
-            if !found.is_empty() {
-                ui.colored_label(
-                    YELLOW,
-                    tr!(
-                        "Encontré tus datos en otra unidad: parece que el disco{} cambió de letra.", "I found your data on another drive: it looks like the disk{} changed letter.",
-                        label_hint(op)
-                    ),
-                );
-            } else if !drive_present {
-                ui.colored_label(
-                    YELLOW,
-                    tr!(
-                        "La unidad {} no está conectada y no encuentro el disco{} con otra letra. \
-                         Conéctalo y pulsa «Revisar enlaces». Mientras tanto no abras la \
-                         aplicación que usa {src}: podría crear una carpeta nueva vacía.",
-                        "Drive {} is not connected and I cannot find the disk{} under another letter. \
-                         Connect it and press «Check links». Meanwhile do not open the \
-                         application that uses {src}: it could create a new empty folder.",
-                        drive_of(&op.dest),
-                        label_hint(op)
-                    ),
-                );
-            } else {
-                ui.colored_label(
-                    YELLOW,
-                    t("La unidad está, pero la carpeta no: ¿se renombró, se movió o se borró?", "The drive is there, but the folder is not: was it renamed, moved or deleted?"),
-                );
-            }
-        }
-        Health::SourceMissing { found } => {
-            ui.colored_label(RED, tr!("✖ El enlace de {src} desapareció.", "✖ The link at {src} disappeared."));
-            if found.is_empty() {
-                ui.colored_label(YELLOW, tr!("Y tampoco encuentro tus datos en {dst}.", "And I cannot find your data at {dst} either."));
-            }
-        }
-        Health::SourceReplaced => {
-            ui.colored_label(
-                YELLOW,
+        Health::Ok => (green(), tr!("Ahora en {dst}", "Now at {dst}")),
+        Health::TargetMissing { found, drive_present } => match found.first() {
+            Some(now) if drive_of(now) != drive_of(&op.dest) => (
+                yellow(),
                 tr!(
-                    "⚠ En {src} ya no hay un enlace sino una carpeta normal (seguramente la \
-                     aplicación creó una nueva al no encontrar sus datos). Tus datos siguen en \
-                     {dst}. PathShift no toca esa carpeta; arreglar este caso llegará más adelante.",
-                    "⚠ At {src} there is no longer a link but a normal folder (the application \
-                     probably created a new one when it could not find its data). Your data is still in \
-                     {dst}. PathShift does not touch that folder; fixing this case will come later.",
+                    "El disco{} cambió de letra: {} a {}", "The disk{} changed letter: {} to {}",
+                    label_hint(op),
+                    drive_of(&op.dest),
+                    drive_of(now)
                 ),
-            );
-        }
-        Health::PointsElsewhere(t) => {
-            ui.colored_label(
-                YELLOW,
-                tr!(
-                    "⚠ El enlace ahora apunta a {}, no a {dst}. Alguien lo cambió; PathShift no lo toca.", "⚠ The link now points to {}, not to {dst}. Someone changed it; PathShift does not touch it.",
-                    t.display()
-                ),
-            );
-        }
-        Health::Other(e) => {
-            ui.colored_label(RED, tr!("✖ Problema con el enlace: {e}", "✖ Problem with the link: {e}"));
-        }
-    }
-}
-
-/// Devuelve `true` si se pulsó «Dejar de vigilar» (solo enlaces registrados).
-fn done_card(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, permanent: bool) -> bool {
-    let health = st
-        .health
-        .get(&op.id)
-        .cloned()
-        .unwrap_or_else(|| health::check(op, &[]));
-    show_health(ui, op, &health);
-    for target in health.repair_targets() {
-        if ui
-            .button(tr!("🔧 Reparar: apuntar a {}", "🔧 Repair: point to {}", target.display()))
-            .on_hover_text(t("Solo cambia el enlace. No mueve ni borra datos.", "Only changes the link. No data is moved or deleted."))
-            .clicked()
-        {
-            let mut c = Confirm::new(Action::Repair, op);
-            c.target = Some(target.clone());
-            st.confirm = Some(c);
-        }
-    }
-
-    if op.registered {
-        return ui
-            .button(t("👁 Dejar de vigilar", "👁 Stop watching"))
-            .on_hover_text(t("Lo quita de esta lista. No toca el enlace ni tus datos.", "Removes it from this list. The link and your data are not touched."))
-            .clicked();
-    }
-
-    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
-    let has_bak = !op.same_volume && bak.is_dir();
-    if has_bak {
-        ui.colored_label(
-            YELLOW,
-            tr!(
-                "El original sigue en {} ocupando unos {}.", "The original is still at {} using about {}.",
-                bak.display(),
-                human_bytes(op.bytes)
             ),
-        );
-    } else if !op.same_volume {
-        ui.weak(t("Respaldo ya liberado.", "Backup already freed."));
+            Some(now) => (yellow(), tr!("Tus datos están ahora en {}", "Your data is now at {}", now.display())),
+            None if !drive_present => (
+                yellow(),
+                tr!(
+                    "El disco {}{} no está conectado. Conéctalo y pulsa «Revisar». Mientras tanto no abras \
+                     la aplicación que usa esta carpeta: podría crear una nueva vacía.",
+                    "Drive {}{} is not connected. Connect it and press «Check». Meanwhile do not open \
+                     the application that uses this folder: it could create a new empty one.",
+                    drive_of(&op.dest),
+                    label_hint(op)
+                ),
+            ),
+            None => (red(), tr!("No se encuentra {dst}: ¿se renombró, se movió o se borró?", "{dst} cannot be found: was it renamed, moved or deleted?")),
+        },
+        Health::SourceMissing { found } => match found.first() {
+            Some(now) => (yellow(), tr!("El enlace desapareció, pero tus datos siguen en {}", "The link disappeared, but your data is still at {}", now.display())),
+            None => (red(), tr!("El enlace desapareció y tampoco encuentro tus datos en {dst}", "The link disappeared and I cannot find your data at {dst} either")),
+        },
+        Health::SourceReplaced => (
+            yellow(),
+            tr!(
+                "Un programa cambió el enlace por una carpeta nueva (suele pasar al actualizarse). \
+                 Los datos que moviste siguen en {dst}",
+                "A program replaced the link with a new folder (it often happens after an update). \
+                 The data you moved is still at {dst}",
+            ),
+        ),
+        Health::PointsElsewhere(now) => (
+            yellow(),
+            tr!(
+                "El enlace ahora apunta a {}, no a {dst}. Alguien lo cambió; PathShift no lo toca.",
+                "The link now points to {}, not to {dst}. Someone changed it; PathShift does not touch it.",
+                now.display()
+            ),
+        ),
+        Health::Other(e) => (red(), tr!("Problema con el enlace: {e}", "Problem with the link: {e}")),
     }
-
-    ui.horizontal(|ui| {
-        let ok = health.is_ok();
-        let (label, hover) = if permanent {
-            (t("🔥 Liberar espacio", "🔥 Free space"), t("Borra para siempre el original apartado (.bak).", "Deletes the set-aside original (.bak) forever."))
-        } else {
-            (t("🗑 Liberar espacio", "🗑 Free space"), t("Manda el original apartado (.bak) a la Papelera.", "Sends the set-aside original (.bak) to the Recycle Bin."))
-        };
-        if has_bak
-            && ui
-                .add_enabled(ok, if permanent { theme::danger(label) } else { egui::Button::new(label) })
-                .on_hover_text(hover)
-                .clicked()
-        {
-            st.confirm = Some(Confirm::new(Action::ReleaseSpace, op));
-        }
-        if ui
-            .add_enabled(ok, egui::Button::new(t("↩ Deshacer", "↩ Undo")))
-            .on_hover_text(t("Devuelve los datos a su sitio original y quita el enlace.", "Puts the data back in its original place and removes the link."))
-            .on_disabled_hover_text(t("Primero hay que reparar el enlace.", "The link has to be repaired first."))
-            .clicked()
-        {
-            st.confirm = Some(Confirm::new(Action::Undo, op));
-        }
-    });
-    false
 }
 
 fn drive_of(p: &Path) -> String {
@@ -582,22 +812,27 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
         Action::ReleaseSpace => (
             t("¿Liberar espacio?", "Free space?"),
             t("Comprobé que la aplicación funciona bien con los datos movidos", "I checked that the application works fine with the moved data"),
-            t("🗑 Mandar a la Papelera", "🗑 Send to the Recycle Bin"),
+            t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"),
         ),
         Action::Undo => (
             t("¿Deshacer?", "Undo?"),
             t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
-            t("↩ Deshacer", "↩ Undo"),
+            t("\u{E08A} Deshacer", "\u{E08A} Undo"),
         ),
         Action::DiscardLeftovers => (
             t("¿Mandar sobrantes a la Papelera?", "Send leftovers to the Recycle Bin?"),
             t("Comprobé que la aplicación funciona bien tras deshacer", "I checked that the application works fine after undoing"),
-            t("🗑 Mandar a la Papelera", "🗑 Send to the Recycle Bin"),
+            t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"),
         ),
         Action::Repair => (
             t("¿Reparar el enlace?", "Repair the link?"),
             t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
-            t("🔧 Reparar", "🔧 Repair"),
+            t("\u{E5D4} Reparar", "\u{E5D4} Repair"),
+        ),
+        Action::Relink => (
+            t("¿Volver a poner el enlace?", "Put the link back?"),
+            t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
+            t("Reparar", "Repair"),
         ),
     };
     let (mut start, mut cancel) = (false, false);
@@ -618,7 +853,7 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
                         human_bytes(op.bytes)
                     ));
                     ui.colored_label(
-                        YELLOW,
+                        yellow(),
                         tr!(
                             "Ojo: mientras esté en la Papelera sigue ocupando espacio en {}. \
                              Vacía la Papelera para liberarlo de verdad.",
@@ -674,6 +909,23 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
                     ));
                     ui.label(t("No se mueve ni se borra ningún dato: solo cambia el enlace.", "No data is moved or deleted: only the link changes."));
                 }
+                Action::Relink => {
+                    ui.label(tr!(
+                        "1. La carpeta nueva de {} se aparta con otro nombre (terminado en {REPLACED_SUFFIX}). No se borra.",
+                        "1. The new folder at {} is set aside under another name (ending in {REPLACED_SUFFIX}). It is not deleted.",
+                        op.source.display()
+                    ));
+                    ui.label(tr!(
+                        "2. Vuelve a ponerse el enlace a {}.", "2. The link to {} is put back.",
+                        op.dest.display()
+                    ));
+                    ui.colored_label(yellow(), t(
+                        "La aplicación volverá a usar los datos que moviste. Lo que haya guardado desde que \
+                         apareció la carpeta nueva quedará en la carpeta apartada.",
+                        "The application will use the data you moved again. Whatever it saved since the new \
+                         folder appeared will stay in the set-aside folder.",
+                    ));
+                }
             }
             ui.add_space(8.0);
             ui.checkbox(&mut c.checked, checkbox);
@@ -709,32 +961,39 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm, permanent
             Action::ReleaseSpace => mover::release_space(&mut j, op.id, permanent).map(|()| {
                 if permanent {
                     tr!(
-                        "✅ Respaldo borrado para siempre: espacio liberado en {}.", "✅ Backup deleted forever: space freed on {}.",
+                        "\u{E184} Respaldo borrado para siempre: espacio liberado en {}.", "\u{E184} Backup deleted forever: space freed on {}.",
                         drive_of(&op.source)
                     )
                 } else {
                     tr!(
-                        "✅ Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.", "✅ Backup sent to the Recycle Bin. Empty it to free the space on {}.",
+                        "\u{E184} Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.", "\u{E184} Backup sent to the Recycle Bin. Empty it to free the space on {}.",
                         drive_of(&op.source)
                     )
                 }
             }),
             Action::Undo => mover::undo(&mut j, op.id, &counter, &mover::no_fault).map(|()| {
                 tr!(
-                    "✅ Deshecho: {} vuelve a ser una carpeta normal con tus datos.", "✅ Undone: {} is a normal folder with your data again.",
+                    "\u{E184} Deshecho: {} vuelve a ser una carpeta normal con tus datos.", "\u{E184} Undone: {} is a normal folder with your data again.",
                     op.source.display()
                 )
             }),
             Action::DiscardLeftovers => mover::discard_leftovers(&mut j, op.id, permanent).map(|()| {
                 if permanent {
-                    t("✅ Sobrantes borrados para siempre.", "✅ Leftovers deleted forever.").to_owned()
+                    t("\u{E184} Sobrantes borrados para siempre.", "\u{E184} Leftovers deleted forever.").to_owned()
                 } else {
-                    t("✅ Sobrantes enviados a la Papelera.", "✅ Leftovers sent to the Recycle Bin.").to_owned()
+                    t("\u{E184} Sobrantes enviados a la Papelera.", "\u{E184} Leftovers sent to the Recycle Bin.").to_owned()
                 }
+            }),
+            Action::Relink => health::relink_replaced(&mut j, op.id).map(|aside| {
+                tr!(
+                    "\u{E184} Enlace reparado. La carpeta nueva quedó en {}: cuando veas que todo va bien, puedes borrarla.",
+                    "\u{E184} Link repaired. The new folder is at {}: once you see that everything works, you can delete it.",
+                    aside.display()
+                )
             }),
             Action::Repair => health::repair(&mut j, op.id, &target).map(|()| {
                 tr!(
-                    "✅ Enlace reparado: {} ahora apunta a {}.", "✅ Link repaired: {} now points to {}.",
+                    "\u{E184} Enlace reparado: {} ahora apunta a {}.", "\u{E184} Link repaired: {} now points to {}.",
                     op.source.display(),
                     target.display()
                 )
@@ -765,8 +1024,8 @@ fn poll_job(st: &mut ManagerState) {
     st.job = None;
     st.checked = false; // volver a revisar los enlaces
     st.message = Some(match result {
-        Ok(msg) => (GREEN, msg),
-        Err(e) => (RED, tr!("❌ {e}. No se borró nada.", "❌ {e}. Nothing was deleted.")),
+        Ok(msg) => (green(), msg),
+        Err(e) => (red(), tr!("\u{E4F8} {e}. No se borró nada.", "\u{E4F8} {e}. Nothing was deleted.")),
     });
 }
 
@@ -787,13 +1046,13 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
             ui.spinner();
             ui.label(match job.action {
                 Action::Undo => t("Terminando de deshacer…", "Finishing the undo…"),
-                Action::Repair => t("Reparando el enlace…", "Repairing the link…"),
+                Action::Repair | Action::Relink => t("Reparando el enlace…", "Repairing the link…"),
                 _ if job.permanent => t("Borrando…", "Deleting…"),
                 _ => t("Enviando a la Papelera…", "Sending to the Recycle Bin…"),
             });
         });
     }
-    ui.colored_label(YELLOW, t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
+    ui.colored_label(yellow(), t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
     ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
 
@@ -817,6 +1076,56 @@ mod tests {
             dest_volume: None,
             registered: false,
         }
+    }
+
+    #[test]
+    fn history_keeps_only_what_needs_nothing() {
+        let stage = |id, s| {
+            let mut o = op(id, r"C:\a", 1);
+            o.stage = s;
+            o
+        };
+        let ops = vec![
+            (stage(1, Stage::Done), false),
+            (stage(2, Stage::Undone), false),     // con sobrantes
+            (stage(3, Stage::Undone), true),      // sobrantes de otra operación posterior
+            (stage(4, Stage::Undone), false),     // limpia
+            (stage(5, Stage::RolledBack), false),
+            (stage(6, Stage::Copying), false),    // a medias: nunca se esconde
+            (stage(7, Stage::RollbackFailed), false),
+        ];
+        let (rows, history) = split(ops, |o| if o.id == 4 { vec![] } else { vec![o.dest.clone()] });
+        assert_eq!(rows.iter().map(|r| r.op.id).collect::<Vec<_>>(), [1, 2, 6, 7]);
+        assert_eq!(history.iter().map(|o| o.id).collect::<Vec<_>>(), [3, 4, 5]);
+    }
+
+    #[test]
+    fn the_list_can_be_sorted_and_filtered() {
+        let row = |id, source: &str, dest: &str, bytes| {
+            let mut o = op(id, source, bytes);
+            o.dest = dest.into();
+            Row { op: o, left: vec![] }
+        };
+        let list = || vec![row(4, r"C:\x\beta", r"E:\1", 5), row(3, r"C:\x\Alfa", r"D:\2", 9), row(2, r"C:\x\zeta", r"D:\3", 9)];
+        for (order, expect) in [
+            (LinksOrder::Recent, [4, 3, 2]),
+            (LinksOrder::Name, [3, 4, 2]),
+            (LinksOrder::Size, [3, 2, 4]),
+            (LinksOrder::Drive, [3, 2, 4]),
+        ] {
+            let mut rows = list();
+            sort_rows(&mut rows, order);
+            assert_eq!(rows.iter().map(|r| r.op.id).collect::<Vec<_>>(), expect, "{order:?}");
+        }
+
+        let mut rows = list();
+        rows[1].op.stage = Stage::RollbackFailed; // con problemas
+        rows[2].op.stage = Stage::Undone; // solo ocupa espacio
+        rows[2].left = vec![r"D:\3".into()];
+        let ids = |shown| rows.iter().filter(|r| is_shown(r, shown, &HashMap::new(), r.op.id == 4)).map(|r| r.op.id).collect::<Vec<_>>();
+        assert_eq!(ids(Shown::All), [4, 3, 2]);
+        assert_eq!(ids(Shown::Problems), [3]);
+        assert_eq!(ids(Shown::ToFree), [4, 2]);
     }
 
     #[test]

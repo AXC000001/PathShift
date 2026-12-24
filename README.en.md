@@ -11,29 +11,54 @@ hardlinks). Its main use is **moving heavy folders** (for example from
 `%APPDATA%` or `%LOCALAPPDATA%`) **to another drive** and leaving a link behind,
 so programs keep working as if nothing had changed.
 
+> **This is beta 0.4.0.** A preview with a more customizable interface. Parts of it
+> will change in the final version; the stable one is in
+> [Releases](https://github.com/AXC000001/PathShift/releases/latest).
+
 > The interface is available in **English and Spanish**: it follows the Windows
 > language, and you can change it in Settings (🌐 Idioma / Language).
 
 ## What it does
 
-- **Create link**: creates a symlink or junction to an existing folder.
-- **Move and link**: copies the folder to the destination,
+- **Link only**: creates a symlink to an existing folder.
+- **Move folder**: copies the folder to the destination,
   verifies the copy, sets the original aside and leaves a link. It first shows
   a **dry run** of what will happen, including how much free space each drive
   will have. You can also **drag a folder** from File Explorer onto the window.
-- **Manage**: lists past operations and the state of each link
+- Those two pages have two views: **Visual** (from one place to another, with the
+  space on each drive and progress on the arrow) and **Simple** (just the fields).
+- **Shortcuts and drives**, in a card that opens when the mouse is over it. Shortcuts keep the
+  folders you usually move things out of and the ones you move them to: press them or drag
+  them onto the fields. Drives show how full each one is and, after a dry run, how it will
+  end up.
+- **Your way**: the menu can sit on the left, top, right or bottom. The card can be dragged
+  to either side, and it can stay always visible, live in a tray like the Windows one, or be
+  hidden (Ctrl + B shows it; the key can be changed). Each part scrolls and resizes on its own.
+- **My links**: lists past operations and the state of each link
   (OK, broken, drive disconnected). From there you can:
   - **Undo**: bring the data back to its original place.
   - **Free space**: send the original's backup copy to the Recycle Bin.
   - **Repair**: if the destination drive changed letter (e.g. `D:` -> `E:`),
-    find it by its volume serial number and recreate the link.
-  - **Find links** that PathShift did not create and register them for watching.
+    find it by its volume serial number and recreate the link. If a program replaced
+    the link with a new folder (it often happens after an update), it is set aside as
+    `*.pathshift-new`, without deleting it, and the link is put back.
+  - **Show** only part of the list, and **sort** it.
   - **Clear history** of finished operations that leave nothing on disk.
   - See **how much you moved off each drive**, and open the source or destination
     in File Explorer.
-- **Settings**: interface size (80 / 90 / 100 % or fine tuning, also with
+- **Find links** that PathShift did not create and register them for watching.
+- **Progress on the taskbar** while copying; when it finishes, the icon flashes if you
+  are in another window.
+- **Right-click a folder > «Move with PathShift»** (optional, off by default; in
+  Windows 11 it is under «Show more options»). Turn it on in Settings, and turn it off
+  before deleting PathShift.
+- **Check for updates** with a button. It is the only thing that connects to the
+  internet (it asks GitHub for the latest version), and only when you press it; nothing
+  is downloaded or installed.
+- **Settings**: colors (PathShift, dark, light or same as Windows), interface size (from 50 to 200 %, or a custom one with fine tuning, on top of the Windows scale; also with
   Ctrl + / Ctrl −), language, default destination folder and link type,
-  symlink permission status and an optional **expert mode**.
+  symlink permission status, the folder where PathShift keeps its data and an optional
+  **expert mode**.
 
 ## Safety
 
@@ -49,15 +74,15 @@ PathShift is built not to lose data:
 - No folder walk ever follows links, and only one module in the code can delete.
 
 > **Close the application** that uses the folder before moving it (check the
-> icons next to the clock too). If something is using it, PathShift cannot
-> finish and will leave everything as it was.
+> icons next to the clock too). If something is using it, PathShift tells
+> you which program it is before copying anything.
 
 ### Expert mode
 
 In settings you can "fire the nanny": confirmation dialogs go away and
-dangerous options appear (one-click move, permanently delete backups, move
-program folders), each with its own warning. Use it only if you know what you
-are doing: **you can lose data**.
+dangerous options can be turned on (one-click move, allow program folders, keep no
+backups, delete forever), each with its own warning. Use it only if you know what
+you are doing: **you can lose data**.
 
 ## Symlink, junction or hardlink
 
@@ -84,7 +109,8 @@ cargo build --release
 ```
 
 The executable ends up in `target\release\pathshift.exe`. App data (journal and
-settings) is stored in `%LOCALAPPDATA%\PathShift`.
+settings) is stored in `%LOCALAPPDATA%\PathShift`, or in the folder you choose in
+Settings.
 
 Tests:
 

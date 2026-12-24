@@ -1,0 +1,335 @@
+//! ¿Qué programa tiene abierta una carpeta? SOLO LECTURA.
+//!
+//! Windows no deja renombrar una carpeta si algo de dentro está abierto (un
+//! archivo, una subcarpeta o la «carpeta de trabajo» de un programa), y ese es
+//! justo el paso «apartar original». Se busca en dos fases porque preguntar por
+//! los procesos cuesta ~9 ms por elemento: primero una prueba rápida a todo
+//! (`is_open`) y solo de lo ocupado se pregunta quién lo tiene (`users_of`).
+
+use std::fs;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use walkdir::WalkDir;
+use windows_sys::Wdk::Storage::FileSystem::{FileProcessIdsUsingFileInformation, NtQueryInformationFile};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+use super::i18n::t;
+use crate::tr;
+
+/// Con estos hallazgos basta para nombrar a los culpables; el resto no se guarda.
+pub const MAX_OPEN: usize = 24;
+
+/// El proceso «System» de Windows siempre tiene este número.
+const SYSTEM_PID: u32 = 4;
+
+/// Algo de dentro de la carpeta está abierto.
+#[derive(Debug, Default, PartialEq)]
+pub struct Busy {
+    /// Programas que lo tienen abierto, sin repetir (vacío si no se supo cuáles).
+    pub programs: Vec<String>,
+    /// Lo tiene el propio Windows: cerrar programas puede no bastar.
+    pub system: bool,
+    /// Un ejemplo de lo que está abierto.
+    pub example: PathBuf,
+}
+
+impl Busy {
+    /// Qué pasa y qué hacer, en una frase o dos.
+    pub fn explain(&self) -> String {
+        let example = self.example.display();
+        let mut msg = if self.programs.is_empty() {
+            tr!(
+                "Un programa tiene abierta esta carpeta (p. ej. {example}), pero Windows no dice cuál.",
+                "A program has this folder open (e.g. {example}), but Windows does not say which one."
+            )
+        } else {
+            tr!(
+                "La carpeta está en uso por: {} (p. ej. {example}).",
+                "The folder is in use by: {} (e.g. {example}).",
+                self.programs.join(", ")
+            )
+        };
+        msg.push(' ');
+        msg.push_str(if self.system {
+            t(
+                "Cierra los programas que usen esta carpeta (mira junto al reloj); si sigue igual, reinicia Windows.",
+                "Close the programs that use this folder (check next to the clock); if nothing changes, restart Windows.",
+            )
+        } else {
+            t(
+                "Ciérralo del todo (mira también junto al reloj) y vuelve a intentarlo.",
+                "Close it completely (also check next to the clock) and try again.",
+            )
+        });
+        msg
+    }
+}
+
+/// ¿Alguien tiene abierto `path`? Se intenta abrir sin compartir: si otro ya lo
+/// tiene, Windows lo niega. Se cierra al instante y no se lee ni cambia nada.
+/// Cualquier otro error (permisos, ya no existe…) no cuenta como «abierto».
+pub fn is_open(path: &Path) -> bool {
+    fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY) // en archivos equivale a «leer datos»
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
+/// De lo que parecía abierto, qué sigue abierto y quién lo tiene. Espera un
+/// momento antes: el antivirus o el indexador abren archivos solo un instante.
+pub fn confirm(mut open: Vec<PathBuf>) -> Option<Busy> {
+    if open.is_empty() {
+        return None;
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    open.retain(|p| is_open(p));
+    let mut busy = Busy {
+        example: open.first()?.clone(),
+        ..Default::default()
+    };
+    let mut pids: Vec<u32> = open.iter().flat_map(|p| users_of(p)).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    for pid in pids {
+        busy.system |= pid == SYSTEM_PID;
+        let name = program_name(pid);
+        if !busy.programs.contains(&name) {
+            busy.programs.push(name);
+        }
+    }
+    Some(busy)
+}
+
+/// Recorre `root` (sin entrar en enlaces) y dice quién la tiene abierta.
+pub fn find(root: &Path) -> Option<Busy> {
+    let open = WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| !e.file_type().is_symlink() && is_open(e.path()))
+        .map(|e| e.into_path())
+        .take(MAX_OPEN)
+        .collect();
+    confirm(open)
+}
+
+/// Programas en marcha cuyo .exe está dentro de `root`. No impiden mover la
+/// carpeta por sí solos, pero pueden estar escribiendo en ella.
+pub fn running_inside(root: &Path) -> Vec<String> {
+    let mut pids = vec![0u32; 8192];
+    let mut used = 0u32;
+    // SAFETY: el tamaño en bytes corresponde al búfer; `used` es válido.
+    let ok = unsafe { K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut used) };
+    if ok == 0 {
+        return Vec::new();
+    }
+    pids.truncate(used as usize / 4);
+    let mut names = Vec::new();
+    for exe in pids.into_iter().filter_map(exe_of) {
+        if super::preflight::is_inside(&exe, root) {
+            let name = display_name(&exe);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// Procesos que tienen abierto `path` ahora mismo (vacío si no se puede saber).
+fn users_of(path: &Path) -> Vec<u32> {
+    let Ok(file) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return Vec::new();
+    };
+    // Formato: cuántos (u32, alineado a usize) y luego esa cantidad de usize.
+    let mut buf = vec![0usize; 1024];
+    // SAFETY: IO_STATUS_BLOCK es un struct C que admite ceros.
+    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` sigue abierto; el búfer está alineado a usize y se pasa su
+    // tamaño real en bytes.
+    let status = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut io,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(buf.as_slice()) as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    let count = buf[0] as u32 as usize;
+    buf[1..].iter().take(count).map(|pid| *pid as u32).collect()
+}
+
+fn program_name(pid: u32) -> String {
+    if pid == SYSTEM_PID {
+        return "Windows (System)".to_owned();
+    }
+    match exe_of(pid) {
+        Some(exe) => display_name(&exe),
+        None => tr!("un programa protegido (proceso {pid})", "a protected program (process {pid})"),
+    }
+}
+
+/// Ruta del .exe de un proceso.
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: el handle se comprueba y se cierra; `len` es la capacidad del búfer.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        ok
+    };
+    (ok != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+/// «Google Chrome (chrome.exe)», o solo «chrome.exe» si no trae descripción.
+fn display_name(exe: &Path) -> String {
+    let file = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match description(exe) {
+        Some(d) if !d.eq_ignore_ascii_case(&file) => format!("{d} ({file})"),
+        _ => file,
+    }
+}
+
+/// Descripción que el .exe lleva dentro (la que enseña el Administrador de tareas).
+fn description(exe: &Path) -> Option<String> {
+    let wide: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` termina en 0 y el búfer tiene el tamaño que pide Windows.
+    let data = unsafe {
+        let size = GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(wide.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        data
+    };
+    // Primer idioma que declara el archivo: dos u16 (idioma y codificación).
+    let langs = version_value(&data, r"\VarFileInfo\Translation", 1)?;
+    let [a, b, c, d] = *langs.first_chunk::<4>()?;
+    let (lang, page) = (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
+    let raw = version_value(&data, &format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription"), 2)?;
+    let text: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let text = String::from_utf16_lossy(&text);
+    let text = text.trim_matches(['\0', ' ']);
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Un valor del bloque de versión. `unit`: bytes por unidad de la longitud que
+/// da Windows (los textos se cuentan en caracteres de 2 bytes).
+fn version_value<'a>(data: &'a [u8], key: &str, unit: usize) -> Option<&'a [u8]> {
+    let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+    // SAFETY: `data` es un bloque de GetFileVersionInfoW y `key` termina en 0.
+    let ok = unsafe { VerQueryValueW(data.as_ptr().cast(), key.as_ptr(), &mut ptr, &mut len) };
+    if ok == 0 || ptr.is_null() {
+        return None;
+    }
+    // El puntero cae dentro de `data`: se pasa a un trozo comprobado.
+    let start = (ptr as usize).checked_sub(data.as_ptr() as usize)?;
+    data.get(start..start + len as usize * unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn free_folder_is_not_busy() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        assert_eq!(find(&dir), None);
+        assert!(running_inside(&dir).is_empty());
+        assert!(!is_open(&dir.join("no-existe")));
+    }
+
+    #[test]
+    fn open_file_names_the_program() {
+        let tmp = TempDir::new();
+        let (dir, file) = precious_dir(tmp.path());
+        let open = fs::File::open(&file).unwrap();
+        let busy = find(&dir).expect("hay un archivo abierto");
+        assert_eq!(busy.example, file);
+        let me = std::env::current_exe().unwrap();
+        let me = me.file_name().unwrap().to_string_lossy();
+        assert!(busy.programs.iter().any(|p| p.contains(&*me)), "{busy:?}");
+        assert!(busy.explain().contains(&*me));
+        drop(open);
+        assert_eq!(find(&dir), None);
+    }
+
+    /// Como Gemini: un programa cuya carpeta de trabajo y .exe están dentro.
+    #[test]
+    fn program_running_inside_is_named() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let exe = dir.join("miapp.exe");
+        let windir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        fs::copy(windir.join(r"System32\cmd.exe"), &exe).unwrap();
+        let mut child = Command::new(&exe)
+            .current_dir(&dir)
+            .stdin(Stdio::piped()) // espera órdenes: sigue vivo hasta matarlo
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (busy, inside) = (find(&dir), running_inside(&dir));
+        let renamed = fs::rename(&dir, tmp.path().join("otra"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(renamed.is_err(), "Windows no debe dejar renombrarla");
+        let busy = busy.expect("la carpeta de trabajo cuenta como abierta");
+        assert!(busy.programs.iter().any(|p| p.contains("miapp.exe")), "{busy:?}");
+        assert!(inside.iter().any(|p| p.contains("miapp.exe")), "{inside:?}");
+    }
+
+    #[test]
+    fn reads_the_description_of_an_exe() {
+        let windir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let name = display_name(&windir.join("explorer.exe"));
+        assert!(name.ends_with("(explorer.exe)"), "{name}");
+    }
+
+    /// Medición a mano: PATHSHIFT_PROBE=<carpeta> cargo test probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn probe_real_folder() {
+        let dir = PathBuf::from(std::env::var_os("PATHSHIFT_PROBE").unwrap());
+        let start = std::time::Instant::now();
+        println!("{:?} en {:?}", find(&dir), start.elapsed());
+        println!("dentro: {:?}", running_inside(&dir));
+    }
+}

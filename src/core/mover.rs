@@ -17,7 +17,7 @@ use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
 use super::i18n::t;
-use super::{copier, count, human_bytes, scan, volume, LinkKind};
+use super::{busy, copier, count, human_bytes, scan, volume, LinkKind};
 use crate::tr;
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
@@ -422,14 +422,28 @@ fn perform(
             Ok(op)
         }
         Err((stage, e)) => {
-            op.error = Some(e.to_string());
+            // Antes de revertir: borrar la copia tarda y el programa podría soltarla.
+            let error = explain_failure(&op, stage, &e);
+            op.error = Some(error.clone());
             let rollback = rollback(&mut op, journal).map_err(|e| e.to_string());
             Err(MoveError::Failed {
                 stage,
-                error: e.to_string(),
+                error,
                 rollback,
             })
         }
+    }
+}
+
+/// El error de Windows y, si fue porque algo tiene abierto el original (se abrió
+/// durante la copia), qué programa es.
+fn explain_failure(op: &Operation, stage: Stage, e: &io::Error) -> String {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION.
+    let in_use = matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    let touches_source = matches!(stage, Stage::Copying | Stage::Moving | Stage::SettingAside);
+    match (in_use && touches_source).then(|| busy::find(&op.source)).flatten() {
+        Some(busy) => format!("{e} {}", busy.explain()),
+        None => e.to_string(),
     }
 }
 
@@ -1096,6 +1110,44 @@ mod tests {
         assert!(unregister(&mut f.journal, id).is_err(), "una operación real no se olvida");
         let elsewhere = f.tmp.path().join("otro");
         assert!(register(&mut f.journal, &f.src, &elsewhere, LinkKind::Junction).is_err());
+    }
+
+    #[test]
+    fn program_that_opens_the_folder_while_copying_is_named() {
+        for (same_volume, stage) in [(false, Stage::SettingAside), (true, Stage::Moving)] {
+            let mut f = fixture();
+            let op = op(&f, same_volume);
+            let held = std::cell::RefCell::new(None);
+            let file = f.src.join("config.json");
+            let open_late = |s: Stage| {
+                if s == stage {
+                    *held.borrow_mut() = Some(fs::File::open(&file)?);
+                }
+                Ok(())
+            };
+            let err = perform(op, &mut f.journal, &AtomicU64::new(0), &open_late).unwrap_err();
+            held.take();
+            let me = std::env::current_exe().unwrap();
+            let me = me.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(err.to_string().contains(&me), "{err}");
+            assert!(matches!(err, MoveError::Failed { rollback: Ok(()), .. }));
+            assert_original_intact(&f, "en uso");
+        }
+    }
+
+    #[test]
+    fn execute_refuses_an_open_folder_before_copying() {
+        let mut f = fixture();
+        let held = fs::File::open(f.src.join("config.json")).unwrap();
+        let (src, dst) = (f.src.clone(), f.dst.clone());
+        let run = |f: &mut Fixture| {
+            let copied = AtomicU64::new(0);
+            execute(&src, &dst, LinkKind::Junction, Default::default(), &mut f.journal, &copied, &no_fault)
+        };
+        assert!(matches!(run(&mut f), Err(MoveError::Blocked(_))));
+        assert!(f.journal.ops().is_empty() && !dst.exists());
+        drop(held);
+        run(&mut f).unwrap();
     }
 
     #[test]

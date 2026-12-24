@@ -1,12 +1,18 @@
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use eframe::egui;
 
 use crate::core::journal::{Journal, Operation, Stage};
+use crate::core::settings::WindowPlace;
+use crate::core::{data_dir, instance, shell_menu};
+use crate::ui::taskbar::Taskbar;
+use crate::ui::window_bar::WindowBar;
 use crate::core::i18n::{self, t};
 use crate::core::{count, mover};
 use crate::tr;
-use crate::ui::{self, RED, YELLOW};
+use crate::ui::{self, red, yellow};
 
 /// Journal compartido entre la UI y los hilos que ejecutan operaciones.
 pub type SharedJournal = Arc<Mutex<Journal>>;
@@ -15,15 +21,23 @@ pub fn lock(journal: &SharedJournal) -> MutexGuard<'_, Journal> {
     journal.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn open_journal() -> Result<SharedJournal, String> {
+    let dir = data_dir::current()?;
+    Journal::open(dir.join(data_dir::JOURNAL)).map(|j| Arc::new(Mutex::new(j))).map_err(|e| e.to_string())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    CreateLink,
-    Manager,
+    Move,
+    LinkOnly,
+    Links,
+    Find,
     Settings,
 }
 
 pub struct PathShiftApp {
     tab: Tab,
+    dock: ui::dock::Dock,
     create_link: ui::create_link::CreateLinkState,
     manager: ui::manager::ManagerState,
     settings: ui::settings::SettingsState,
@@ -35,20 +49,25 @@ pub struct PathShiftApp {
     close_blocked: bool,
     /// Idioma con el que se escribieron los mensajes que hay en pantalla.
     lang: i18n::Lang,
+    /// Carpetas que llegan de otra ventana que se intentó abrir.
+    requests: mpsc::Receiver<Option<PathBuf>>,
+    taskbar: Option<Taskbar>,
+    /// `None`: se quedó la barra de título de Windows.
+    window_bar: Option<WindowBar>,
+    /// Última posición conocida de la ventana.
+    place: Option<WindowPlace>,
 }
 
 impl PathShiftApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, folder: Option<PathBuf>, data_dir: Option<PathBuf>) -> Self {
         ui::theme::apply(&cc.egui_ctx);
         // El idioma primero: hasta los errores al abrir salen en el correcto.
         let settings = ui::settings::SettingsState::load();
         cc.egui_ctx.set_zoom_factor(settings.scale());
         let lang = settings.get().lang();
         i18n::set(lang);
-        let journal = Journal::default_path()
-            .ok_or_else(|| t("no se encontró la carpeta %LOCALAPPDATA%", "the %LOCALAPPDATA% folder was not found").to_owned())
-            .and_then(|path| Journal::open(path).map_err(|e| e.to_string()))
-            .map(|j| Arc::new(Mutex::new(j)));
+        shell_menu::refresh();
+        let journal = open_journal();
         // Revisar los enlaces al abrir, para avisar si alguno se rompió.
         let mut manager = ui::manager::ManagerState::default();
         if let Ok(j) = &journal {
@@ -56,8 +75,17 @@ impl PathShiftApp {
         }
         let mut create_link = ui::create_link::CreateLinkState::default();
         create_link.set_default_kind(settings.get().default_kind);
+        if let Some(folder) = &folder {
+            create_link.drop_folder(folder);
+        }
+        let place = settings.get().window;
+        // Al quitar la barra de Windows, winit olvida que se pidió maximizada.
+        if place.is_some_and(|p| p.maximized) {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
         Self {
-            tab: Tab::CreateLink,
+            tab: Tab::Move,
+            dock: ui::dock::Dock::new(&settings.get().interface),
             create_link,
             manager,
             settings,
@@ -66,6 +94,10 @@ impl PathShiftApp {
             revert_msg: None,
             close_blocked: false,
             lang,
+            requests: watch_requests(&cc.egui_ctx, data_dir),
+            taskbar: window_id(cc).and_then(Taskbar::new),
+            window_bar: window_id(cc).and_then(|id| WindowBar::new(&cc.egui_ctx, id)),
+            place,
         }
     }
 
@@ -75,11 +107,16 @@ impl PathShiftApp {
         i18n::set(lang);
         if lang != self.lang {
             self.lang = lang;
-            self.revert_msg = None;
-            self.create_link.forget_texts();
-            self.manager.forget_texts();
-            self.settings.forget_texts();
+            shell_menu::refresh();
+            self.forget_texts();
         }
+    }
+
+    fn forget_texts(&mut self) {
+        self.revert_msg = None;
+        self.create_link.forget_texts();
+        self.manager.forget_texts();
+        self.settings.forget_texts();
     }
 
     fn busy(&self) -> bool {
@@ -92,8 +129,8 @@ impl PathShiftApp {
             if let Ok(result) = rx.try_recv() {
                 self.revert = None;
                 self.revert_msg = Some(match result {
-                    Ok(()) => (ui::GREEN, t("✅ Operación revertida: todo quedó como al principio.", "✅ Operation reverted: everything is back as it was.").into()),
-                    Err(e) => (RED, tr!("❌ No se pudo revertir: {e}. No se borró nada.", "❌ Could not revert: {e}. Nothing was deleted.")),
+                    Ok(()) => (ui::green(), t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.").into()),
+                    Err(e) => (red(), tr!("\u{E4F8} No se pudo revertir: {e}. No se borró nada.", "\u{E4F8} Could not revert: {e}. Nothing was deleted.")),
                 });
             }
         }
@@ -101,12 +138,12 @@ impl PathShiftApp {
         let journal = match &self.journal {
             Ok(j) => j.clone(),
             Err(e) => {
-                let msg = format!(
-                    "❌ No se pudo abrir el registro de operaciones ({e}). \
-                     «Mover y enlazar» está desactivado por seguridad."
+                let msg = tr!(
+                    "\u{E4F8} No se pudo abrir el registro de operaciones ({e}). «Mover y enlazar» está desactivado por seguridad.",
+                    "\u{E4F8} Could not open the operations log ({e}). «Move and link» is disabled for safety."
                 );
                 egui::TopBottomPanel::top("journal_error").frame(ui::theme::bar_frame()).show(ctx, |ui| {
-                    ui.colored_label(RED, msg);
+                    ui.colored_label(red(), msg);
                 });
                 return;
             }
@@ -125,20 +162,20 @@ impl PathShiftApp {
             ui.add_space(4.0);
             if show_close_warning {
                 ui.colored_label(
-                    YELLOW,
+                    yellow(),
                     t(
-                        "⚠ Hay una operación en curso. Espera a que termine antes de cerrar PathShift.",
-                        "⚠ An operation is in progress. Wait for it to finish before closing PathShift.",
+                        "\u{E4E0} Hay una operación en curso. Espera a que termine antes de cerrar PathShift.",
+                        "\u{E4E0} An operation is in progress. Wait for it to finish before closing PathShift.",
                     ),
                 );
             }
             for op in &pending {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        YELLOW,
+                        yellow(),
                         tr!(
-                            "⚠ Operación a medias: {}  ->  {} (se quedó en «{}»).",
-                            "⚠ Unfinished operation: {}  ->  {} (stopped at «{}»).",
+                            "\u{E4E0} Operación a medias: {}  ->  {} (se quedó en «{}»).",
+                            "\u{E4E0} Unfinished operation: {}  ->  {} (stopped at «{}»).",
                             op.source.display(),
                             op.dest.display(),
                             op.stage.label()
@@ -146,7 +183,7 @@ impl PathShiftApp {
                     );
                     let can_revert = !self.busy();
                     let button = ui
-                        .add_enabled(can_revert, egui::Button::new(t("↩ Revertir", "↩ Revert")))
+                        .add_enabled(can_revert, egui::Button::new(t("\u{E08A} Revertir", "\u{E08A} Revert")))
                         .on_hover_text(t(
                             "Deja todo como estaba antes de empezar. No borra datos originales.",
                             "Puts everything back as it was before starting. Original data is not deleted.",
@@ -158,7 +195,7 @@ impl PathShiftApp {
                 });
                 if op.stage == Stage::RollbackFailed {
                     if let Some(err) = &op.error {
-                        ui.colored_label(RED, tr!("   La reversión automática falló: {err}", "   The automatic revert failed: {err}"));
+                        ui.colored_label(red(), tr!("   La reversión automática falló: {err}", "   The automatic revert failed: {err}"));
                     }
                 }
             }
@@ -172,7 +209,7 @@ impl PathShiftApp {
             if let Some((color, msg)) = &self.revert_msg {
                 ui.horizontal(|ui| {
                     ui.colored_label(*color, msg);
-                    dismiss = ui.small_button("✖").clicked();
+                    dismiss = ui.small_button("\u{E4F6}").clicked();
                 });
             }
             if dismiss {
@@ -198,7 +235,7 @@ impl PathShiftApp {
             )
         });
         if let Some(path) = dropped {
-            self.tab = Tab::CreateLink;
+            self.tab = Tab::Move;
             self.create_link.drop_folder(&path);
         } else if hovering {
             let screen = ctx.screen_rect();
@@ -210,32 +247,32 @@ impl PathShiftApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                t("📂 Suelta la carpeta para moverla", "📂 Drop the folder to move it"),
+                t("\u{E256} Suelta la carpeta para moverla", "\u{E256} Drop the folder to move it"),
                 egui::FontId::proportional(26.0),
                 egui::Color32::WHITE,
             );
         }
     }
 
-    /// Aviso si algún enlace registrado está roto (fuera de la pestaña Gestionar).
+    /// Aviso, abajo, si algún enlace registrado está roto (fuera de Mis enlaces).
     fn health_banner(&mut self, ctx: &egui::Context) {
         let problems = self.manager.problems() as u64;
-        if problems == 0 || self.tab == Tab::Manager {
+        if problems == 0 || self.tab == Tab::Links {
             return;
         }
-        egui::TopBottomPanel::top("health_alert").frame(ui::theme::bar_frame()).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("health_alert").frame(ui::theme::bar_frame()).show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.colored_label(
-                    YELLOW,
+                    yellow(),
                     tr!(
-                        "⚠ {} con problemas.",
-                        "⚠ {} with problems.",
+                        "\u{E4E0} {} con problemas.",
+                        "\u{E4E0} {} with problems.",
                         count(problems, t("enlace", "link"), t("enlaces", "links"))
                     ),
                 );
-                if ui.button(t("Ver en Gestionar", "Open Manage")).clicked() {
-                    self.tab = Tab::Manager;
+                if ui.button(t("Ver en Mis enlaces", "Open My links")).clicked() {
+                    self.tab = Tab::Links;
                 }
             });
             ui.add_space(4.0);
@@ -267,9 +304,9 @@ impl PathShiftApp {
             if i.consume_key(Modifiers::COMMAND, Key::Num0) {
                 Some(None)
             } else if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
-                Some(Some(0.1))
+                Some(Some(ui::theme::SCALE_STEP))
             } else if i.consume_key(Modifiers::COMMAND, Key::Minus) {
-                Some(Some(-0.1))
+                Some(Some(-ui::theme::SCALE_STEP))
             } else {
                 None
             }
@@ -277,7 +314,7 @@ impl PathShiftApp {
         if let Some(step) = step {
             let z = match step {
                 None => ui::theme::SCALE_DEFAULT,
-                Some(d) => ui::theme::clamp_scale(ctx.zoom_factor() + d),
+                Some(d) => ui::theme::clamp_scale(ctx.zoom_factor() + d).min(ui::theme::max_scale(ctx)),
             };
             ctx.set_zoom_factor(z);
         }
@@ -288,42 +325,203 @@ impl PathShiftApp {
     }
 }
 
+impl PathShiftApp {
+    /// Dibuja la página con todo lo que la rodea. `page` va entre las barras y lo que flota.
+    fn around(&mut self, ctx: &egui::Context, page: impl FnOnce(&mut Self)) {
+        use egui_phosphor::regular as icon;
+        // Primero lo que crea enlaces; después, lo que los enseña.
+        let tabs = [Tab::Move, Tab::LinkOnly, Tab::Links, Tab::Find, Tab::Settings];
+        let item = |icon, name, badge| ui::dock::Item { icon, name, badge };
+        let items = [
+            item(icon::ARROW_RIGHT, t("Mover carpeta", "Move folder"), 0),
+            item(icon::PLUS, t("Solo enlazar", "Link only"), 0),
+            item(icon::LINK, t("Mis enlaces", "My links"), self.manager.problems()),
+            item(icon::MAGNIFYING_GLASS, t("Buscar enlaces", "Find links"), 0),
+            item(icon::GEAR, t("Configuración", "Settings"), 0),
+        ];
+        let at = |tab| tabs.iter().position(|t| *t == tab).unwrap_or(0);
+        if self.settings.combo_pressed(ctx) {
+            self.dock.toggle(&self.settings.get().interface);
+        }
+        let note = self.settings.expert().then(|| t("Modo experto", "Expert mode"));
+        if let Some(n) = self.dock.bars(ctx, self.window_bar.as_ref(), note, &items, at(self.tab), &self.settings.get().interface) {
+            self.tab = tabs[n];
+        }
+        page(self);
+
+        let mut interface = self.settings.get().interface.clone();
+        let mut lists = self.settings.shortcuts();
+        // Solo mientras se ve de qué movimiento se habla.
+        let forecast = self.create_link.forecast().filter(|_| self.tab == Tab::Move);
+        let out = self.dock.float(ctx, &items, at(self.tab), &mut interface, &mut lists, forecast);
+        self.settings.set_dock(interface, lists, out.save);
+        if let Some(n) = out.page {
+            self.tab = tabs[n];
+        }
+        if let Some((side, path)) = out.shortcut {
+            self.use_shortcut(side, &path);
+        }
+    }
+
+    /// Un atajo del menú: rellena la página que se está viendo (o «Mover»).
+    fn use_shortcut(&mut self, side: ui::shortcuts::Side, path: &Path) {
+        match self.tab {
+            Tab::Find => self.manager.search_in(path),
+            Tab::LinkOnly => self.create_link.link_shortcut(side, path),
+            Tab::Move | Tab::Links | Tab::Settings => {
+                self.tab = Tab::Move;
+                self.create_link.move_shortcut(side, path);
+            }
+        }
+    }
+
+    /// Cambia la carpeta de datos si se pidió. Nunca con algo en marcha: el historial
+    /// se está escribiendo.
+    fn data_folder(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let Some(request) = self.settings.take_data_request() else { return };
+        if self.settings.change_data(request) {
+            self.journal = open_journal();
+            self.manager = ui::manager::ManagerState::default();
+            if let Ok(j) = &self.journal {
+                self.manager.refresh(j);
+            }
+            ctx.set_zoom_factor(self.settings.scale());
+        }
+    }
+}
+
+/// Identificador de la ventana para Windows.
+fn window_id(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Atiende a otra ventana de PathShift que se intentó abrir (p. ej. clic derecho).
+fn watch_requests(ctx: &egui::Context, dir: Option<PathBuf>) -> mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    if let Some(dir) = dir {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(300));
+            if let Some(folder) = instance::take_request(&dir) {
+                if tx.send(folder).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+    rx
+}
+
+impl PathShiftApp {
+    fn open_requests(&mut self, ctx: &egui::Context) {
+        while let Ok(folder) = self.requests.try_recv() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if let Some(folder) = folder.filter(|_| !self.busy()) {
+                self.tab = Tab::Move;
+                self.create_link.drop_folder(&folder);
+            }
+        }
+    }
+
+    /// Recoge lo que haya terminado y lo enseña en la barra de tareas. Al acabar, si
+    /// la ventana no está delante, su icono parpadea.
+    fn progress(&mut self, ctx: &egui::Context) {
+        let was_busy = self.create_link.is_busy() || self.manager.is_busy();
+        self.create_link.poll();
+        self.manager.poll();
+        let progress = self.create_link.progress().or_else(|| self.manager.progress());
+        if let Some(taskbar) = &mut self.taskbar {
+            taskbar.set(progress);
+        }
+        if progress.is_some() {
+            // Aunque se esté viendo otra página.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if was_busy && !ctx.input(|i| i.focused) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+
+    /// Recuerda dónde está la ventana. Maximizada o minimizada, conserva el sitio
+    /// que tenía antes.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        // Al abrir, las medidas llegan aún sin la escala de la app ni maximizar.
+        if ctx.cumulative_pass_nr() < 5 {
+            return;
+        }
+        let (zoom, ppp) = (ctx.zoom_factor(), ctx.pixels_per_point());
+        ctx.input(|i| {
+            let v = i.viewport();
+            if v.minimized == Some(true) {
+                return;
+            }
+            if v.maximized == Some(true) {
+                if let Some(place) = &mut self.place {
+                    place.maximized = true;
+                }
+                return;
+            }
+            if let (Some(outer), Some(inner)) = (v.outer_rect, v.inner_rect) {
+                let title = outer.center_top() + egui::vec2(0.0, 15.0);
+                self.place = Some(WindowPlace {
+                    pos: [outer.min.x * zoom, outer.min.y * zoom],
+                    size: [inner.width() * zoom, inner.height() * zoom],
+                    maximized: false,
+                    title_px: [(title.x * ppp) as i32, (title.y * ppp) as i32],
+                });
+            }
+        });
+    }
+}
+
 impl eframe::App for PathShiftApp {
+    /// El fondo, del color de la página: si no, asoma como una raya entre dos paneles
+    /// cuando su borde cae a medio píxel.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        ui::theme::colors().bg.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(place) = self.place {
+            self.settings.set_window(place);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.get().lang();
         self.apply_lang(lang);
+        // Los mensajes guardan su color: con otros colores podrían no leerse.
+        if ui::theme::set_colors(ctx, self.settings.get().colors) {
+            self.forget_texts();
+        }
         self.zoom(ctx);
+        self.open_requests(ctx);
+        self.progress(ctx);
+        self.track_window(ctx);
         // No dejar cerrar la ventana a mitad de una operación.
         if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_blocked = true;
         }
 
-        egui::TopBottomPanel::top("tabs")
-            .frame(ui::theme::bar_frame())
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 22.0;
-                    for (tab, label) in [
-                        (Tab::CreateLink, t("🔗 Crear enlace", "🔗 Create link")),
-                        (Tab::Manager, t("🗂 Gestionar", "🗂 Manage")),
-                        (Tab::Settings, t("⚙ Configuración", "⚙ Settings")),
-                    ] {
-                        if ui::theme::tab(ui, self.tab == tab, label).clicked() {
-                            self.tab = tab;
-                        }
-                    }
-                    if self.settings.expert() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.colored_label(YELLOW, t("⚡ Modo experto", "⚡ Expert mode"))
-                                .on_hover_text(t(
-                                    "Sin confirmaciones. Se cambia en Configuración.",
-                                    "No confirmations. Change it in Settings.",
-                                ));
-                        });
-                    }
-                });
-            });
+        if let Some(bar) = &self.window_bar {
+            bar.keep_min_size(ctx);
+        }
+        self.around(ctx, |app| app.page(ctx));
+        self.data_folder(ctx);
+    }
+}
+
+impl PathShiftApp {
+    fn page(&mut self, ctx: &egui::Context) {
         self.pending_banner(ctx);
         self.health_banner(ctx);
         self.folder_drop(ctx);
@@ -333,12 +531,25 @@ impl eframe::App for PathShiftApp {
             self.create_link.set_default_kind(self.settings.get().default_kind);
         }
         let cfg = self.settings.get().clone();
+        let mut view = cfg.move_view;
+        let mut order = cfg.links_order;
         egui::CentralPanel::default()
             .frame(ui::theme::page_frame())
             .show(ctx, |ui| match self.tab {
-                Tab::CreateLink => ui::create_link::show(ui, &mut self.create_link, journal, &cfg),
-                Tab::Manager => ui::manager::show(ui, &mut self.manager, journal, &cfg),
-                Tab::Settings => ui::settings::show(ui, &mut self.settings),
+                Tab::Move => ui::theme::centered(ui, |ui| {
+                    ui::create_link::show_move(ui, &mut self.create_link, journal, &cfg, self.dock.disks.list(), &mut view);
+                }),
+                Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link, &mut view)),
+                // Las listas usan todo el ancho: ayuda a leer las rutas.
+                Tab::Links => ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order),
+                Tab::Find => ui::manager::show_search(ui, &mut self.manager, journal),
+                Tab::Settings => ui::theme::centered(ui, |ui| ui::settings::show(ui, &mut self.settings)),
             });
+        if order != cfg.links_order {
+            self.settings.set_links_order(order);
+        }
+        if view != cfg.move_view {
+            self.settings.set_move_view(view);
+        }
     }
 }

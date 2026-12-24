@@ -11,29 +11,53 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
 
 [![CI](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml/badge.svg)](https://github.com/AXC000001/PathShift/actions/workflows/ci.yml)
 
+> **Esto es la beta 0.4.0.** Una versión de prueba con la interfaz más personalizable.
+> Parte de ella cambiará en la versión final; la estable está en
+> [Releases](https://github.com/AXC000001/PathShift/releases/latest).
+
 > La interfaz está en **español e inglés**: sigue el idioma de Windows y se puede
 > cambiar en Configuración (🌐 Idioma / Language).
 
 ## Qué hace
 
-- **Crear enlace**: crea un symlink o junction hacia una carpeta que ya existe.
-- **Mover y enlazar**: copia la carpeta al destino, verifica la copia, aparta el
+- **Solo enlazar**: crea un symlink hacia una carpeta que ya existe.
+- **Mover carpeta**: copia la carpeta al destino, verifica la copia, aparta el
   original y deja un enlace. Antes muestra una **simulación** de lo que va a pasar,
   con el espacio libre que le quedará a cada disco. También puedes **arrastrar una
   carpeta** desde el Explorador a la ventana.
-- **Gestionar**: lista las operaciones hechas y el estado de cada enlace
+- Esas dos páginas tienen dos vistas: **Visual** (de un sitio a otro, con el
+  espacio de cada disco y el avance en la flecha) y **Sencilla** (solo los campos).
+- **Atajos y discos**, en una tarjeta que se abre al pasar el mouse. Los atajos guardan las
+  carpetas de donde sueles sacar cosas y donde sueles guardarlas: púlsalos o arrástralos a
+  los campos. Los discos enseñan lo lleno que está cada uno y, al simular, cómo quedará.
+- **A tu gusto**: el menú puede ir a la izquierda, arriba, a la derecha o abajo. La tarjeta se
+  arrastra a cualquier lado, y puede quedar siempre a la vista, en una bandeja como la de
+  Windows u oculta (Ctrl + B la enseña; la tecla se puede cambiar). Cada parte se
+  desplaza y se agranda por su cuenta.
+- **Mis enlaces**: lista las operaciones hechas y el estado de cada enlace
   (correcto, roto, disco desconectado). Permite:
   - **Deshacer**: devuelve los datos a su sitio original.
   - **Liberar espacio**: envía a la Papelera la copia de respaldo del original.
   - **Reparar**: si el disco destino cambió de letra (por ejemplo `D:` -> `E:`),
-    lo encuentra por su número de serie y rehace el enlace.
-  - **Buscar enlaces** que no creó PathShift y registrarlos para vigilarlos.
+    lo encuentra por su número de serie y rehace el enlace. Si un programa cambió el
+    enlace por una carpeta nueva (suele pasar al actualizarse), la aparta como
+    `*.pathshift-new`, sin borrarla, y vuelve a poner el enlace.
+  - **Mostrar** solo una parte de la lista y **ordenarla**.
   - **Limpiar historial** de operaciones terminadas que ya no dejan nada en disco.
   - Ver **cuánto has sacado de cada disco** y abrir el origen o el destino en el
     Explorador.
-- **Configuración**: tamaño de la interfaz (80 / 90 / 100 % o ajuste fino, también
+- **Buscar enlaces** que no creó PathShift y registrarlos para vigilarlos.
+- **Avance en la barra de tareas** mientras copia; al terminar, el icono parpadea si
+  estás en otra ventana.
+- **Clic derecho en una carpeta > «Mover con PathShift»** (opcional, apagado de
+  fábrica; en Windows 11 sale en «Mostrar más opciones»). Se activa en Configuración:
+  apágalo antes de borrar PathShift.
+- **Buscar actualizaciones** con un botón. Es lo único que se conecta a internet
+  (consulta la última versión en GitHub) y solo si lo pulsas; no descarga ni instala nada.
+- **Configuración**: colores (PathShift, oscuro, claro o según Windows), tamaño de la interfaz (de 50 a 200 %, o uno personalizado con el ajuste fino, además de la escala de Windows; también
   con Ctrl + / Ctrl −), idioma, carpeta destino y tipo de enlace por defecto, estado de los
-  permisos para symlinks y un **modo experto** opcional.
+  permisos para symlinks, la carpeta donde PathShift guarda sus datos y un **modo experto**
+  opcional.
 
 ## Seguridad
 
@@ -48,14 +72,15 @@ PathShift está pensado para no perder datos:
 - Ningún recorrido sigue enlaces, y solo un módulo del código puede borrar.
 
 > **Cierra la aplicación** que usa la carpeta antes de moverla (revisa también los
-> iconos junto al reloj). Si algo la está usando, PathShift no podrá terminar y
-> dejará todo como estaba.
+> iconos junto al reloj). Si algo la está usando, PathShift te dice qué
+> programa es antes de copiar nada.
 
 ### Modo experto
 
 En Configuración puedes «despedir a la niñera»: se quitan las ventanas de
-confirmación y aparecen opciones peligrosas (mover en un clic, borrar respaldos
-para siempre, mover carpetas de programas), cada una con su propia advertencia.
+confirmación y se pueden encender opciones peligrosas (mover en un clic, permitir
+carpetas de programas, no guardar respaldos, borrar para siempre), cada una con su
+propia advertencia.
 Úsalo solo si sabes lo que haces: **puedes perder información**.
 
 ## Symlink, junction o hardlink
@@ -83,7 +108,8 @@ cargo build --release
 ```
 
 El ejecutable queda en `target\release\pathshift.exe`. Los datos de la app
-(journal y configuración) se guardan en `%LOCALAPPDATA%\PathShift`.
+(journal y configuración) se guardan en `%LOCALAPPDATA%\PathShift`, o en la carpeta
+que elijas en Configuración.
 
 Pruebas:
 
