@@ -184,6 +184,8 @@ usuario confirme.
      (menos si el monitor es pequeño: `theme::max_scale`; se suma a la
      escala de Windows, que egui ya obedece), Ctrl + / − / 0 propios (`zoom_with_keyboard` apagado), se guarda en
      `Settings.ui_scale`.
+   - Sin instalar nada: la librería de Visual C++ va dentro del .exe (`.cargo/config.toml`, `crt-static`). En un Windows
+     limpio faltaba `VCRUNTIME140.dll` y no abría. `release.yml` no publica un .exe que la pida.
    - Releases: subir SOLO el .exe que compila GitHub Actions (`release.yml`). El
      .exe compilado en local lleva rutas absolutas del PC (p. ej. `C:\Users\<usuario>\.cargo\…`).
    - v0.4.0 (en curso, elegido con el usuario a partir de bocetos): menú

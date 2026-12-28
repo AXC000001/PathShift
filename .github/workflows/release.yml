@@ -27,6 +27,12 @@ jobs:
       - name: Compilar versión final
         run: cargo build --release --locked
 
+      - name: Comprobar que no pide instalar Visual C++
+        shell: pwsh
+        run: |
+          $texto = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/release/pathshift.exe"))
+          if ($texto -match '(?i)(vcruntime|msvcp)\d+(_\d+)?\.dll') { throw "El .exe depende de $($Matches[0])" }
+
       - name: Adjuntar pathshift.exe al Release
         env:
           GH_TOKEN: ${{ github.token }}
