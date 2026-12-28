@@ -199,8 +199,8 @@ usuario confirme.
      4/8/16/24, altos 32 (filas de lista) y 40 (controles), letra 22/16/14. Letra: Segoe UI leída de Windows al
      abrir (no se distribuye). Sin iconos en los botones principales; una sola acción por fila en «Mis
      enlaces»; «Buscar enlaces» es página propia. El aviso de enlaces rotos va abajo.
-   - Colores (`Settings.colors`): Abismo (por defecto), Profundo, Retro (los originales),
-     Oscuro (casi negro), Claro y Según Windows. El valor antiguo `PathShift` se lee como Abismo.
+   - Colores (`Settings.colors`): Según Windows (de fábrica, decidido por el usuario: claro u oscuro), Abismo,
+     Profundo, Retro (los originales), Oscuro (casi negro) y Claro. El valor antiguo `PathShift` se lee como Abismo.
      Son paletas en `theme.rs`: pedir siempre `theme::colors().x` al dibujar, nunca
      guardar un color fijo; un test exige contraste >= 4.5 en todas.
    - Reparar un enlace pisado (`health::relink_replaced`): renombra la carpeta nueva a
@@ -272,7 +272,8 @@ usuario confirme.
      sale en el recuadro de la derecha, una vez para todas, no en una ventana.
    - Quitado con el usuario al pasar a la C: la vista «Sencilla» y la bandeja. Los ajustes guardados con eso se siguen leyendo (hay test).
    - Menú y tarjeta de atajos y discos (`ui/dock.rs`, ajustes en `core/interface.rs`),
-     aprobados por el usuario con ejemplos. El menú va en cualquiera de los cuatro lados; de
+     aprobados por el usuario con ejemplos. El menú va en cualquiera de los cuatro lados
+     (de fábrica arriba, para que quien venga de antes no se pierda, y la tarjeta a la derecha); de
      pie, iconos que se abren al pasar el ratón; acostado, pestañas centradas (arriba, dentro
      de la barra de la ventana). La tarjeta es aparte (decidido: NO juntarla con el menú),
      solo tan alta como su contenido (`share`), y se arrastra por el título a cualquier lado y altura.
@@ -319,10 +320,18 @@ usuario confirme.
    - Listas de los selectores (`ui/stepper.rs`): la elegida se abre SIEMPRE sobre el nombre y el orden no cambia
      nunca. Si así no cabe en `theme::room`, la lista sale en una ventanita propia que puede sobresalir de la app
      (`ui/popup.rs`: con dueña, sin icono en la barra y sin quitar el foco; el teclado lo lleva la ventana
-     principal). Si Windows no la abre, sale debajo, dentro. Nace fuera de la pantalla y se coloca ya dibujada.
+     principal). Si Windows no la abre, sale debajo, dentro. Nace fuera de la pantalla y se coloca ya dibujada,
+     sin la animación con la que Windows abre las ventanas (salía torcida).
+     Al elegir deja de estorbar en el acto (`Popup::let_go`): con el ratón moviéndose encima, Windows solo dibuja la ventanita y
+     la principal no aplicaba lo elegido hasta que se paraba (medido: 660 ms; ahora, 16).
+     Se expande hacia arriba y hacia abajo desde la elegida, y se recoge en ese mismo sitio, sobre el
+     nombre, mientras la recién elegida se desliza hasta ahí (pedido por el usuario; antes, en la fila nueva): dentro,
+     `motion::list`; en la ventanita, Windows enseña solo un trozo (`SetWindowRgn`, `Popup::unfold` y `going`). Mientras
+     se recoge (`LEAVING`) no recibe el ratón ni se dibuja, por lo mismo de los turnos: volver a medir si se toca.
      Diferida y no inmediata: con `panic = "abort"`, un fallo al crear una inmediata cerraría la app.
    - Campos de texto con `theme::field` (su borde se ve en todos los colores; hay test). Lo que se desplaza se
-     desvanece en el borde si hay más (`theme::fade_edges`). Una fila que se quita se encoge (`motion::leaving`).
+     desvanece en el borde si hay más (`theme::fade_edges`). Una fila que se quita se encoge, una nueva abre
+     su hueco y, con otro orden o filtro (`epoch`), cada una va a su nuevo sitio (`motion::leaving`).
    - Sin repetir (pedido por el usuario): el espacio libre, solo en «Hacia» si es el mismo disco; el total, solo en
      «Desde»; en «Mis enlaces», un botón en la fila significa que hay algo pendiente (por eso no está «Abrir»).
      En los textos, siempre «mouse». Descartado: menú del botón derecho en las filas, avisos que se van solos,
@@ -331,9 +340,30 @@ usuario confirme.
      y se desvía sin tirón (`motion::follow`, `glide` y `soft`, que es lo que hay detrás de `theme::ease`). Quieto,
      sale como siempre. Las barras de copia avanzan seguidas (`motion::flow`), siempre por detrás de lo copiado de
      verdad; la cifra es la real.
+   - Cada cosa se mueve según de dónde sale (pedido por el usuario para toda la UI): las ventanas, del botón que se
+     pulsó (`motion::toward`); las páginas, del lado de su pestaña mientras la anterior se va por el otro (`motion::turn`; con las flechas de un selector, del lado de la flecha; elegida en su lista, desde arriba o abajo; según el menú vaya acostado o de
+     pie); el nombre de un selector, del lado de la flecha; la franja de abajo, hacia arriba. Y se cierra por donde salió,
+     con lo de dentro a la vista hasta el final (`theme::unfold`, `help::notice` para un mensaje, `theme::strip` para una franja, `motion::swap` para una cosa que se cambia por otra; nunca un `if` que lo quite de golpe). Lo nuevo, igual.
+     Lo que cambia la ventana entera (colores, idioma, sitio del menú o de la tarjeta: `App::places`) se funde con
+     cómo se veía antes (`motion::finish` con `turns`; con los mismos colores, lo que no cambia no se toca, o se
+     oscurecería a medias). Una página centrada que crece sube poco a poco (`theme::middle`).
+     A la bandeja, la ventana se encoge hacia su icono y vuelve desde él: es una copia en vivo de Windows
+     (`tray::fly`, miniatura de DWM) con la de verdad tapada; la ventana real no se mueve ni cambia su sitio guardado.
    - En una lista abierta, una letra o un número señala la siguiente opción que empieza así (`stepper::typed`).
    - Vistos en el launcher de Suspect (GPL-3.0; se tomaron ideas, no código) y descartados por el usuario: fondo
      con resplandor. Tampoco: cristal borroso, logo en 3D ni animación al abrir.
+   - Motor, de la misma revisión (aprobado por el usuario). `core/durable.rs`: el registro, los ajustes y lo pendiente
+     se guardan con `durable::save` (en el disco antes de seguir), nunca con `fs::write` suelto; antes de quitar un
+     respaldo o un sobrante, `flush_tree` lleva la otra copia al disco, y si el disco falla no se quita nada. Las
+     carpetas se renombran con `durable::rename`, que insiste si algo las tiene un instante: `FRESH` (8 s) lo recién
+     copiado, `SHORT` (2 s) lo del usuario, para decir pronto qué programa estorba.
+   - Tiempo restante (`ui/rate.rs`): según los últimos 20 s, no la media desde el principio.
+   - «Copiar informe» (`core/report.rs`), dentro de «¿Por qué?»: versión, Windows, causa y códigos. NUNCA el mensaje
+     tal cual: lleva rutas y nombres.
+   - «Apagar la PC al terminar» (`core/power.rs`, `App::power_off`): solo a otro disco, vale para esa copia y no se
+     guarda. Solo si TODO acabó bien; avisa 60 s en cualquier página y se para con «No apagar», Esc o empezando otra
+     cosa. Sin forzar (`/t 0`: con espera, Windows cerraría todo a la fuerza). No probarlo de verdad en tests ni capturas.
+   - En `FAULTS`, lo que lleva dentro el error de Windows va ANTES que la explicación de ese error (hay test).
    - `motion.rs`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
    - Pasos (`move_link::step_list`): los mismos en «Ver detalles» y mientras se mueve, con palomitas según
      `preflight::StepKind`; si falla, el que falló queda en rojo. Las palomitas salen siempre; apagar los efectos
@@ -352,6 +382,9 @@ usuario confirme.
    - Texto que no cabe: `theme::slide` (se desliza bajo el ratón y enseña un recuadro con
      todo) y `theme::path_field`; `slide_quiet` si ya hay otro recuadro. No usar
      `Label::truncate`.
+   - Bandeja (`ui/tray.rs`, `App::closing`): apagada de fábrica (`close_to_tray`). Escondida queda MINIMIZADA y sin botón
+     en la barra de tareas, no con `SW_HIDE` a secas: a una ventana oculta no le llega el dibujo y no se recogería lo que
+     termina. Cerrar del todo desde el código, con `tray::quit`, no con `ViewportCommand::Close`.
    - Barra de arriba propia (`ui/window_bar.rs`), a todo lo ancho: logo y nombre, el menú si
      va arriba, y los botones de la ventana. La ventana
      sigue siendo normal (NO usar `with_decorations(false)`); una subclase quita el hueco

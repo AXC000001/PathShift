@@ -36,7 +36,7 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
 - **Atajos y discos**, en una tarjeta que se abre al pasar el mouse. Los atajos guardan las
   carpetas de donde sueles sacar cosas y donde sueles guardarlas: púlsalos o arrástralos a
   los campos. Los discos enseñan lo lleno que está cada uno y cómo quedará al mover.
-- **A tu gusto**: el menú puede ir a la izquierda, arriba, a la derecha o abajo. La tarjeta se
+- **A tu gusto**: el menú va arriba de fábrica y puede ir a la izquierda, a la derecha o abajo. La tarjeta se
   arrastra a cualquier lado, puede quedar siempre a la vista u oculta (Ctrl + B la enseña; la tecla se puede cambiar), y
   sus atajos y discos se ven en lista o en cuadrícula. Cada parte se desplaza y se agranda por
   su cuenta.
@@ -44,7 +44,8 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
   elígelas todas y usa «Mover con PathShift» en el clic derecho (se activa en Configuración).
 - **Atajos temporales**: los últimos sitios donde guardaste algo salen en «Hacia» hasta cerrar
   PathShift; con «+» se quedan.
-- **Sin interrupciones**: mientras copia, la PC no se suspende sola. La pantalla sí se puede apagar.
+- **Sin interrupciones**: mientras copia, la PC no se suspende sola. La pantalla sí se puede apagar. Si quieres, apaga la PC al terminar.
+- **En la bandeja** (opcional, apagado de fábrica): al cerrar la ventana, PathShift se queda junto al reloj. Una copia en marcha sigue y te avisa al terminar.
 - **Teclado y Ayuda**: todas las teclas se pueden cambiar, y F1 abre una Ayuda sin conexión que
   explica cada error: qué pasó, cómo están tus datos y qué hacer.
 - **Efectos a tu gusto**: cuatro estilos, o cada efecto por separado (encendido, intensidad y
@@ -73,7 +74,7 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
   apágalo antes de borrar PathShift.
 - **Buscar actualizaciones** con un botón. Es lo único que se conecta a internet
   (consulta la última versión en GitHub) y solo si lo pulsas; no descarga ni instala nada.
-- **Configuración**: colores (Abismo, Profundo, Retro, Oscuro, Claro o según Windows), tamaño de la interfaz (de 50 a 200 %, o uno personalizado con el ajuste fino, además de la escala de Windows; también
+- **Configuración**: colores (de fábrica, claro u oscuro según Windows; también Abismo, Profundo, Retro, Oscuro o Claro), tamaño de la interfaz (de 50 a 200 %, o uno personalizado con el ajuste fino, además de la escala de Windows; también
   con Ctrl + / Ctrl −), idioma, carpeta destino y tipo de enlace por defecto, estado de los
   permisos para symlinks, la carpeta donde PathShift guarda sus datos y un **modo experto**
   opcional.

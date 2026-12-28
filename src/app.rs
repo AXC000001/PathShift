@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -8,8 +8,9 @@ use crate::core::keys::Act;
 use crate::core::journal::{Journal, Operation, Stage};
 use crate::core::settings::WindowPlace;
 use crate::core::awake::Awake;
-use crate::core::{batch, clipboard, data_dir, instance, shell_menu};
+use crate::core::{batch, clipboard, data_dir, instance, power, shell_menu};
 use crate::ui::taskbar::Taskbar;
+use crate::ui::tray::Tray;
 use crate::ui::window_bar::WindowBar;
 use crate::core::i18n::{self, t};
 use crate::core::{count, mover};
@@ -37,6 +38,66 @@ enum Tab {
     Settings,
 }
 
+/// Lo que se avisa antes de apagar la PC.
+const OFF_AFTER: Duration = Duration::from_secs(60);
+
+/// Lo que cuenta la franja de arriba.
+#[derive(Default)]
+struct TopNotice {
+    closing: bool,
+    pending: Vec<Operation>,
+    message: Option<(egui::Color32, String)>,
+}
+
+struct PowerOff {
+    at: Instant,
+    error: Option<String>,
+    /// Que no se duerma durante la cuenta atrás.
+    _awake: Awake,
+}
+
+/// «La PC se apaga en 42 s». `Some(false)`: no apagar; `Some(true)`: ya.
+fn off_window(ctx: &egui::Context, left: Duration, error: Option<&str>) -> Option<bool> {
+    let mut choice = ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false);
+    let shown = egui::Window::new(t("Terminado", "Finished"))
+        .id(egui::Id::new("power_off"))
+        .collapsible(false)
+        .resizable(false)
+        .constrain_to(ui::theme::room(ctx))
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            if let Some(e) = error {
+                ui::theme::status(ui, red(), e);
+                ui::help::why(ui, e);
+            } else {
+                let secs = left.as_secs_f32().ceil() as u32;
+                ui::theme::status(ui, ui::theme::colors().text, &tr!("La PC se apaga en {secs} s", "The PC turns off in {secs} s"));
+                ui::theme::help(ui, t("Todo se movió bien. Guarda lo que tengas abierto.", "Everything was moved. Save whatever you have open."));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if error.is_some() {
+                    if ui.add(ui::theme::button(t("Cerrar", "Close"))).clicked() {
+                        choice = Some(false);
+                    }
+                    return;
+                }
+                if ui.add(ui::theme::primary(t("No apagar", "Keep it on"))).clicked() {
+                    choice = Some(false);
+                }
+                if ui.add(ui::theme::button(t("Apagar ya", "Turn off now"))).clicked() {
+                    choice = Some(true);
+                }
+            });
+        });
+    if let Some(w) = shown {
+        ui::motion::window(ctx, w.response.id, w.response.layer_id, w.response.rect, choice.is_some());
+    }
+    ctx.request_repaint_after(Duration::from_millis(200));
+    choice
+}
+
 pub struct PathShiftApp {
     tab: Tab,
     dock: ui::dock::Dock,
@@ -48,7 +109,13 @@ pub struct PathShiftApp {
     /// Reversión de una operación pendiente, corriendo en segundo plano.
     revert: Option<mpsc::Receiver<Result<(), String>>>,
     revert_msg: Option<(egui::Color32, String)>,
+    /// Lo último que dijo la franja de arriba: es lo que se ve mientras se cierra.
+    said: TopNotice,
+    /// Los enlaces con problemas de los que habló la de abajo.
+    problems_said: u64,
     close_blocked: bool,
+    /// Cuenta atrás para apagar la PC.
+    off: Option<PowerOff>,
     /// Idioma con el que se escribieron los mensajes que hay en pantalla.
     lang: i18n::Lang,
     /// Carpetas que llegan de otra ventana que se intentó abrir.
@@ -56,6 +123,7 @@ pub struct PathShiftApp {
     taskbar: Option<Taskbar>,
     /// `None`: se quedó la barra de título de Windows.
     window_bar: Option<WindowBar>,
+    tray: Option<Tray>,
     /// Última posición conocida de la ventana.
     place: Option<WindowPlace>,
 }
@@ -96,11 +164,15 @@ impl PathShiftApp {
             journal,
             revert: None,
             revert_msg: None,
+            said: TopNotice::default(),
+            problems_said: 0,
             close_blocked: false,
+            off: None,
             lang,
             requests: watch_requests(&cc.egui_ctx, data_dir),
             taskbar: window_id(cc).and_then(Taskbar::new),
             window_bar: window_id(cc).and_then(|id| WindowBar::new(&cc.egui_ctx, id)),
+            tray: window_id(cc).and_then(|id| Tray::new(&cc.egui_ctx, id)),
             place,
         }
     }
@@ -146,7 +218,7 @@ impl PathShiftApp {
                     "\u{E4F8} No se pudo abrir el registro de operaciones ({e}). «Mover carpeta» está desactivado por seguridad.",
                     "\u{E4F8} Could not open the operations log ({e}). «Move folder» is disabled for safety."
                 );
-                egui::TopBottomPanel::top("journal_error").frame(ui::theme::bar_frame()).show(ctx, |ui| {
+                ui::theme::strip(ctx, "journal_error", true, true, |ui| {
                     ui.colored_label(red(), &msg);
                     ui::help::why(ui, &msg);
                 });
@@ -159,13 +231,13 @@ impl PathShiftApp {
             Err(_) => Vec::new(),
         };
         let show_close_warning = self.close_blocked && self.busy();
-        if pending.is_empty() && self.revert_msg.is_none() && !show_close_warning {
-            return;
+        let open = !pending.is_empty() || self.revert_msg.is_some() || show_close_warning;
+        if open {
+            self.said = TopNotice { closing: show_close_warning, pending, message: self.revert_msg.clone() };
         }
-
-        egui::TopBottomPanel::top("pending").frame(ui::theme::bar_frame()).show(ctx, |ui| {
-            ui.add_space(4.0);
-            if show_close_warning {
+        let said = std::mem::take(&mut self.said);
+        ui::theme::strip(ctx, "pending", true, open, |ui| {
+            if said.closing {
                 ui.colored_label(
                     yellow(),
                     t(
@@ -174,7 +246,7 @@ impl PathShiftApp {
                     ),
                 );
             }
-            for op in &pending {
+            for op in &said.pending {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         yellow(),
@@ -193,7 +265,7 @@ impl PathShiftApp {
                             "Deja todo como estaba antes de empezar. No borra datos originales.",
                             "Puts everything back as it was before starting. Original data is not deleted.",
                         ));
-                    if button.clicked() {
+                    if button.clicked() && open {
                         self.revert_msg = None;
                         self.revert = Some(start_revert(ctx, journal.clone(), op.id));
                     }
@@ -212,7 +284,7 @@ impl PathShiftApp {
                 });
             }
             let mut dismiss = false;
-            if let Some((color, msg)) = &self.revert_msg {
+            if let Some((color, msg)) = &said.message {
                 ui.horizontal(|ui| {
                     ui.colored_label(*color, msg);
                     dismiss = ui.small_button("\u{E4F6}").clicked();
@@ -224,8 +296,8 @@ impl PathShiftApp {
             if dismiss {
                 self.revert_msg = None;
             }
-            ui.add_space(4.0);
         });
+        self.said = said;
     }
 }
 
@@ -312,25 +384,24 @@ impl PathShiftApp {
     /// Aviso, abajo, si algún enlace registrado está roto (fuera de Mis enlaces).
     fn health_banner(&mut self, ctx: &egui::Context) {
         let problems = self.manager.problems() as u64;
-        if problems == 0 || self.tab == Tab::Links {
-            return;
+        if problems > 0 {
+            self.problems_said = problems;
         }
-        egui::TopBottomPanel::bottom("health_alert").frame(ui::theme::bar_frame()).show(ctx, |ui| {
-            ui.add_space(4.0);
+        let problems_said = self.problems_said;
+        ui::theme::strip(ctx, "health_alert", false, problems > 0 && self.tab != Tab::Links, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     yellow(),
                     tr!(
                         "\u{E4E0} {} con problemas.",
                         "\u{E4E0} {} with problems.",
-                        count(problems, t("enlace", "link"), t("enlaces", "links"))
+                        count(problems_said, t("enlace", "link"), t("enlaces", "links"))
                     ),
                 );
                 if ui.add(ui::theme::button(t("Ver en Mis enlaces", "Open My links"))).clicked() {
                     self.tab = Tab::Links;
                 }
             });
-            ui.add_space(4.0);
         });
     }
 }
@@ -418,16 +489,20 @@ impl PathShiftApp {
         if let Some(n) = self.dock.bars(ctx, self.window_bar.as_ref(), note, &items, at(self.tab), &self.settings.get().interface) {
             self.tab = tabs[n];
         }
+        let before = self.settings.get().interface.clone();
         page(self);
 
-        let mut interface = self.settings.get().interface.clone();
+        // Si la página acaba de cambiarla, la tarjeta sigue como estaba en este fotograma, igual que el menú y la
+        // página: así cambia todo a la vez.
+        let chosen = Some(self.settings.get().interface.clone()).filter(|now| *now != before);
+        let mut interface = before;
         let mut lists = self.settings.shortcuts();
         lists.temp = self.create_link.temp_shortcuts(&lists.to);
         // Solo mientras se ve de qué movimiento se habla.
         let forecast = if self.tab == Tab::Move { self.create_link.forecast() } else { Vec::new() };
         let out = self.dock.float(ctx, &items, at(self.tab), &mut interface, &mut lists, &forecast);
         self.create_link.set_temp_shortcuts(std::mem::take(&mut lists.temp));
-        self.settings.set_dock(interface, lists, out.save);
+        self.settings.set_dock(chosen.unwrap_or(interface), lists, out.save);
         if let Some(n) = out.page {
             self.tab = tabs[n];
         }
@@ -497,6 +572,7 @@ fn watch_requests(ctx: &egui::Context, dir: Option<PathBuf>) -> mpsc::Receiver<V
 impl PathShiftApp {
     fn open_requests(&mut self, ctx: &egui::Context) {
         while let Ok(folders) = self.requests.try_recv() {
+            self.come_back();
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if !folders.is_empty() && !self.busy() {
@@ -515,6 +591,13 @@ impl PathShiftApp {
         if !self.create_link.set_freeing(self.manager.freeing()) {
             self.manager.stop_telling();
         }
+        if self.create_link.take_off_due() {
+            self.off = Some(PowerOff { at: Instant::now() + OFF_AFTER, error: None, _awake: Awake::new() });
+            // Que se vea: es lo único que puede pararlo.
+            self.come_back();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+        }
         let progress = self.create_link.progress().or_else(|| self.manager.progress());
         if let Some(taskbar) = &mut self.taskbar {
             taskbar.set(progress);
@@ -523,7 +606,40 @@ impl PathShiftApp {
             // Aunque se esté viendo otra página.
             ctx.request_repaint_after(Duration::from_millis(250));
         } else if was_busy && !ctx.input(|i| i.focused) {
+            if let Some(tray) = &self.tray {
+                tray.tell(t("Terminó. Ábrelo para ver cómo quedó.", "It finished. Open it to see how it went."));
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+    }
+
+    /// Si estaba junto al reloj, la ventana vuelve.
+    fn come_back(&self) {
+        if let Some(tray) = &self.tray {
+            tray.show();
+        }
+    }
+
+    /// Al cerrar: a la bandeja si se eligió. Con una operación a medias, nunca se cierra del todo.
+    fn closing(&mut self, ctx: &egui::Context) {
+        if self.tray.as_ref().is_some_and(Tray::take_quit) {
+            if self.busy() {
+                self.come_back();
+                self.close_blocked = true;
+            } else {
+                ui::tray::quit(ctx);
+            }
+        }
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        // La cuenta atrás para apagar no se esconde: cerrar la ventana la para.
+        let stays = !ui::tray::quitting(ctx) && self.settings.get().close_to_tray && self.off.is_none();
+        if stays && self.tray.as_ref().is_some_and(Tray::hide) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if self.busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_blocked = true;
         }
     }
 
@@ -557,6 +673,12 @@ impl PathShiftApp {
             }
         });
     }
+
+    /// Lo que, al cambiar, recoloca o reescribe la ventana entera.
+    fn places(&self) -> impl PartialEq {
+        let s = self.settings.get();
+        (s.lang() as u8, s.interface.menu, s.interface.panel, s.interface.panel_right)
+    }
 }
 
 impl eframe::App for PathShiftApp {
@@ -567,12 +689,16 @@ impl eframe::App for PathShiftApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(tray) = &self.tray {
+            tray.remove();
+        }
         if let Some(place) = self.place {
             self.settings.set_window(place);
         }
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        ui::motion::tick(ctx);
         // La lista que se sale de la ventana no se desplaza.
         if raw.viewport_id == egui::ViewportId::ROOT {
             ui::motion::wheel(ctx, raw);
@@ -582,6 +708,7 @@ impl eframe::App for PathShiftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.get().lang();
         self.apply_lang(lang);
+        let places = self.places();
         // Los mensajes guardan su color: con otros colores podrían no leerse.
         if ui::theme::set_colors(ctx, self.settings.get().colors) {
             self.forget_texts();
@@ -591,10 +718,9 @@ impl eframe::App for PathShiftApp {
         self.open_requests(ctx);
         self.progress(ctx);
         self.track_window(ctx);
-        // No dejar cerrar la ventana a mitad de una operación.
-        if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_blocked = true;
+        self.closing(ctx);
+        if let Some(tray) = &self.tray {
+            tray.arrive();
         }
 
         if let Some(bar) = &self.window_bar {
@@ -602,12 +728,33 @@ impl eframe::App for PathShiftApp {
         }
         self.paste(ctx);
         self.around(ctx, |app| app.page(ctx));
-        ui::motion::finish(ctx);
+        self.power_off(ctx);
+        // Otros colores, otro idioma u otro sitio para el menú o la tarjeta: de una cosa a la otra, sin golpe.
+        let turns = ui::theme::colors_change(self.settings.get().colors) || self.places() != places;
+        ui::motion::finish(ctx, turns);
         self.data_folder(ctx);
     }
 }
 
 impl PathShiftApp {
+    /// La cuenta atrás, en cualquier página. Si se empieza otra cosa, ya no se apaga.
+    fn power_off(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            self.off = None;
+        }
+        let Some(off) = &mut self.off else { return };
+        let left = off.at.saturating_duration_since(Instant::now());
+        let choice = off_window(ctx, left, off.error.as_deref());
+        if choice == Some(false) {
+            self.off = None;
+        } else if off.error.is_none() && (choice == Some(true) || left.is_zero()) {
+            match power::off() {
+                Ok(()) => self.off = None,
+                Err(e) => off.error = Some(tr!("No se pudo apagar la PC: {e}", "The PC could not be turned off: {e}")),
+            }
+        }
+    }
+
     fn page(&mut self, ctx: &egui::Context) {
         self.pending_banner(ctx);
         self.health_banner(ctx);
@@ -621,10 +768,11 @@ impl PathShiftApp {
         let mut to_links = None;
         let mut go = None;
         let mut order = cfg.links_order;
+        let next = if cfg.interface.menu.beside() { egui::Vec2::DOWN } else { egui::Vec2::RIGHT };
         egui::CentralPanel::default()
             .frame(ui::theme::page_frame())
             .show(ctx, |ui| {
-                ui::motion::turn(ui, "page", self.tab as usize, |ui| match self.tab {
+                ui::motion::turn(ui, "page", self.tab as usize, next, |ui| match self.tab {
                 Tab::Move => ui::theme::centered(ui, |ui| {
                     to_links = ui::create_link::show_move(ui, &mut self.create_link, journal, &cfg, self.dock.disks.list());
                 }),

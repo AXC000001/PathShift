@@ -61,7 +61,7 @@ impl Disks {
 }
 
 /// Cómo se dibujan.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum Look {
     Rows,
     Grid,

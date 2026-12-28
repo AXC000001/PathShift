@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::journal::{Journal, Operation, Stage};
 use super::copier::Cancel;
+use super::durable;
 use super::mover::{self, MoveError};
 use super::preflight::{self, is_inside, same_path, with_suffix, Options, Plan};
 use super::i18n::t;
@@ -394,9 +395,7 @@ fn save_pending(path: &Path, kind: LinkKind, trips: &[Trip]) -> io::Result<()> {
 }
 
 fn write_pending(path: &Path, pending: &Pending) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(pending).map_err(io::Error::other)?)?;
-    fs::rename(&tmp, path)
+    durable::save(path, &serde_json::to_vec_pretty(pending).map_err(io::Error::other)?)
 }
 
 /// Lo que faltaba por mover cuando la app se cerró de golpe. Se recoge una vez.

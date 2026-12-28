@@ -137,10 +137,19 @@ impl Unblock {
                 merge(&mut programs, p.clone());
             }
         }
-        for program in programs {
+        for (n, program) in programs.into_iter().enumerate() {
             let step = self.steps.iter().find(|(p, _)| p.same(&program)).map(|s| &s.1);
             admin |= matches!(step, Some(Step::Asked(Asked::Denied, _)));
-            want = program_buttons(ui, program, step, expert).or(want);
+            let what = match step {
+                None => 0,
+                Some(Step::Doubt) => 1,
+                Some(Step::Failed(_)) => 2,
+                Some(Step::Asked(Asked::Sent, at)) => if at.elapsed() < PATIENCE { 3 } else { 4 },
+                Some(Step::Asked(Asked::NoWindow, _)) => 5,
+                Some(Step::Asked(Asked::Denied, _)) => 6,
+            };
+            let id = ("program", n, program.name.clone());
+            want = motion::swap(ui, id, what, |ui| program_buttons(ui, program, step, expert)).or(want);
         }
         if admin && can_be_admin() {
             let button = big(ui, format!("{} {}", icon::SHIELD, t("Abrir como administrador", "Open as administrator")));
@@ -151,14 +160,16 @@ impl Unblock {
             if ui.add_enabled(!self.waiting(), button).on_hover_text(tip).clicked() {
                 want = Some(Want::Admin);
             }
-            if self.waiting() {
+            theme::unfold_still(ui, "waiting", self.waiting(), |ui| {
                 theme::help(ui, t("Responde a la pregunta de Windows.", "Answer the question from Windows."));
+            });
+        }
+        motion::swap(ui, "refused", &self.refused, |ui| {
+            if let Some(why) = &self.refused {
+                theme::help(ui, why);
+                super::help::why(ui, why);
             }
-        }
-        if let Some(why) = &self.refused {
-            theme::help(ui, why);
-            super::help::why(ui, why);
-        }
+        });
         want
     }
 }

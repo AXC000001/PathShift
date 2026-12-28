@@ -1,6 +1,7 @@
 //! Página «Mover carpeta»: qué mover y adónde, la revisión (preflight) que se hace sola, la
 //! pregunta y el movimiento. Con dos o más carpetas, «Desde» pasa a ser una lista.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -14,6 +15,7 @@ use super::manager::Freeing;
 use super::create_link::{not_folders, pick_folder, pick_folders, symlink_hint};
 use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
 use super::guide::{self, Now};
+use super::rate::Rate;
 use super::move_visual::{self, free_on, name_of, Change, DestPreview, Head};
 use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
@@ -37,6 +39,8 @@ const PAUSE: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub struct MoveState {
+    /// Lo último acabó bien y se pidió apagar la PC (`take_off_due`).
+    off_due: bool,
     /// Con una sola carpeta: qué y adónde.
     source: String,
     dest: String,
@@ -183,6 +187,11 @@ impl MoveState {
     /// Recoge el resultado aunque se esté viendo otra página.
     pub fn poll(&mut self) {
         self.poll_run();
+    }
+
+    /// Acabó bien y se pidió apagar la PC. Se dice una vez.
+    pub fn take_off_due(&mut self) -> bool {
+        std::mem::take(&mut self.off_due)
     }
 
     pub fn progress(&self) -> Option<Progress> {
@@ -656,6 +665,8 @@ impl MoveState {
         });
         let stopped = job.steps();
         let stopped = Some((stopped.0.to_vec(), stopped.1)).filter(|(steps, at)| *at < steps.len() && job.kind.load(Ordering::Relaxed) != NOT_STARTED);
+        // Si algo falló o se canceló, se queda encendida: hay algo que leer.
+        self.off_due = job.off.get() && job.ends.iter().all(|e| matches!(e, Some(Ok(_))));
         let ends: Vec<_> = job.cargo.into_iter().map(|c| c.trip.source).zip(job.ends).collect();
         if self.many() {
             self.ended = Some(Ended { ends, permanent: job.inputs.opts.permanent });
@@ -765,6 +776,11 @@ fn has_backup(op: &Operation) -> bool {
 
 /// «Liberar 1.2 GB». Después, el avance y cómo quedó, sin salir de la página.
 fn free_button(ui: &mut egui::Ui, ops: &[&Operation], freeing: Option<&Freeing>) -> Option<Wish> {
+    let what = freeing.map(|f| matches!(f, Freeing::Working));
+    motion::swap(ui, "free", what, |ui| free_state(ui, ops, freeing))
+}
+
+fn free_state(ui: &mut egui::Ui, ops: &[&Operation], freeing: Option<&Freeing>) -> Option<Wish> {
     match freeing {
         Some(Freeing::Working) => {
             ui.horizontal(|ui| {
@@ -895,7 +911,9 @@ struct RunJob {
     /// La que se está moviendo.
     at: usize,
     ends: Vec<Option<Finished>>,
-    started: Instant,
+    rate: RefCell<Rate>,
+    /// Apagar la PC cuando acaben todas.
+    off: Cell<bool>,
     /// Se está preguntando si se cancela. La copia sigue mientras tanto.
     asking: bool,
 }
@@ -953,7 +971,7 @@ impl RunJob {
             ctx.request_repaint();
         });
         let ends = cargo.iter().map(|_| None).collect();
-        Self { inputs: inputs.clone(), rx, watch, step, kind: doing, cargo, at: 0, ends, started: Instant::now(), asking: false }
+        Self { inputs: inputs.clone(), rx, watch, step, kind: doing, cargo, at: 0, ends, rate: RefCell::default(), off: Cell::default(), asking: false }
     }
 
     /// Se puede cancelar: solo mientras se copia o se comprueba la copia.
@@ -1096,7 +1114,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         |ui, st, inputs| change = body(ui, st, inputs, cfg, disks),
     );
     match st.unblock.answer() {
-        Some(true) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+        Some(true) => super::tray::quit(ui.ctx()),
         // La lista ya no la va a recoger nadie.
         Some(false) => _ = st.hand_over(&inputs, false),
         None => {}
@@ -1256,7 +1274,7 @@ fn list_boxes(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Di
         |ui| {
             let name = Some(count(list.len() as u64, t("carpeta", "folder"), t("carpetas", "folders")));
             add = Head { role: t("Desde", "From"), side: &free_from, glyph: icon::FOLDERS, name, empty: "", detail: &total, add: true }.show(ui);
-            folder_list::show(ui, list_ui, list, &targets, &rows, &places, editable);
+            motion::swap(ui, "from", 2, |ui| folder_list::show(ui, list_ui, list, &targets, &rows, &places, editable));
         },
         |ui| {
             let name = name_of(&place).or_else(|| (!place.as_os_str().is_empty()).then(|| place.display().to_string()));
@@ -1438,14 +1456,14 @@ fn progress_title(job: &RunJob) -> String {
 
 /// Lo que cuenta el recuadro. Devuelve lo que se pulsó dentro.
 fn body(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs, cfg: &Settings, disks: &[Disk]) -> Option<Wish> {
-    if st.restored && !st.asking {
+    theme::unfold_still(ui, "restored", st.restored && !st.asking, |ui| {
         guide::line(
             ui,
             (yellow(), icon::CLOCK_COUNTER_CLOCKWISE),
             t("Faltaba esto por mover", "This was left to move"),
             t("PathShift se cerró antes de terminar. No se mueve nada hasta que pulses el botón.", "PathShift closed before finishing. Nothing moves until you press the button."),
         );
-    }
+    });
     for note in &st.notes {
         note.show(ui);
     }
@@ -1623,6 +1641,10 @@ fn ended_notes(ended: &Ended, left: usize) -> Vec<Note> {
 }
 
 fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
+    motion::swap(ui, "cancelling", job.cancelling(), |ui| progress(ui, job));
+}
+
+fn progress(ui: &mut egui::Ui, job: &RunJob) {
     let step = job.step();
     let now = &job.cargo[job.at];
     if job.cancelling() {
@@ -1634,18 +1656,19 @@ fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
         return;
     }
-    if job.asking && job.can_cancel() {
+    theme::unfold_still(ui, "cancel?", job.asking && job.can_cancel(), |ui| {
         let rest = if job.at + 1 < job.cargo.len() {
             t("Se borra la copia a medias. Tu carpeta original no se toca, y las que faltan se quedan en su sitio.", "The unfinished copy is deleted. Your original folder is not touched, and the ones left stay in their place.")
         } else {
             t("Se borra la copia a medias. Tu carpeta original no se toca.", "The unfinished copy is deleted. Your original folder is not touched.")
         };
         theme::status(ui, theme::colors().text, rest);
-    }
+    });
     if job.cargo.len() > 1 {
         guide::line(ui, (theme::colors().accent_hover, icon::FOLDER), &name_of(&now.trip.source).unwrap_or_default(), &progress_title(job));
     }
     show_part(ui, job);
+    off_switch(ui, job);
     let (steps, doing) = job.steps();
     if !steps.is_empty() {
         ui.add_space(4.0);
@@ -1676,16 +1699,37 @@ fn show_part(ui: &mut egui::Ui, job: &RunJob) {
             let bar = motion::flow(ui.ctx(), egui::Id::new("copy_bar"), part);
             theme::meter(ui, &[(bar, theme::colors().accent_hover)]);
             theme::help(ui, &tr!("{:.0} % · {} de {}", "{:.0} % · {} of {}", part * 100.0, human_bytes(copied), human_bytes(job.total())));
-            let rate = super::rate_text(copied, job.total(), job.started.elapsed());
+            let rate = job.rate.borrow_mut().text(copied, job.total());
             theme::help(ui, rate.trim_start_matches(" · "));
         });
     } else if job.step() == 1 && copied > 0 {
         theme::help(ui, &human_bytes(copied));
     }
     theme::status(ui, yellow(), t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
-    if job.nearly() {
+    let nearly = job.nearly();
+    motion::swap(ui, "nearly", nearly, |ui| if nearly {
         theme::help(ui, t("Ya casi. Desde aquí se termina o se deshace solo.", "Almost there. From here it finishes or undoes itself."));
+    });
+}
+
+/// Apagar la PC al terminar. Vale para esta copia: la próxima vez vuelve a estar quitado.
+fn off_switch(ui: &mut egui::Ui, job: &RunJob) {
+    // En el mismo disco es un instante.
+    if job.cargo.iter().all(|c| c.same_volume) {
+        return;
     }
+    let name = t("Apagar la PC al terminar", "Turn off the PC when it finishes");
+    ui.horizontal(|ui| {
+        let on = job.off.get();
+        let pressed = theme::switch(ui, on, theme::colors().teal, name).clicked();
+        if ui.add(egui::Label::new(name).selectable(false).sense(egui::Sense::click())).clicked() || pressed {
+            job.off.set(!on);
+        }
+    });
+    let off = job.off.get();
+    motion::swap(ui, "off", off, |ui| if off {
+        theme::help(ui, t("Antes avisa un minuto. Si algo falla, se queda encendida.", "It warns you a minute before. If something fails, it stays on."));
+    });
 }
 
 /// Cuándo se recupera el espacio del disco de origen: no es al terminar de mover.
@@ -2019,6 +2063,11 @@ mod tests {
             self.texts.iter().any(|(seen, _)| seen.contains(text))
         }
 
+        /// Hasta que nada se mueve.
+        fn rest(&mut self) {
+            (0..25).for_each(|_| self.frame(vec![]));
+        }
+
         /// Espera a que se cumpla algo.
         fn wait(&mut self, what: &str, ok: impl Fn(&Self) -> bool) {
             let limit = Instant::now() + Duration::from_secs(20);
@@ -2036,6 +2085,8 @@ mod tests {
         /// Espera a que termine de revisar.
         fn checked(&mut self) {
             self.wait("revisado", |b| matches!(b.st.phase(), Phase::Planned(_)));
+            // El texto nuevo tarda un poco en verse.
+            self.rest();
         }
 
         /// Espera a que se lea `text` y lo pulsa (si está dos veces, el de encima).
@@ -2169,11 +2220,11 @@ mod tests {
         b.press("Liberar 1.0 GB");
         assert!(!b.see_links && b.to_free.len() == 1 && b.reads("Falta recuperar"), "no se va de la página");
         assert!(b.st.set_freeing(Some(Freeing::Working)));
-        b.frame(vec![]);
+        b.rest();
         assert!(b.reads("Liberando espacio") && !b.reads("Liberar 1.0 GB"));
         crate::core::safe_fs::test_util::remove_empty(&bak);
         b.st.set_freeing(Some(Freeing::Done(green(), "Espacio liberado. Ya está.".into())));
-        b.frame(vec![]);
+        b.rest();
         assert!(b.reads("Espacio liberado"));
         assert!(!b.reads("Liberar") && !b.reads("Falta recuperar"));
     }
@@ -2368,6 +2419,7 @@ mod tests {
         b.st.add_sources(&sources);
         b.press("Juntar");
         b.wait("maestra", |b| b.reads("2 carpetas dentro"));
+        b.rest();
         let at = b.texts.iter().find(|(s, _)| s == "2 carpetas dentro").unwrap().1;
         assert_eq!(b.st.master_at(at).unwrap().1, "Google");
         b.st.drop_sources(&[folder(&tmp, "Drive")], Some(at));
@@ -2436,7 +2488,7 @@ mod tests {
         let watch = Arc::new(Watch::default());
         watch.copied.store(250, Ordering::Relaxed);
         let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
-        let job = RunJob { inputs, rx: mpsc::channel().1, watch, step: Arc::new(AtomicU8::new(1)), kind: Arc::new(AtomicU8::new(NOT_STARTED)), cargo: cargo.into(), at: 2, ends: vec![None, None, None], started: Instant::now(), asking: false };
+        let job = RunJob { inputs, rx: mpsc::channel().1, watch, step: Arc::new(AtomicU8::new(1)), kind: Arc::new(AtomicU8::new(NOT_STARTED)), cargo: cargo.into(), at: 2, ends: vec![None, None, None], rate: RefCell::default(), off: Cell::default(), asking: false };
         assert_eq!((job.part(), job.part_now()), (Some(0.625), Some(0.5)));
         // Al comprobar la copia sigue el total, pero no lo de esa carpeta.
         job.step.store(2, Ordering::Relaxed);
@@ -2447,7 +2499,7 @@ mod tests {
     fn cancelling_is_offered_only_while_it_copies() {
         let cargo = [100, 200].map(|bytes| Cargo { trip: Trip { source: r"C:\X".into(), dest: r"D:\X".into(), master: false }, bytes, same_volume: false, steps: vec![] });
         let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
-        let job = RunJob { inputs: inputs.clone(), rx: mpsc::channel().1, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo: cargo.into(), at: 0, ends: vec![None, None], started: Instant::now(), asking: false };
+        let job = RunJob { inputs: inputs.clone(), rx: mpsc::channel().1, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo: cargo.into(), at: 0, ends: vec![None, None], rate: RefCell::default(), off: Cell::default(), asking: false };
         let mut st = MoveState { run: Some(job), ..Default::default() };
         let texts = |st: &MoveState| {
             let now = now(st, &inputs, true, &Settings::default());
@@ -2477,7 +2529,7 @@ mod tests {
         let trip = Trip { source: r"C:\Datos\X".into(), dest: r"D:\X".into(), master: false };
         let inputs = Inputs { trips: vec![trip.clone()], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
         let cargo = vec![Cargo { trip, bytes: 1, same_volume: false, steps: vec![] }];
-        let job = RunJob { inputs: inputs.clone(), rx, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo, at: 0, ends: vec![None], started: Instant::now(), asking: true };
+        let job = RunJob { inputs: inputs.clone(), rx, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo, at: 0, ends: vec![None], rate: RefCell::default(), off: Cell::default(), asking: true };
         let mut st = MoveState { run: Some(job), source: r"C:\Datos\X".into(), ..Default::default() };
         tx.send(Event::Done(0, Err(MoveError::Cancelled))).unwrap();
         drop(tx);
@@ -2485,6 +2537,28 @@ mod tests {
         let now = now(&st, &inputs, true, &Settings::default());
         assert_eq!((now.title, now.short.0.as_str()), ("Cancelado", "No se movió nada"));
         assert!(now.short.1.starts_with("X sigue en su sitio") && st.stopped.is_none());
+    }
+
+    #[test]
+    fn the_pc_is_turned_off_only_if_everything_went_well() {
+        let ok = |id| {
+            let op = Operation { id, source: r"C:\X".into(), dest: r"D:\X".into(), kind: LinkKind::Junction, same_volume: false, stage: Stage::Done, created_dirs: vec![], error: None, bytes: 1, space_released: false, dest_volume: None, registered: false, in_master: false };
+            Some(Ok((op, None)))
+        };
+        let run = |asked: bool, ends: Vec<Option<Finished>>| {
+            let cargo = ends.iter().map(|_| Cargo { trip: Trip { source: r"C:\X".into(), dest: r"D:\X".into(), master: false }, bytes: 1, same_volume: false, steps: vec![] }).collect();
+            let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
+            let job = RunJob { inputs, rx: mpsc::channel().1, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo, at: 0, ends, rate: RefCell::default(), off: Cell::new(asked), asking: false };
+            let mut st = MoveState { run: Some(job), ..Default::default() };
+            st.poll_run();
+            assert!(st.run.is_none());
+            (st.take_off_due(), st.take_off_due())
+        };
+        assert_eq!(run(true, vec![ok(1), ok(2)]), (true, false), "una sola vez");
+        assert!(!run(false, vec![ok(1)]).0, "no se pidió");
+        assert!(!run(true, vec![Some(Err(MoveError::Cancelled))]).0);
+        assert!(!run(true, vec![ok(1), Some(Err(MoveError::Cancelled))]).0);
+        assert!(!run(true, vec![ok(1), None]).0, "se paró antes de la segunda");
     }
 
     #[test]
@@ -2501,7 +2575,7 @@ mod tests {
             cargo: vec![Cargo { trip: trip.clone(), bytes: 1, same_volume: false, steps: steps(kinds) }],
             at: 0,
             ends: vec![None],
-            started: Instant::now(),
+            rate: RefCell::default(), off: Cell::default(),
             asking: false,
         };
         let seen = |job: &RunJob, stages: &[Stage]| {

@@ -52,6 +52,7 @@ pub fn show<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, width: f32, val
         let word = if forward { t("siguiente", "next") } else { t("anterior", "previous") };
         if arrow(ui, id.with(forward), place, forward, &format!("{label}: {word}")) {
             picked = Some(next_to(at, options.len(), forward));
+            motion::by_arrow(ui.ctx(), id, forward);
         }
     }
 
@@ -67,9 +68,14 @@ pub fn show<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, width: f32, val
         c.border
     };
     ui.painter().rect(middle, theme::RADIUS, c.field, Stroke::new(1.0_f32, edge));
-    option_text(ui.painter(), middle, chosen, c.text);
+    // Con una flecha, el nombre nuevo llega de su lado.
+    let left = motion::arrow_left(ui.ctx(), id);
+    let mut p = ui.painter().with_clip_rect(middle.shrink(1.0).intersect(ui.clip_rect()));
+    p.multiply_opacity(1.0 - 0.7 * left.abs());
+    option_text(&p, middle.translate(Vec2::new(28.0 * left, 0.0)), chosen, c.text);
     if let Some(i) = list(ui, id, &resp, middle, at, options) {
         picked = Some(i);
+        motion::by_list(ui.ctx(), i > at);
     }
     picked.filter(|i| *i != at).map(|i| options[i].value)
 }
@@ -133,15 +139,45 @@ fn list_top(at: usize, count: usize, over: Rect, room: Rect) -> f32 {
     }
 }
 
+/// La fila `i` de una lista dibujada en `rect`.
+fn row_at(rect: Rect, i: usize) -> Rect {
+    Rect::from_min_size(rect.min + Vec2::new(LIST_PAD, LIST_PAD + ROW_H * i as f32), Vec2::new(rect.width() - 2.0 * LIST_PAD, ROW_H))
+}
+
+/// De dónde sale: de la elegida si está sobre el nombre; si va aparte, del borde que lo toca.
+fn grows_from(rect: Rect, over: Rect, at: usize) -> Rect {
+    if rect.top() >= over.bottom() {
+        rect.with_max_y(rect.top())
+    } else if rect.bottom() <= over.top() {
+        rect.with_min_y(rect.bottom())
+    } else {
+        row_at(rect, at)
+    }
+}
+
+/// Lo que baja lo de dentro al recogerse: la recién elegida acaba donde estaba la de antes (`at`), sobre el nombre.
+fn slide(at: usize, picked: Option<usize>) -> f32 {
+    picked.map_or(0.0, |i| (at as f32 - i as f32) * ROW_H)
+}
+
 /// Las filas de la lista, dentro de `rect`. `lit`: la señalada con el teclado. Devuelve la pulsada.
 fn rows<T>(ui: &egui::Ui, id: egui::Id, rect: Rect, at: usize, lit: Option<usize>, options: &[Choice<T>], mut each: impl FnMut(usize, &egui::Response)) -> Option<usize> {
     let c = theme::colors();
     let mut picked = None;
+    let mut all = Vec::with_capacity(options.len());
     for (i, option) in options.iter().enumerate() {
-        let row = Rect::from_min_size(rect.min + Vec2::new(LIST_PAD, LIST_PAD + ROW_H * i as f32), Vec2::new(rect.width() - 2.0 * LIST_PAD, ROW_H));
+        let row = row_at(rect, i);
         let r = ui.interact(row, id.with(i), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, i == at, &option.name));
         each(i, &r);
+        if r.clicked() {
+            picked = Some(i);
+        }
+        all.push((row, r));
+    }
+    // Lo pulsado sale ya marcado: puede ser lo último que se dibuje de la lista.
+    let at = picked.unwrap_or(at);
+    for (i, (option, (row, r))) in options.iter().zip(all).enumerate() {
         let pointed = r.has_focus() || lit == Some(i);
         let fill = if i == at {
             c.selected
@@ -153,9 +189,6 @@ fn rows<T>(ui: &egui::Ui, id: egui::Id, rect: Rect, at: usize, lit: Option<usize
         let edge = if i == at { c.accent } else if pointed { c.teal } else { Color32::TRANSPARENT };
         ui.painter().rect(row.shrink(1.0), theme::RADIUS, fill, Stroke::new(1.0_f32, edge));
         option_text(ui.painter(), row, option, c.text);
-        if r.clicked() {
-            picked = Some(i);
-        }
     }
     picked
 }
@@ -184,7 +217,6 @@ const NONE: usize = usize::MAX;
 /// Si no, la opción elegida y si hay que cerrarla.
 fn outside<T>(ui: &egui::Ui, resp: &egui::Response, over: Rect, at: usize, options: &[Choice<T>], opening: bool, out: &Outside) -> Option<(Option<usize>, bool)> {
     let ctx = ui.ctx();
-    let id = resp.id.with("window");
     if opening {
         resp.request_focus();
     }
@@ -195,26 +227,24 @@ fn outside<T>(ui: &egui::Ui, resp: &egui::Response, over: Rect, at: usize, optio
     let lit = out.lit.load(Ordering::Relaxed).min(options.len() - 1);
     let step = usize::from(pressed(egui::Key::ArrowDown)) as isize - usize::from(pressed(egui::Key::ArrowUp)) as isize;
     let next = typed(ctx, lit, options).unwrap_or_else(|| lit.saturating_add_signed(step).min(options.len() - 1));
-    let window = egui::ViewportId(id);
     if next != lit {
         out.lit.store(next, Ordering::Relaxed);
-        ctx.request_repaint_of(window);
+        ctx.request_repaint_of(out.popup.viewport());
     }
     let enter = !opening && (pressed(egui::Key::Enter) || pressed(egui::Key::Space));
     let picked = Some(out.picked.load(Ordering::Relaxed)).filter(|i| *i < options.len()).or(enter.then_some(next));
     let list = Rect::from_min_size(egui::pos2(over.left(), top_over(at, over)), list_size(over, options.len()));
+    let moved = out.popup.moved(ctx, list);
+    let elsewhere = !ctx.input(|i| i.focused);
     let away = ctx.input(|i| i.pointer.any_pressed()) && !resp.contains_pointer();
-    let leave = !opening && (resp.clicked() || away || pressed(egui::Key::Escape) || pressed(egui::Key::Tab) || out.popup.stale(ctx, list));
-    if picked.is_some() || leave {
-        return Some((picked, true));
-    }
+    let leave = !opening && (resp.clicked() || away || pressed(egui::Key::Escape) || pressed(egui::Key::Tab) || moved || elsewhere);
     let names: Vec<_> = options.iter().map(|o| Choice { value: (), name: o.name.clone(), sample: o.sample }).collect();
-    let (lit, chosen) = (out.lit.clone(), out.picked.clone());
-    let shown = out.popup.show(ctx, id, list.size(), move |ui| {
-        let play = theme::ease(ui, id.with("shown"), true, 0.12);
-        ui.multiply_opacity(play);
+    let (lit, chosen, popup) = (out.lit.clone(), out.picked.clone(), out.popup.clone());
+    let draw: popup::Draw = Arc::new(move |ui| {
+        let id = ui.id().with("rows");
+        let all = ui.max_rect();
         let moved = ui.input(|i| i.pointer.is_moving());
-        let pressed = rows(ui, id, ui.max_rect(), at, Some(lit.load(Ordering::Relaxed)), &names, |i, r| {
+        let pressed = rows(ui, id, all, at, Some(lit.load(Ordering::Relaxed)), &names, |i, r| {
             // El ratón quieto no le quita el sitio a las flechas del teclado.
             if r.hovered() && moved {
                 lit.store(i, Ordering::Relaxed);
@@ -223,9 +253,19 @@ fn outside<T>(ui: &egui::Ui, resp: &egui::Response, over: Rect, at: usize, optio
         if let Some(i) = pressed {
             chosen.store(i, Ordering::Relaxed);
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            popup.let_go();
         }
+        popup.unfold(ui, row_at(all, at));
     });
-    shown.then_some((None, false))
+    if picked.is_some() || leave {
+        if let Some(i) = picked {
+            out.picked.store(i, Ordering::Relaxed);
+        }
+        let row = row_at(Rect::from_min_size(egui::Pos2::ZERO, list.size()), at);
+        out.popup.leave(ctx, list.size(), draw, row, slide(at, picked), !moved);
+        return Some((picked, true));
+    }
+    out.popup.show(ctx, list.size(), draw).then_some((None, false))
 }
 
 /// La lista, mientras esté abierta. Devuelve la opción pulsada.
@@ -246,7 +286,7 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
         // Si dentro no puede salir sobre el nombre, fuera sí, siempre que quepa en la pantalla.
         let wanted = Rect::from_min_size(egui::pos2(over.left(), top_over(at, over)), size);
         let place = (top != wanted.top()).then(|| popup::place(ctx, wanted)).flatten();
-        let new = place.map(|p| Outside { popup: Popup::new(p), lit: Arc::new(AtomicUsize::new(at)), picked: Arc::new(AtomicUsize::new(NONE)) });
+        let new = place.map(|p| Outside { popup: Popup::new(ctx, p, size, row_at(Rect::from_min_size(egui::Pos2::ZERO, size), at)), lit: Arc::new(AtomicUsize::new(at)), picked: Arc::new(AtomicUsize::new(NONE)) });
         ctx.data_mut(|d| d.insert_temp(out_id, new));
     }
     if let Some(out) = ctx.data(|d| d.get_temp::<Option<Outside>>(out_id)).flatten() {
@@ -265,7 +305,7 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
     }
     let mut picked = None;
     // Solo si la ventana es diminuta se corre algo más.
-    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain_to(room).show(ctx, |ui| {
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain_to(room).fade_in(motion::list_times(ctx).0 <= 0.0).show(ctx, |ui| {
         // El hueco permitido también recorta: sin esto se comería el borde de la lista.
         ui.set_clip_rect(ctx.screen_rect());
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -277,7 +317,11 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
         });
     });
     let leave = was_open && (resp.clicked() || area.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-    motion::window(ctx, id, area.response.layer_id, area.response.rect, picked.is_some() || leave);
+    let rect = area.response.rect;
+    let from = grows_from(rect, over, at);
+    // Si va aparte del nombre, solo se recoge en su borde.
+    let down = if from == row_at(rect, at) { slide(at, picked) } else { 0.0 };
+    motion::list(ctx, id, area.response.layer_id, rect, from, (picked.is_some() || leave).then_some(down));
     if picked.is_some() || leave {
         ctx.data_mut(|d| d.remove::<u64>(id));
         if !area.response.clicked_elsewhere() {

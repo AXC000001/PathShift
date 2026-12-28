@@ -9,6 +9,7 @@ use egui_phosphor::regular as icon;
 use super::drives::{self, Disks};
 use super::shortcuts::{self, Lists, Look, ShortcutsUi, Side};
 use super::{motion, theme};
+use crate::core::effects::Fx;
 use super::window_bar::{self, WindowBar};
 use crate::core::i18n::t;
 use crate::core::interface::{Interface, MenuPlace, PanelView, Zones, PANEL_MAX, PANEL_MIN};
@@ -189,6 +190,8 @@ struct Inside<'a> {
     drives: drives::Look,
     /// Las letras a la derecha, donde están con la tarjeta cerrada.
     flip: bool,
+    /// No está cambiando de alto: si no, asomaría la barrita de desplazarse.
+    still: bool,
 }
 
 /// Se está arrastrando una línea entre zonas, o se acaba de soltar.
@@ -399,7 +402,8 @@ impl Dock {
         let f = fit(i, self.body.width(), self.away);
         let menu = self.side_menu(ctx, items, selected, i, f, &mut out);
         match i.panel {
-            PanelView::Hidden if !self.pinned => {}
+            // Mientras se cierra, aún se dibuja.
+            PanelView::Hidden if !self.pinned && theme::ease_in(ctx, Id::new("card_open"), false, ANIMATION) <= 0.0 => {}
             PanelView::Always if self.away => {}
             _ => self.card(ctx, i, lists, forecast, menu, f, &mut out),
         }
@@ -453,23 +457,40 @@ impl Dock {
         const HEAD: f32 = theme::ROW_H;
         let open = f.card_open || self.pinned || self.moving.is_some() || self.attention.open == Some(Zone::Card);
         let part = theme::ease_in(ctx, Id::new("card_open"), open, ANIMATION);
+        // Al cerrarse, su borde va tapando lo de dentro, igual que lo descubrió.
+        let whole = open || part > 0.0;
         let disks = self.disks.list().to_vec();
         let room = (self.body.height() - 2.0 * PAD).max(0.0);
         let extra = HEAD + 2.0 * PAD + GAP;
         let inside = i.panel_width - 2.0 * PAD;
         // En cuadrícula, cerrada enseña una fila de casillas apilada en el mismo alto.
         let stacked = |row: f32| row / shortcuts::columns(inside) as f32;
-        let (look, drives) = match (open, i.shortcuts_grid, i.drives_grid) {
+        let (look, drives) = match (whole, i.shortcuts_grid, i.drives_grid) {
             (true, list, disks) => (if list { Look::Icons } else { Look::List }, if disks { drives::Look::Grid } else { drives::Look::Rows }),
             (false, list, disks) => (
                 Look::Badges(if list { stacked(shortcuts::CELL.y) } else { theme::ROW_H }),
                 drives::Look::Strip(if disks { stacked(drives::DISK_H) } else { drives::DISK_H }),
             ),
         };
-        let mut content = Inside { lists, disks: &disks, forecast, look, drives, flip: i.panel_right };
-        let parts = self.parts(&mut content, i, inside, room - extra);
+        let mut content = Inside { lists, disks: &disks, forecast, look, drives, flip: i.panel_right, still: true };
+        let mut parts = self.parts(&mut content, i, inside, room - extra);
+        // Al pasar de lista a cuadrícula, cada zona va poco a poco a su nuevo alto.
+        let changing = [("shortcuts_grid", i.shortcuts_grid), ("drives_grid", i.drives_grid)].map(|(id, grid)| {
+            let end = f32::from(u8::from(grid));
+            (motion::follow(ctx, Id::new(id), end, motion::time(ctx, Fx::Base, 0.22), 0.0) - end).abs()
+        });
+        let left = changing[0].max(changing[1]);
+        content.still = left <= 0.0;
+        if left > 0.0 {
+            let mut old = i.clone();
+            old.shortcuts_grid ^= changing[0] > 0.0;
+            old.drives_grid ^= changing[1] > 0.0;
+            for (p, old) in parts.iter_mut().zip(self.parts(&mut content, &old, inside, room - extra)) {
+                p.shown = egui::lerp(p.shown..=old.shown, left);
+            }
+        }
         // Abierta y cerrada mide lo mismo de alto: solo se ensancha, y nada se mueve bajo el ratón.
-        let size = vec2(egui::lerp(CARD_SHUT..=i.panel_width, part), (total(&parts) + extra).min(room));
+        let size = vec2(egui::lerp(if i.panel == PanelView::Hidden { 0.0 } else { CARD_SHUT }..=i.panel_width, part), (total(&parts) + extra).min(room));
         let same_side = i.menu.beside() && i.panel_right == (i.menu == MenuPlace::Right);
         let column = beside(self.body, i.panel_right, if same_side { menu } else { 0.0 } + PAD, size.x);
         let top = self.held(size.y).unwrap_or(self.body.top() + PAD + i.panel_y * (room - size.y));
@@ -485,13 +506,13 @@ impl Dock {
         floating(ctx, card_layer(), rect, |ui| {
             let c = theme::colors();
             let edge = if self.moving.is_some() { c.accent_hover } else { c.border };
-            ui.painter().rect(rect.shrink(0.5), theme::CARD_RADIUS, if open { c.control } else { c.surface }, Stroke::new(1.0_f32, edge));
+            ui.painter().rect(rect.shrink(0.5), theme::CARD_RADIUS, theme::mix(c.surface, c.control, part), Stroke::new(1.0_f32, edge));
             // Al abrirse, el contenido ya está en su sitio y el borde lo va descubriendo.
-            let (width, side) = if open { (i.panel_width, PAD) } else { (CARD_SHUT, 2.0) };
+            let (width, side) = if whole { (i.panel_width, PAD) } else { (CARD_SHUT, 2.0) };
             let left = if right { rect.right() - width } else { rect.left() };
             let inner = Rect::from_min_max(pos2(left + side, rect.top() + PAD), pos2(left + width - side, rect.bottom() - PAD - GAP));
             let head = inner.with_max_y(inner.top() + HEAD);
-            if !open {
+            if !whole {
                 glyph(ui, head, icon::DOTS_SIX_VERTICAL);
                 self.zones(ui, inner.with_min_y(head.bottom()), &parts, &mut i.panel_zones, &mut content, out);
                 return;
@@ -601,13 +622,19 @@ impl Dock {
                     let font = egui::FontId::proportional(theme::SIZE_SMALL);
                     ui.painter().text(head.left_center() + vec2(4.0, 0.0), egui::Align2::LEFT_CENTER, t("Discos", "Drives"), font, theme::colors().text_weak);
                 }
-                theme::scroll_in(ui, body, "disks", |ui| drives::show(ui, content.disks, content.forecast, content.drives));
+                theme::scroll_in(ui, body, "disks", content.still, |ui| {
+                    // Abierta y cerrada son cosas distintas: ahí es el borde el que descubre.
+                    motion::swap(ui, ("disks", shut), format!("{:?}", content.drives), |ui| drives::show(ui, content.disks, content.forecast, content.drives));
+                });
             } else {
                 if !shut {
                     ShortcutsUi::title(ui, head, content.lists, side);
                 }
-                theme::scroll_in(ui, body, ("shortcuts", p.index), |ui| {
-                    if let Some(used) = self.shortcuts.group(ui, content.lists, side, content.look, content.flip) {
+                theme::scroll_in(ui, body, ("shortcuts", p.index), content.still, |ui| {
+                    // Vacía, dice lo mismo en lista que en cuadrícula.
+                    let what = (content.lists.count(side) > 0).then(|| format!("{:?}", content.look));
+                    let used = motion::swap(ui, ("shortcuts", p.index, shut), what, |ui| self.shortcuts.group(ui, content.lists, side, content.look, content.flip));
+                    if let Some(used) = used {
                         out.shortcut = Some(used);
                     }
                 });
@@ -770,6 +797,11 @@ mod tests {
     use crate::core::settings::Shortcut;
     use egui::{Event, PointerButton};
 
+    /// Menú de pie y tarjeta a la izquierda, elija lo que elija la app de fábrica.
+    fn aside() -> Interface {
+        Interface { menu: MenuPlace::Left, panel_right: false, ..Interface::default() }
+    }
+
     #[test]
     fn only_one_thing_opens_and_never_in_passing() {
         let mut a = Attention::default();
@@ -795,7 +827,7 @@ mod tests {
 
     #[test]
     fn the_page_keeps_its_room() {
-        let i = |names, panel, menu| Interface { names, panel, menu, ..Interface::default() };
+        let i = |names, panel, menu| Interface { names, panel, menu, ..aside() };
         let f = fit(&i(false, PanelView::Hover, MenuPlace::Left), 844.0, false);
         assert_eq!((f.menu, f.card), (56.0, 48.0));
         let all = i(true, PanelView::Always, MenuPlace::Right);
@@ -877,7 +909,8 @@ mod tests {
             b
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        /// Devuelve los textos dibujados.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<String> {
             self.time += 0.05;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
@@ -886,7 +919,7 @@ mod tests {
                 ..Default::default()
             };
             let ctx = self.ctx.clone();
-            let _ = ctx.run(input, |ctx| {
+            let drawn = ctx.run(input, |ctx| {
                 let items = ["Uno", "Dos", "Tres"].map(|name| Item { icon: "x", name, badge: 1, keys: String::new() });
                 let first = self.dock.bars(ctx, None, None, &items, 0, &self.i);
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -896,6 +929,8 @@ mod tests {
                 self.page = self.page.or(first).or(out.page);
                 self.used = self.used.take().or(out.shortcut);
             });
+            let text = |s: &egui::epaint::ClippedShape| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_owned()) } else { None };
+            drawn.shapes.iter().filter_map(text).collect()
         }
 
         fn wait(&mut self, frames: usize) {
@@ -927,7 +962,7 @@ mod tests {
 
     #[test]
     fn menu_and_card_take_turns() {
-        let mut b = Bench::new(Interface::default());
+        let mut b = Bench::new(aside());
         assert_eq!((b.rect(menu_layer()).width(), b.rect(card_layer()).left(), b.rect(card_layer()).width()), (56.0, 64.0, 40.0));
         b.point(pos2(20.0, 30.0));
         assert_eq!((b.rect(menu_layer()).width(), b.rect(card_layer()).left()), (200.0, 208.0), "la tarjeta se hace a un lado");
@@ -943,7 +978,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_leaves_the_card_and_lands_on_a_field() {
-        let mut b = Bench::new(Interface::default());
+        let mut b = Bench::new(aside());
         let from = pos2(84.0, PAD + PAD + 2.0 * theme::ROW_H + 16.0);
         b.point(from);
         b.press(from, true);
@@ -960,7 +995,7 @@ mod tests {
     #[test]
     fn the_pointed_shortcut_stays_under_the_mouse() {
         for panel_right in [false, true] {
-            let mut b = Bench::new(Interface { panel_right, ..Interface::default() });
+            let mut b = Bench::new(Interface { panel_right, ..aside() });
             b.lists.from.push(Shortcut::new(r"C:\cc".into()));
             b.wait(5);
             let shut = b.rect(card_layer());
@@ -975,7 +1010,7 @@ mod tests {
 
     #[test]
     fn the_card_moves_and_widens_with_the_mouse() {
-        let mut b = Bench::new(Interface { panel: PanelView::Always, ..Interface::default() });
+        let mut b = Bench::new(Interface { panel: PanelView::Always, ..aside() });
         assert_eq!(b.rect(card_layer()).width(), 240.0);
         let drag = |b: &mut Bench, from: egui::Pos2, to: egui::Pos2| {
             b.point(from);
@@ -995,7 +1030,7 @@ mod tests {
 
     #[test]
     fn many_shortcuts_scroll_and_the_line_changes_their_room() {
-        let mut b = Bench::new(Interface { panel: PanelView::Always, panel_y: 1.0, ..Interface::default() });
+        let mut b = Bench::new(Interface { panel: PanelView::Always, panel_y: 1.0, ..aside() });
         b.lists.from = (0..30).map(|n| Shortcut::new(format!(r"C:\carpeta{n}").into())).collect();
         b.wait(5);
         let card = b.rect(card_layer());
@@ -1024,7 +1059,7 @@ mod tests {
 
     #[test]
     fn the_grid_keeps_everything_the_list_does() {
-        let mut b = Bench::new(Interface { shortcuts_grid: true, drives_grid: true, ..Interface::default() });
+        let mut b = Bench::new(Interface { shortcuts_grid: true, drives_grid: true, ..aside() });
         b.lists.from = (0..5).map(|n| Shortcut::new(format!(r"C:\carpeta{n}").into())).collect();
         b.wait(5);
         let shut = b.rect(card_layer());
@@ -1054,7 +1089,7 @@ mod tests {
 
     #[test]
     fn the_keys_bring_it_and_escape_puts_it_away() {
-        let mut b = Bench::new(Interface { panel: PanelView::Hidden, ..Interface::default() });
+        let mut b = Bench::new(Interface { panel: PanelView::Hidden, ..aside() });
         assert_eq!(b.rect(card_layer()), Rect::NOTHING);
         b.dock.toggle(&b.i.clone());
         b.wait(10);
@@ -1064,8 +1099,25 @@ mod tests {
     }
 
     #[test]
+    fn closing_covers_the_card_instead_of_emptying_it() {
+        let titles = |b: &mut Bench| b.frame(vec![]).iter().any(|t| t == "Atajos y discos");
+        for panel in [PanelView::Hover, PanelView::Hidden] {
+            let mut b = Bench::new(Interface { panel, ..aside() });
+            b.dock.toggle(&b.i.clone());
+            b.wait(20);
+            assert!(titles(&mut b) && b.rect(card_layer()).width() == 240.0);
+            b.dock.toggle(&b.i.clone());
+            b.wait(2);
+            let width = b.rect(card_layer()).width();
+            assert!(titles(&mut b) && width > CARD_SHUT && width < 240.0, "{width}");
+            b.wait(30);
+            assert!(!titles(&mut b));
+        }
+    }
+
+    #[test]
     fn once_put_away_it_waits_for_the_mouse_to_leave() {
-        let mut b = Bench::new(Interface::default());
+        let mut b = Bench::new(aside());
         let at = pos2(80.0, 70.0);
         b.point(at);
         assert_eq!(b.rect(card_layer()).width(), 240.0);
@@ -1080,7 +1132,7 @@ mod tests {
     #[test]
     fn lying_tabs_can_be_pressed() {
         for (menu, y) in [(MenuPlace::Top, 24.0), (MenuPlace::Bottom, 676.0)] {
-            let mut b = Bench::new(Interface { menu, ..Interface::default() });
+            let mut b = Bench::new(Interface { menu, ..aside() });
             assert!((b.dock.tabs.center().x - 500.0).abs() < 1.0, "centradas");
             let at = pos2(b.dock.tabs.right() - 10.0, y);
             b.click(at);

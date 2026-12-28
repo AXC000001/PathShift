@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::durable::{self, FRESH, SHORT};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
@@ -279,6 +280,8 @@ pub fn release_space(journal: &mut Journal, id: u64, permanent: bool) -> io::Res
     if !is_real_dir(&bak) {
         return Err(io::Error::other(tr!("no se encontró {}", "{} was not found", bak.display())));
     }
+    // Antes de quitar la otra copia, que esta esté en el disco y no solo en la memoria.
+    durable::flush_tree(&op.dest)?;
     safe_fs::dispose_owned(&bak, permanent).map_err(io::Error::other)?;
     op.space_released = true;
     journal.put(&op)
@@ -328,7 +331,7 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
     if op.same_volume {
         fault(Stage::Undoing)?;
         safe_fs::remove_link(src).map_err(io::Error::other)?;
-        if let Err(e) = fs::rename(dst, src) {
+        if let Err(e) = durable::rename(dst, src, SHORT) {
             create_link(op.kind, src, dst)?;
             return Err(e);
         }
@@ -354,7 +357,7 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
 
     // Cambiar el enlace por la copia.
     safe_fs::remove_link(src).map_err(io::Error::other)?;
-    if let Err(e) = fs::rename(restore, src) {
+    if let Err(e) = durable::rename(restore, src, FRESH) {
         create_link(op.kind, src, dst)?;
         safe_fs::remove_staging(restore).map_err(io::Error::other)?;
         return Err(e);
@@ -377,9 +380,11 @@ pub fn discard_leftovers(journal: &mut Journal, id: u64, permanent: bool) -> io:
             "una operación más reciente usa estas carpetas; sus copias se gestionan allí", "a newer operation uses these folders; its copies are managed there",
         )));
     }
+    // Antes de quitar la otra copia, que esta esté en el disco y no solo en la memoria.
+    durable::flush_tree(&op.source)?;
     if !op.same_volume && is_real_dir(&op.dest) {
         // Se renombra para que en la Papelera quede claro qué es.
-        fs::rename(&op.dest, with_suffix(&op.dest, OLD_SUFFIX))?;
+        durable::rename(&op.dest, &with_suffix(&op.dest, OLD_SUFFIX), SHORT)?;
     }
     for path in leftovers(&op) {
         safe_fs::dispose_owned(&path, permanent).map_err(io::Error::other)?;
@@ -401,10 +406,10 @@ fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Result<()> {
         op.stage = Stage::Undone; // ya había terminado
     } else if !op.same_volume && is_real_dir(&restore) {
         // Se quitó el enlace pero no se llegó a renombrar la copia (ya verificada).
-        fs::rename(&restore, &op.source)?;
+        durable::rename(&restore, &op.source, FRESH)?;
         op.stage = Stage::Undone;
     } else if op.same_volume && is_real_dir(&op.dest) {
-        fs::rename(&op.dest, &op.source)?;
+        durable::rename(&op.dest, &op.source, SHORT)?;
         op.stage = Stage::Undone;
     } else {
         // Volver a dejar el enlace: los datos siguen en el destino.
@@ -498,7 +503,7 @@ fn run_steps(
         // Es un instante: no hay nada que cancelar a medias.
         cancel.close().map_err(at(Stage::Moving))?;
         enter(op, journal, fault, Stage::Moving)?;
-        fs::rename(&src, &dst).map_err(at(Stage::Moving))?;
+        durable::rename(&src, &dst, SHORT).map_err(at(Stage::Moving))?;
     } else {
         let staging = with_suffix(&dst, STAGING_SUFFIX);
         let bak = with_suffix(&src, BACKUP_SUFFIX);
@@ -524,10 +529,10 @@ fn run_steps(
         // Hasta aquí, cancelar era solo quitar la copia. Desde aquí se termina o se deshace solo.
         cancel.close().map_err(at(Stage::Verifying))?;
         enter(op, journal, fault, Stage::RenamingCopy)?;
-        fs::rename(&staging, &dst).map_err(at(Stage::RenamingCopy))?;
+        durable::rename(&staging, &dst, FRESH).map_err(at(Stage::RenamingCopy))?;
 
         enter(op, journal, fault, Stage::SettingAside)?;
-        fs::rename(&src, &bak).map_err(at(Stage::SettingAside))?;
+        durable::rename(&src, &bak, SHORT).map_err(at(Stage::SettingAside))?;
     }
 
     enter(op, journal, fault, Stage::Linking)?;
@@ -599,12 +604,12 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
     // 2. Devolver el original a su sitio.
     if op.same_volume {
         if !present(src) && present(dst) && op.stage >= Stage::Moving {
-            fs::rename(dst, src)?;
+            durable::rename(dst, src, SHORT)?;
         }
     } else {
         let bak = with_suffix(src, BACKUP_SUFFIX);
         if !present(src) && present(&bak) {
-            fs::rename(&bak, src)?;
+            durable::rename(&bak, src, SHORT)?;
         }
     }
     if !is_real_dir(src) {
@@ -620,7 +625,7 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
         // El destino solo es nuestro si llegamos a renombrar la copia (el
         // preflight comprobó que no existía al empezar).
         if present(dst) && op.stage >= Stage::RenamingCopy {
-            fs::rename(dst, &staging)?;
+            durable::rename(dst, &staging, FRESH)?;
         }
         if present(&staging) {
             safe_fs::remove_staging(&staging).map_err(io::Error::other)?;

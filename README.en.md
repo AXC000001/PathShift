@@ -39,7 +39,7 @@ so programs keep working as if nothing had changed.
   folders you usually move things out of and the ones you move them to: press them or drag
   them onto the fields. Drives show how full each one is and how it will end up
   after moving.
-- **Your way**: the menu can sit on the left, top, right or bottom. The card can be dragged
+- **Your way**: the menu starts at the top and can sit on the left, right or bottom. The card can be dragged
   to either side, it can stay always visible or hidden (Ctrl + B shows it; the key can be changed), and its shortcuts
   and drives can be a list or a grid. Each part scrolls and resizes on its own.
 - **Add quickly**: drag the folders, copy them in File Explorer and paste them with Ctrl + V, or
@@ -50,7 +50,8 @@ so programs keep working as if nothing had changed.
   error: what happened, how your data is and what to do.
 - **Effects your way**: four styles, or each effect on its own (on or off, strength and speed). If
   Windows has animations turned off, PathShift does not move either.
-- **No interruptions**: while it copies, the PC does not go to sleep on its own. The screen can turn off.
+- **No interruptions**: while it copies, the PC does not go to sleep on its own. The screen can turn off. If you want, it turns off the PC when it finishes.
+- **In the tray** (optional, off by default): when you close the window, PathShift stays next to the clock. A running copy keeps going and tells you when it is done.
 - **My links**: lists past operations and the state of each link
   (OK, broken, drive disconnected). The ones with the same name, or in the same master folder, are
   shown together as a group; nothing moves on the drive. From there you can:
@@ -76,7 +77,7 @@ so programs keep working as if nothing had changed.
 - **Check for updates** with a button. It is the only thing that connects to the
   internet (it asks GitHub for the latest version), and only when you press it; nothing
   is downloaded or installed.
-- **Settings**: colors (Abyss, Deep blue, Retro, Dark, Light or same as Windows), interface size (from 50 to 200 %, or a custom one with fine tuning, on top of the Windows scale; also with
+- **Settings**: colors (light or dark like Windows by default; also Abyss, Deep blue, Retro, Dark or Light), interface size (from 50 to 200 %, or a custom one with fine tuning, on top of the Windows scale; also with
   Ctrl + / Ctrl −), language, default destination folder and link type,
   symlink permission status, the folder where PathShift keeps its data and an optional
   **expert mode**.

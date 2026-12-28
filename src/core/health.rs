@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::journal::{Journal, Operation, Stage};
 use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
 use super::busy;
+use super::durable::{self, SHORT};
 use super::batch;
 use super::preflight::{is_inside, same_path, strip_verbatim, with_suffix};
 use super::safe_fs::{BACKUP_SUFFIX, OLD_SUFFIX, REPLACED_SUFFIX, STAGING_SUFFIX};
@@ -174,7 +175,7 @@ pub fn rename_master(journal: &mut Journal, old: &Path, name: &str) -> io::Resul
         changed.push(after);
     }
 
-    fs::rename(old, &new).map_err(|e| match busy::find(old) {
+    durable::rename(old, &new, SHORT).map_err(|e| match busy::find(old) {
         Some(b) => io::Error::other(b.explain().trim_end_matches('.').to_owned()),
         None => e,
     })?;
@@ -192,7 +193,7 @@ pub fn rename_master(journal: &mut Journal, old: &Path, name: &str) -> io::Resul
     });
     let Err(e) = result.and_then(|()| journal.put_all(&changed)) else { return Ok(links.len()) };
     // Todo atrás: primero la carpeta y luego los enlaces que se llegaron a tocar.
-    if let Err(back) = fs::rename(&new, old) {
+    if let Err(back) = durable::rename(&new, old, SHORT) {
         return Err(io::Error::other(tr!(
             "{e}. Tampoco se pudo devolver el nombre ({back}): tus datos están en {}. Usa «Reparar» en Mis enlaces",
             "{e}. The name could not be put back either ({back}): your data is at {}. Use «Repair» in My links",
@@ -279,7 +280,7 @@ pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
     }
     let aside = free_aside(&op.source)
         .ok_or_else(|| io::Error::other(t("hay demasiadas carpetas apartadas", "there are too many set-aside folders")))?;
-    fs::rename(&op.source, &aside).map_err(|e| match busy::find(&op.source) {
+    durable::rename(&op.source, &aside, SHORT).map_err(|e| match busy::find(&op.source) {
         Some(b) => io::Error::other(b.explain().trim_end_matches('.').to_owned()),
         None => e,
     })?;
@@ -288,7 +289,7 @@ pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
         if safe_fs::is_link(&op.source).unwrap_or(false) {
             let _ = safe_fs::remove_link(&op.source);
         }
-        return Err(match fs::rename(&aside, &op.source) {
+        return Err(match durable::rename(&aside, &op.source, SHORT) {
             Ok(()) => e,
             Err(_) => io::Error::other(tr!("{e} (la carpeta quedó en {})", "{e} (the folder is at {})", aside.display())),
         });

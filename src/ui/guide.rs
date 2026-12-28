@@ -93,16 +93,18 @@ pub fn show<S, R, A: Copy>(
         ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.border));
         ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
         let inner = rect.shrink(theme::PAD);
-        new.content = theme::scroll_in(ui, inner.with_max_y(inner.bottom() - buttons), ("guide", now.title), |ui| {
-            theme::appear(ui, "guide", now.title);
+        new.content = theme::scroll_in(ui, inner.with_max_y(inner.bottom() - buttons), ("guide", now.title), true, |ui| {
             told(ui);
-            ui.label(RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
-            body(ui, st, &result);
+            motion::swap(ui, "guide", (now.title, &now.short.1), |ui| {
+                ui.label(RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
+                body(ui, st, &result);
+            });
         });
         for (i, b) in now.buttons.iter().rev().enumerate() {
             let bottom = inner.bottom() - i as f32 * (theme::CONTROL_H + BUTTON_GAP);
             let at = Rect::from_min_max(pos2(inner.left(), bottom - theme::CONTROL_H), pos2(inner.right(), bottom));
             theme::inside(ui, at, egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+                theme::appear(ui, ("guide button", i), &b.text);
                 if button(ui, b) {
                     clicked = Some(b.action);
                 }
@@ -113,17 +115,19 @@ pub fn show<S, R, A: Copy>(
     } else {
         let open = new.open.unwrap_or(now.important);
         let row = theme::CONTROL_H + 2.0 * STRIP_PAD;
-        let content = if open { (known.content + theme::GAP).min(all.height() * 0.55) } else { 0.0 };
+        // Crece hacia arriba: los botones no se mueven de abajo.
+        let part = theme::ease(ui, id.with("strip"), open, theme::OPENING);
+        let content = (known.content + theme::GAP).min(all.height() * 0.55) * part;
         new.strip = row + content;
         let rect = all.with_min_y(all.bottom() - new.strip);
         ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.accent));
         ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
         let inner = rect.shrink2(vec2(theme::PAD, STRIP_PAD));
-        if open {
+        if content > theme::GAP + 1.0 {
             let at = inner.with_max_y(inner.top() + content - theme::GAP);
-            new.content = theme::scroll_in(ui, at, ("strip", now.title), |ui| {
+            new.content = theme::scroll_in(ui, at, ("strip", now.title), true, |ui| {
                 told(ui);
-                body(ui, st, &result);
+                motion::swap(ui, "guide", (now.title, &now.short.1), |ui| body(ui, st, &result));
             });
         }
         let line = inner.with_min_y(inner.bottom() - theme::CONTROL_H);
@@ -141,6 +145,7 @@ pub fn show<S, R, A: Copy>(
             let text = ui.available_rect_before_wrap();
             theme::inside(ui, text, egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                theme::appear(ui, "guide strip", (open, now.title, &now.short.1));
                 if open {
                     // El resumen ya está contado arriba.
                     ui.add_space(9.0);

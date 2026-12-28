@@ -9,7 +9,7 @@ use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
 use super::move_visual::{self, name_of, Head, Trip};
 use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
-use super::{help, theme, green, red, yellow};
+use super::{help, motion, theme, green, red, yellow};
 use egui_phosphor::regular as icon;
 use crate::app::SharedJournal;
 use crate::core::batch::{self, Item};
@@ -29,6 +29,11 @@ pub struct CreateLinkState {
 impl CreateLinkState {
     pub fn poll(&mut self) {
         self.move_state.poll();
+    }
+
+    /// Lo último acabó bien y se pidió apagar la PC al terminar.
+    pub fn take_off_due(&mut self) -> bool {
+        self.move_state.take_off_due()
     }
 
     pub fn progress(&self) -> Option<Progress> {
@@ -300,7 +305,7 @@ mod tests {
 
 /// Aviso si se eligió Symlink pero este proceso no puede crearlos.
 pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
-    if kind == LinkKind::Symlink && !detector::can_create_symlinks() {
+    theme::unfold_still(ui, "symlink", kind == LinkKind::Symlink && !detector::can_create_symlinks(), |ui| {
         ui.colored_label(
             yellow(),
             t("\u{E4E0} Para usar Symlink activa el Modo de desarrollador (Configuración) o cierra \
@@ -309,7 +314,7 @@ pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
              PathShift and open it with right click > «Run as administrator». \
              Junction works without any of that."),
         );
-    }
+    });
 }
 
 /// «nota.txt no es una carpeta», o cuántos si son varios.
@@ -548,7 +553,7 @@ fn link_many_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, di
             let name = Some(count(list.len() as u64, t("carpeta", "folder"), t("carpetas", "folders")));
             let detail = t("Se quedan en su sitio", "They stay where they are");
             add = Head { role: t("Apuntan a", "Point to"), side: "", glyph: icon::FOLDERS, name, empty: "", detail, add: true }.show(ui);
-            folder_list::show(ui, list_ui, list, &aims, &rows, &places, !finished);
+            motion::swap(ui, "to", 2, |ui| folder_list::show(ui, list_ui, list, &aims, &rows, &places, !finished));
         },
     );
     if browse {
@@ -639,14 +644,21 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
             let detail = inside(&link, t("Una ruta que aún no exista", "A path that does not exist yet"));
             Head { role: t("El enlace estará en", "The link will be at"), side: "", glyph: icon::LINK, name: name_of(&link), empty: t("Elige dónde", "Choose where"), detail: &detail, add: false }.show(ui);
             pick_link = move_visual::path_field(ui, &mut st.link_path, r"C:\Users\X\Juegos\MiJuego");
+            // Mientras se cierra sigue hablando de la ruta que ya existía.
+            let id = ui.id().with("taken");
             if taken {
-                link_path_hint(ui, &mut st.link_path);
+                ui.data_mut(|d| d.insert_temp(id, st.link_path.clone()));
+            }
+            let mut path = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            theme::unfold_still(ui, "taken", taken, |ui| link_path_hint(ui, &mut path));
+            if taken {
+                st.link_path = path;
             }
         },
         |ui| {
             let detail = inside(&target, t("Una carpeta que ya tengas", "A folder you already have"));
             add = Head { role: t("Apunta a", "Points to"), side: "", glyph: icon::FOLDER, name: name_of(&target), empty: t("Elige la carpeta", "Choose the folder"), detail: &detail, add: true }.show(ui);
-            pick_target = move_visual::path_field(ui, &mut st.target_path, r"D:\Juegos\MiJuego");
+            pick_target = motion::swap(ui, "to", 1, |ui| move_visual::path_field(ui, &mut st.target_path, r"D:\Juegos\MiJuego"));
         },
     );
     if pick_link {

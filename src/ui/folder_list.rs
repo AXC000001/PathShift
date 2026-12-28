@@ -152,7 +152,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ListUi, items: &mut Vec<Item>, targets: 
             }
             let key = |i: &Item| i.master.as_ref().map_or_else(|| egui::Id::new(&i.source), |m| egui::Id::new(("master", m.id)));
             let keys: Vec<_> = items.iter().map(key).collect();
-            let mut lines = motion::leaving(ui.ctx(), "folders", 0, &keys);
+            let mut lines = motion::leaving(ui.ctx(), "folders", 0, &keys, theme::colors().surface);
             let mut drawn = Vec::new();
             let mut view = View { targets, rows, places, editable, edits: &mut edits };
             for n in 0..items.len() {
@@ -167,14 +167,15 @@ pub fn show(ui: &mut egui::Ui, st: &mut ListUi, items: &mut Vec<Item>, targets: 
             }
             lines.end(ui);
             let loose: Vec<usize> = (0..items.len()).filter(|n| items[*n].master.is_none()).collect();
-            if editable && places.known.is_some() && !offered && loose.len() > 1 {
+            let join = editable && places.known.is_some() && !offered && loose.len() > 1;
+            motion::swap(ui, "join", join, |ui| if join {
                 theme::divider(ui);
                 let tip = t("Allí quedan dentro de una sola carpeta, con el nombre que quieras. Cada una conserva su enlace.", "There they stay inside a single folder, with the name you want. Each one keeps its link.");
                 let text = format!("{}  {}", icon::FOLDERS, t("Juntarlas en una carpeta maestra", "Put them together in a master folder"));
                 if ui.add(theme::quiet(text)).on_hover_text(tip).clicked() {
                     edits.push(Edit::Join(loose, batch::new_master(items, "")));
                 }
-            }
+            });
         });
         theme::fade_edges(ui, &out, all.width(), theme::colors().surface);
     }

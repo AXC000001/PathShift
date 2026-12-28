@@ -58,7 +58,7 @@ impl Lists {
     }
 
     /// Cuántos se ven en el grupo, con los temporales.
-    fn count(&mut self, side: Side) -> usize {
+    pub fn count(&mut self, side: Side) -> usize {
         self.of(side).len() + if side == Side::To { self.temp.len() } else { 0 }
     }
 

@@ -6,6 +6,7 @@
 
 use std::hash::Hash;
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{self, emath::TSTransform, epaint::ClippedShape, pos2, Color32, Context, Id, LayerId, Mesh, Pos2, Rect, Response, Shape, Stroke, Vec2};
 
@@ -59,7 +60,27 @@ pub fn begin(ctx: &Context, effects: &Effects) {
     if ctx.data(|d| d.get_temp::<Wheel>(wheel_id())).is_some_and(|w| w.moving()) {
         ctx.request_repaint();
     }
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+            let seen = (pos, ctx.input(|i| i.time));
+            ctx.data_mut(|d| d.insert_temp(Id::new("pressed_at"), seen));
+        }
+    }
     watch_zoom(ctx);
+}
+
+/// Hacia dónde queda, desde `center`, lo que se acaba de pulsar: de ahí sale lo que se abre. Si no se pulsó nada
+/// (con el teclado, o sale solo), un poco de abajo.
+fn origin(ctx: &Context, center: Pos2) -> Vec2 {
+    let pressed = ctx.data(|d| d.get_temp::<(Pos2, f64)>(Id::new("pressed_at"))).filter(|p| ctx.input(|i| i.time) - p.1 < 1.0);
+    pressed.map_or(Vec2::new(0.0, 14.0), |p| toward(center, p.0))
+}
+
+/// Lo que se aparta de `center` algo que sale de `from`: una parte del camino, que la vista ya entiende el resto.
+pub fn toward(center: Pos2, from: Pos2) -> Vec2 {
+    const FAR: f32 = 70.0;
+    let way = (from - center) * 0.25;
+    way * (FAR / way.length().max(FAR))
 }
 
 fn set(ctx: &Context, state: State) {
@@ -88,7 +109,7 @@ fn back(ctx: &Context) -> f32 {
 }
 
 /// Frena al llegar. `back`: cuánto se pasa antes de volver (0.0, nada).
-fn curve(t: f32, back: f32) -> f32 {
+pub fn curve(t: f32, back: f32) -> f32 {
     let u = t.clamp(0.0, 1.0) - 1.0;
     1.0 + (back + 1.0) * u.powi(3) + back * u.powi(2)
 }
@@ -105,8 +126,31 @@ fn part(ctx: &Context, at: f64, seconds: f32) -> f32 {
     part
 }
 
-fn now(ctx: &Context) -> f64 {
-    ctx.input(|i| i.time)
+/// La hora de las animaciones. No es la de verdad: tras un atasco (un disco que despierta, Windows ocupado) avanza
+/// solo un poco, y lo que se movía sigue desde donde iba en vez de aparecer ya terminado.
+#[derive(Clone, Copy)]
+struct Clock {
+    last: Instant,
+    time: f64,
+}
+
+/// Lo más que avanza de un fotograma a otro, en segundos.
+const STEP: f64 = 0.04;
+
+/// Al empezar cada fotograma de cualquier ventana.
+pub fn tick(ctx: &Context) {
+    tick_at(ctx, Instant::now());
+}
+
+fn tick_at(ctx: &Context, real: Instant) {
+    let id = Id::new("motion clock");
+    let old = ctx.data(|d| d.get_temp::<Clock>(id)).unwrap_or(Clock { last: real, time: 0.0 });
+    let time = old.time + real.saturating_duration_since(old.last).as_secs_f64().min(STEP);
+    ctx.data_mut(|d| d.insert_temp(id, Clock { last: real, time }));
+}
+
+pub fn now(ctx: &Context) -> f64 {
+    ctx.data(|d| d.get_temp::<Clock>(Id::new("motion clock"))).map_or_else(|| ctx.input(|i| i.time), |c| c.time)
 }
 
 /// Dibujado también en la pasada anterior: si no, acaba de salir.
@@ -672,32 +716,112 @@ impl egui::Widget for Button {
 
 // ---------------------------------------------------------------- páginas y pasos
 
-/// Dibuja una página que se acerca al cambiar de `index`: de abajo si se baja en el menú, de arriba
-/// si se sube. Sin ese efecto, aparece poco a poco.
-pub fn turn<R>(ui: &mut egui::Ui, id: impl Hash, index: usize, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Una página tal como se vio la última vez, y la de antes si aún se está yendo.
+#[derive(Clone)]
+struct Page {
+    index: usize,
+    pass: u64,
+    seen: Arc<Vec<ClippedShape>>,
+    old: Arc<Vec<ClippedShape>>,
+    /// De qué lado llega.
+    way: Vec2,
+    at: f64,
+}
+
+/// La página, apartada `off` hacia `next`. El zoom empuja hacia el centro: se le suma al recorrido, o en una ventana
+/// ancha el borde de ese lado se quedaría quieto o iría al revés.
+fn shove(view: Rect, next: Vec2, off: f32) -> TSTransform {
+    const ZOOM: f32 = 0.03;
+    let long = (view.size() * next).length();
+    let far = (long * 0.12).min(120.0) + ZOOM * long / 2.0;
+    scale(view.center(), 1.0 - ZOOM * off, next * (far * off))
+}
+
+/// Dibuja una página. Al cambiar de `index`, la nueva llega desde el lado en que está en su menú y la de antes se va
+/// por el otro, más deprisa. `next`: hacia dónde queda ahí la siguiente (`RIGHT` si va acostado, `DOWN` si va de pie);
+/// si se eligió en un selector, manda cómo: con sus flechas, hacia los lados; en su lista, hacia arriba o abajo.
+/// Sin ese efecto, una se cambia por la otra sin moverse. La nueva se puede pulsar ya.
+pub fn turn<R>(ui: &mut egui::Ui, id: impl Hash, index: usize, next: Vec2, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
-    let Some(play) = of(&ctx, Fx::Page) else {
-        theme::appear(ui, id, index);
-        return add(ui);
-    };
     let id = Id::new(("turn", id));
-    let (seen, from, at) = ctx.data(|d| d.get_temp::<(usize, f32, f64)>(id)).unwrap_or((index, 1.0, f64::MIN));
-    let (from, at) = if seen == index {
-        (from, at)
-    } else {
-        let far = 0.05 * play.strength;
-        (if index > seen { 1.0 - far } else { 1.0 + far }, now(&ctx))
+    let (seconds, strength) = match of(&ctx, Fx::Page) {
+        Some(play) => (0.3 * play.pace, play.strength),
+        None => (time(&ctx, Fx::Base, 0.2), 0.0),
     };
-    ctx.data_mut(|d| d.insert_temp(id, (index, from, at)));
-    let gone = curve(part(&ctx, at, 0.2 * play.pace), 0.0);
-    if gone >= 1.0 {
+    if seconds <= 0.0 {
+        ctx.data_mut(|d| d.remove::<Page>(id));
         return add(ui);
     }
-    ui.multiply_opacity(egui::lerp(0.1..=1.0, gone));
-    let (start, view) = (mark(ui), ui.clip_rect());
+    let pass = ctx.cumulative_pass_nr();
+    let known = ctx.data(|d| d.get_temp::<Page>(id)).filter(|p| still_there(&ctx, p.pass));
+    let mut page = match known {
+        Some(p) if p.index != index => {
+            let pick = ctx.data(|d| d.get_temp::<(Vec2, u64)>(last_pick())).filter(|a| still_there(&ctx, a.1));
+            let way = pick.map_or(if index > p.index { next } else { -next }, |a| a.0);
+            Page { index, old: p.seen.clone(), way, at: now(&ctx), ..p }
+        }
+        Some(p) => p,
+        None => Page { index, pass, seen: Arc::default(), old: Arc::default(), way: next, at: f64::MIN },
+    };
+    let t = part(&ctx, page.at, seconds);
+    // Frena menos que lo demás y se ve entera pronto: si no, para cuando se ve ya ha llegado y no parece que se mueva.
+    let gone = 1.0 - (1.0 - t).powi(2);
+    const SEEN: f32 = 0.35;
+    let view = ui.clip_rect();
+    // Lo que se aparta de su sitio (`far`, de 0.0 a 1.0) la que llega (1.0) o la que se va (-1.0).
+    let pose = |way: f32, far: f32| shove(view, page.way, way * strength * far);
+    if t < 1.0 {
+        let how = pose(-1.0, gone);
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(painter.opacity() * (1.0 - t / SEEN).max(0.0));
+        for s in page.old.iter().filter(|_| t < SEEN) {
+            let mut shape = s.shape.clone();
+            shape.transform(how);
+            painter.set_clip_rect((how * s.clip_rect).intersect(view));
+            painter.add(shape);
+        }
+        ui.multiply_opacity((t / SEEN).min(1.0));
+    } else {
+        page.old = Arc::default();
+    }
+    let start = mark(ui);
     let out = add(ui);
-    bend(ui, start, scale(view.center(), egui::lerp(from..=1.0, gone), Vec2::ZERO), Some(view));
+    if t < 1.0 {
+        bend(ui, start, pose(1.0, 1.0 - gone), Some(view));
+    }
+    // Ya movida: si se vuelve a cambiar a medias, se va desde donde estaba.
+    let shapes = ctx.graphics(|g| g.get(ui.layer_id()).map(|l| l.all_entries().skip(start).cloned().collect::<Vec<_>>()));
+    (page.seen, page.pass) = (Arc::new(shapes.unwrap_or_default()), pass);
+    ctx.data_mut(|d| d.insert_temp(id, page));
     out
+}
+
+/// Lo último que se eligió en un selector: hacia dónde y en qué pasada.
+fn last_pick() -> Id {
+    Id::new("last pick")
+}
+
+/// Apunta que algo se eligió en una lista: `down`, más abajo de lo que estaba.
+pub fn by_list(ctx: &Context, down: bool) {
+    let last = (if down { Vec2::DOWN } else { Vec2::UP }, ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| d.insert_temp(last_pick(), last));
+}
+
+/// Apunta que algo cambió con una flecha: `forward`, la de la derecha.
+pub fn by_arrow(ctx: &Context, id: Id, forward: bool) {
+    let side = if forward { 1.0_f32 } else { -1.0 };
+    let (push, last) = ((side, now(ctx)), (Vec2::new(side, 0.0), ctx.cumulative_pass_nr()));
+    ctx.data_mut(|d| {
+        d.insert_temp(id.with("push"), push);
+        d.insert_temp(last_pick(), last);
+    });
+}
+
+/// Lo que le falta para llegar a lo que trajo la flecha: hacia qué lado (-1.0 a 1.0) está todavía.
+pub fn arrow_left(ctx: &Context, id: Id) -> f32 {
+    let Some((side, at)) = ctx.data(|d| d.get_temp::<(f32, f64)>(id.with("push"))) else { return 0.0 };
+    let strength = of(ctx, Fx::Base).map_or(0.0, |p| p.strength.min(1.0));
+    side * strength * (1.0 - curve(part(ctx, at, time(ctx, Fx::Base, 0.18)), 0.0))
 }
 
 /// Cosas que entran una tras otra al salir por primera vez.
@@ -739,35 +863,108 @@ impl Cascade {
 #[derive(Clone)]
 struct Ghost {
     shapes: Arc<Vec<ClippedShape>>,
-    center: Pos2,
+    way: Way,
     at: f64,
     pass: u64,
 }
 
-/// Cómo está una ventana que lleva abierta la parte `open` (1.0, del todo).
-pub fn window_pose(center: Pos2, open: f32, strength: f32) -> TSTransform {
-    let left = 1.0 - open;
-    scale(center, 1.0 - 0.2 * strength * left, Vec2::new(0.0, 14.0 * strength * left))
+/// Por dónde se va lo que se cierra: por donde vino.
+#[derive(Clone, Copy)]
+enum Way {
+    /// Una ventana, hacia donde se pulsó (`toward`).
+    Window { center: Pos2, toward: Vec2 },
+    /// Una lista, que se recoge de `rect` a `row` mientras lo de dentro baja `slide`.
+    List { rect: Rect, row: Rect, slide: f32 },
 }
 
-/// Tras dibujar algo que flota: crece al salir. `closing`: es la última vez que se dibuja.
+/// Cómo está una ventana que lleva abierta la parte `open` (1.0, del todo) y sale de `toward`.
+pub fn window_pose(center: Pos2, open: f32, strength: f32, toward: Vec2) -> TSTransform {
+    let left = 1.0 - open;
+    scale(center, 1.0 - 0.2 * strength * left, toward * (strength * left))
+}
+
+/// Tras dibujar una ventana: crece desde lo que se pulsó para abrirla. `closing`: es la última vez que se dibuja.
 pub fn window(ctx: &Context, id: Id, layer: LayerId, rect: Rect, closing: bool) {
     let Some(play) = of(ctx, Fx::Window) else { return };
     let id = id.with("window");
     let pass = ctx.cumulative_pass_nr();
+    let known = ctx.data(|d| d.get_temp::<(f64, u64, Vec2)>(id)).filter(|k| still_there(ctx, k.1));
+    let (since, _, toward) = known.unwrap_or_else(|| (now(ctx), pass, origin(ctx, rect.center())));
+    let open = curve(part(ctx, since, 0.24 * play.pace), back(ctx));
+    ctx.transform_layer_shapes(layer, window_pose(rect.center(), open, play.strength, toward));
+    if closing {
+        ctx.data_mut(|d| d.remove::<(f64, u64, Vec2)>(id));
+        leave(ctx, layer, Way::Window { center: rect.center(), toward });
+    } else {
+        ctx.data_mut(|d| d.insert_temp(id, (since, pass, toward)));
+    }
+}
+
+/// Lo que hay en `layer` se queda mientras se va.
+fn leave(ctx: &Context, layer: LayerId, way: Way) {
+    let shapes = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().cloned().collect::<Vec<_>>())).unwrap_or_default();
+    let ghost = Ghost { shapes: Arc::new(shapes), way, at: now(ctx), pass: ctx.cumulative_pass_nr() };
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Ghost>>(Id::new("ghosts")).push(ghost));
+    ctx.request_repaint();
+}
+
+/// Lo que tarda una lista en abrirse y en recogerse. 0.0: no se mueve.
+pub fn list_times(ctx: &Context) -> (f32, f32) {
+    (time(ctx, Fx::Window, 0.19), time(ctx, Fx::Window, 0.2))
+}
+
+/// El ritmo de todo lo que se va: arranca poco a poco. Si no, casi todo pasa en los primeros instantes y parece que
+/// desaparece de golpe.
+pub fn away(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// El trozo a la vista de una lista que va de `from` a `to`: `t`, la parte del tiempo que ha pasado. Solo cambia por
+/// arriba y por abajo. Al abrirse sale rápido; al recogerse (`closing`), con el ritmo de lo que se va.
+pub fn band(from: Rect, to: Rect, t: f32, closing: bool) -> Rect {
+    let gone = if closing { away(t) } else { curve(t.clamp(0.0, 1.0), 0.0) };
+    Rect::from_x_y_ranges(to.x_range(), egui::lerp(from.top()..=to.top(), gone)..=egui::lerp(from.bottom()..=to.bottom(), gone))
+}
+
+/// Deja a la vista solo `band` de una lista dibujada en `rect`: su recuadro se encoge y lo demás baja `slide` y se recorta.
+fn cut(s: &mut ClippedShape, rect: Rect, band: Rect, slide: f32) {
+    match &mut s.shape {
+        Shape::Rect(r) if r.rect == rect => r.rect = band,
+        shape => {
+            shape.translate(Vec2::new(0.0, slide));
+            s.clip_rect = s.clip_rect.intersect(band.shrink(1.0));
+        }
+    }
+}
+
+/// Tras dibujar una lista en `rect`: se expande desde `row` hacia arriba y hacia abajo. `closing`: es la última vez que
+/// se dibuja, y se recoge ahí mismo mientras lo de dentro baja eso (así la recién elegida acaba en el sitio de `row`).
+pub fn list(ctx: &Context, id: Id, layer: LayerId, rect: Rect, row: Rect, closing: Option<f32>) {
+    let (opens, closes) = list_times(ctx);
+    if opens <= 0.0 {
+        return;
+    }
+    let id = id.with("unrolled");
     let known = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).filter(|k| still_there(ctx, k.1));
     let since = known.map_or_else(|| now(ctx), |k| k.0);
-    let open = curve(part(ctx, since, 0.24 * play.pace), back(ctx));
-    ctx.transform_layer_shapes(layer, window_pose(rect.center(), open, play.strength));
-    if closing {
+    if let Some(slide) = closing.filter(|_| closes > 0.0) {
         ctx.data_mut(|d| d.remove::<(f64, u64)>(id));
-        let shapes = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().cloned().collect::<Vec<_>>())).unwrap_or_default();
-        let ghost = Ghost { shapes: Arc::new(shapes), center: rect.center(), at: now(ctx), pass };
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Ghost>>(Id::new("ghosts")).push(ghost));
-        ctx.request_repaint();
-    } else {
-        ctx.data_mut(|d| d.insert_temp(id, (since, pass)));
+        leave(ctx, layer, Way::List { rect, row, slide });
+        return;
     }
+    let t = part(ctx, since, opens);
+    if t < 1.0 {
+        let band = band(row, rect, t, false);
+        ctx.graphics_mut(|g| {
+            let all = g.entry(layer);
+            for n in 0..all.next_idx().0 {
+                all.mutate_shape(egui::layers::ShapeIdx(n), |s| cut(s, rect, band, 0.0));
+            }
+        });
+    }
+    let seen = (since, ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| d.insert_temp(id, seen));
 }
 
 fn ghost_layer() -> LayerId {
@@ -784,17 +981,24 @@ fn ghosts(ctx: &Context) {
     let play = of(ctx, Fx::Window);
     all.retain(|g| {
         let Some(play) = play else { return false };
-        let gone = part(ctx, g.at, 0.16 * play.pace);
+        let gone = part(ctx, g.at, if matches!(g.way, Way::List { .. }) { list_times(ctx).1 } else { 0.2 * play.pace });
         // En la pasada en que se cierra aún se dibuja la de verdad.
         if g.pass != ctx.cumulative_pass_nr() && gone < 1.0 {
-            let how = window_pose(g.center, 1.0 - gone, play.strength);
             let mut painter = ctx.layer_painter(ghost_layer());
-            painter.set_opacity(1.0 - gone);
+            // Una lista no se transparenta hasta que casi está recogida.
+            painter.set_opacity(if matches!(g.way, Way::List { .. }) { (4.0 * (1.0 - gone)).min(1.0) } else { 1.0 - away(gone) });
             for s in g.shapes.iter() {
-                let mut shape = s.shape.clone();
-                shape.transform(how);
-                painter.set_clip_rect(how * s.clip_rect);
-                painter.add(shape);
+                let mut s = s.clone();
+                match g.way {
+                    Way::Window { center, toward } => {
+                        let how = window_pose(center, 1.0 - away(gone), play.strength, toward);
+                        s.shape.transform(how);
+                        s.clip_rect = how * s.clip_rect;
+                    }
+                    Way::List { rect, row, slide } => cut(&mut s, rect, band(rect, row, gone, true), slide * away(gone)),
+                }
+                painter.set_clip_rect(s.clip_rect);
+                painter.add(s.shape);
             }
         }
         gone < 1.0
@@ -802,14 +1006,79 @@ fn ghosts(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(id, all));
 }
 
-// ---------------------------------------------------------------- filas que se quitan
+// ---------------------------------------------------------------- una cosa por otra
+
+/// Lo que se vio la última vez en un sitio, y lo que había antes si aún se está yendo.
+#[derive(Clone)]
+struct Kept {
+    what: Id,
+    pass: u64,
+    seen: (Rect, Arc<Vec<ClippedShape>>),
+    old: (Rect, Arc<Vec<ClippedShape>>),
+    at: f64,
+}
+
+/// Dibuja algo que a veces se cambia por otra cosa: cuando `what` es otro, lo de antes se va, lo nuevo aparece y el
+/// alto pasa del uno al otro poco a poco. También vale para nada (sin alto). Lo nuevo se puede pulsar ya.
+pub fn swap<R>(ui: &mut egui::Ui, id: impl Hash, what: impl Hash, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (id, what) = (Id::new(("swap", id)), Id::new(what));
+    let all = ui.available_rect_before_wrap();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let none = || (all.with_max_y(all.top()), Arc::default());
+    let known = ui.data(|d| d.get_temp::<Kept>(id)).filter(|k| still_there(ui.ctx(), k.pass));
+    let (old, at) = match known {
+        Some(k) if k.what != what => (k.seen, now(ui.ctx())),
+        Some(k) => (k.old, k.at),
+        None => (none(), f64::MIN),
+    };
+    let t = part(ui.ctx(), at, time(ui.ctx(), Fx::Base, 0.22));
+    let gap = ui.spacing().item_spacing.y;
+    // El hueco de después solo está si hay algo.
+    let full = |h: f32| if h > 0.0 { h + gap } else { 0.0 };
+    let clip = ui.clip_rect();
+    if t < 1.0 {
+        let how = TSTransform::from_translation(all.min - old.0.min);
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(painter.opacity() * (1.0 - 2.5 * t).max(0.0));
+        for s in old.1.iter() {
+            let mut shape = s.shape.clone();
+            shape.transform(how);
+            painter.set_clip_rect((how * s.clip_rect).intersect(clip));
+            painter.add(shape);
+        }
+    }
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(all));
+    if t < 1.0 {
+        inner.multiply_opacity(((t - 0.2) / 0.8).max(0.0));
+        // Se sabe cuánto mide al terminar de dibujarlo: hasta entonces, lo del fotograma anterior.
+        let last = ui.data(|d| d.get_temp::<Kept>(id)).filter(|k| k.what == what).map_or(0.0, |k| k.seen.0.height());
+        let tall = egui::lerp(old.0.height()..=last.max(old.0.height()), away(t));
+        inner.set_clip_rect(clip.intersect(all.with_max_y(all.top() + tall).expand2(Vec2::new(2.0, 0.0))));
+    }
+    let from = mark(&inner);
+    let out = add(&mut inner);
+    let shapes = ui.ctx().graphics(|g| g.get(ui.layer_id()).map(|l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
+    let height = inner.min_rect().height();
+    let taken = egui::lerp(full(old.0.height())..=full(height), if t < 1.0 { away(t) } else { 1.0 });
+    if taken > 0.0 {
+        ui.allocate_space(Vec2::new(all.width(), (taken - gap).max(0.0)));
+    }
+    let seen = (all.with_max_y(all.top() + height), Arc::new(shapes.unwrap_or_default()));
+    let old = if t < 1.0 { old } else { none() };
+    ui.data_mut(|d| d.insert_temp(id, Kept { what, pass, seen, old, at }));
+    out
+}
+
+// ---------------------------------------------------------------- filas que llegan, se van o cambian de sitio
 
 /// Una fila tal como se vio la última vez.
 #[derive(Clone)]
 struct Line {
     key: Id,
+    /// Su sitio, y lo que le faltaba (hacia abajo) para llegar a él.
     rect: Rect,
-    shapes: Arc<Vec<egui::epaint::ClippedShape>>,
+    off: f32,
+    shapes: Arc<Vec<ClippedShape>>,
 }
 
 /// Una que ya no está: su hueco se encoge donde estaba.
@@ -821,51 +1090,99 @@ struct Left {
     at: f64,
 }
 
+/// Otro orden u otro filtro: cada fila va de donde estaba a donde está ahora.
+#[derive(Clone)]
+struct Shuffle {
+    at: f64,
+    /// Dónde empezaba lo que la contiene y qué había.
+    top: f32,
+    was: Arc<Vec<Line>>,
+    /// Lo que ya no sale.
+    gone: Arc<Vec<Line>>,
+}
+
 #[derive(Clone)]
 struct Lines {
     epoch: Id,
     pass: u64,
+    /// Dónde empieza lo que la contiene: lo demás se mide desde ahí, por si la página se desplaza. No es la primera
+    /// fila, que baja si encima sale un aviso.
+    top: Option<f32>,
     lines: Vec<Line>,
     left: Vec<Left>,
+    /// Las recién llegadas y desde cuándo.
+    fresh: Vec<(Id, f64)>,
+    shuffle: Option<Shuffle>,
 }
 
-/// Una lista cuyas filas, al quitarlas, se encogen mientras las demás suben.
+/// Una lista cuyas filas se encogen al quitarlas, se abren al añadirlas y se deslizan al cambiar de orden.
 pub struct Leaving {
     id: Id,
     /// `None`: sin animaciones.
     now: Option<Lines>,
+    /// Cuánto medía cada una en el fotograma anterior.
+    tall: Vec<(Id, f32)>,
     last: Option<Id>,
+    /// El color de detrás: una fila que se desliza tapa las que cruza.
+    ground: Color32,
 }
 
-/// Empieza a dibujar la lista `id`, que ahora tiene `keys`. `epoch`: si cambia (otro filtro, otro orden),
-/// lo que falta no se quitó, y no se anima.
-pub fn leaving(ctx: &Context, id: impl Hash, epoch: impl Hash, keys: &[Id]) -> Leaving {
+/// Lo que tarda una fila en abrirse o en cerrarse, y en ir a otro sitio.
+const LINE_OPENS: f32 = 0.22;
+const LINE_MOVES: f32 = 0.26;
+
+/// Empieza a dibujar la lista `id`, que ahora tiene `keys`. `epoch`: si cambia (otro filtro, otro orden), lo que falta
+/// no se quitó: se desvanece, y las demás van a su nuevo sitio.
+pub fn leaving(ctx: &Context, id: impl Hash, epoch: impl Hash, keys: &[Id], ground: Color32) -> Leaving {
     let (id, epoch) = (Id::new(("leaving", id)), Id::new(epoch));
     if of(ctx, Fx::Base).is_none() {
         ctx.data_mut(|d| d.remove::<Lines>(id));
-        return Leaving { id, now: None, last: None };
+        return Leaving { id, now: None, tall: Vec::new(), last: None, ground };
     }
-    let before = ctx.data(|d| d.get_temp::<Lines>(id)).filter(|k| k.epoch == epoch && still_there(ctx, k.pass));
-    let mut left = Vec::new();
-    if let Some(before) = before {
-        left = before.left;
-        // Si volvió, ya no se está yendo.
-        left.retain(|l| !keys.contains(&l.line.key));
+    let mut new = Lines { epoch, pass: ctx.cumulative_pass_nr(), top: None, lines: Vec::new(), left: Vec::new(), fresh: Vec::new(), shuffle: None };
+    let mut tall = Vec::new();
+    if let Some(before) = ctx.data(|d| d.get_temp::<Lines>(id)).filter(|k| still_there(ctx, k.pass)) {
         let at = now(ctx);
-        let mut after = None;
-        for line in before.lines {
-            if keys.contains(&line.key) {
-                after = Some(line.key);
-            } else {
-                left.push(Left { line, after, at });
+        tall = before.lines.iter().map(|l| (l.key, l.rect.height())).collect();
+        let known = |k: &Id| before.lines.iter().any(|l| l.key == *k);
+        let stay: Vec<Id> = before.lines.iter().map(|l| l.key).filter(|k| keys.contains(k)).collect();
+        let mut order: Vec<Id> = Vec::with_capacity(stay.len());
+        for k in keys.iter().filter(|k| known(k)) {
+            if !order.contains(k) {
+                order.push(*k);
             }
         }
-        // Si se va también la de encima, sube al principio.
-        for l in &mut left {
-            l.after = l.after.filter(|a| keys.contains(a));
+        if before.epoch != epoch || order != stay {
+            new.shuffle = before.top.map(|top| {
+                let (was, gone) = before.lines.into_iter().partition(|l: &Line| keys.contains(&l.key));
+                Shuffle { at, top, was: Arc::new(was), gone: Arc::new(gone) }
+            });
+        } else {
+            new.shuffle = before.shuffle.filter(|s| now(ctx) - s.at < f64::from(time(ctx, Fx::Base, LINE_MOVES)));
+            new.fresh = before.fresh;
+            // Las que trae otro filtro no se abren: aparecen en su sitio.
+            let came = |k: &Id| !tall.iter().any(|t| t.0 == *k) && !new.fresh.iter().any(|f| f.0 == *k);
+            let came: Vec<Id> = keys.iter().filter(|k| came(k)).copied().collect();
+            new.fresh.extend(came.into_iter().map(|k| (k, at)));
+            new.fresh.retain(|f| at - f.1 < f64::from(time(ctx, Fx::Base, LINE_OPENS)));
+            new.left = before.left;
+            // Si volvió, ya no se está yendo.
+            new.left.retain(|l| !keys.contains(&l.line.key));
+            let mut after = None;
+            for line in before.lines {
+                if keys.contains(&line.key) {
+                    after = Some(line.key);
+                } else {
+                    new.left.push(Left { line, after, at });
+                }
+            }
+            // Si se va también la de encima, sube al principio.
+            for l in &mut new.left {
+                l.after = l.after.filter(|a| keys.contains(a));
+            }
         }
     }
-    Leaving { id, now: Some(Lines { epoch, pass: ctx.cumulative_pass_nr(), lines: Vec::new(), left }), last: None }
+    Leaving { id, now: Some(new), tall, last: None, ground }
 }
 
 /// La lista `id` no se dibuja en este fotograma, pero sigue siendo la misma (p. ej. se está trabajando).
@@ -879,49 +1196,110 @@ pub fn keep_lines(ctx: &Context, id: impl Hash) {
     });
 }
 
+/// Vuelve a dibujar algo ya visto, movido `by` hacia abajo.
+fn repaint(ui: &egui::Ui, shapes: &[ClippedShape], by: f32, opacity: f32, limit: Rect) {
+    let how = TSTransform::from_translation(Vec2::new(0.0, by));
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(painter.opacity() * opacity);
+    for s in shapes {
+        let mut shape = s.shape.clone();
+        shape.transform(how);
+        painter.set_clip_rect((how * s.clip_rect).intersect(limit));
+        painter.add(shape);
+    }
+}
+
 impl Leaving {
     /// Dibuja una fila y, antes, lo que quede de las que había encima.
     pub fn row<R>(&mut self, ui: &mut egui::Ui, key: Id, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         self.shrink(ui);
-        let (from, top) = (mark(ui), ui.cursor().top());
-        let out = add(ui);
         self.last = Some(key);
-        if let Some(now) = &mut self.now {
-            let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=(ui.cursor().top() - ui.spacing().item_spacing.y).max(top));
-            // De lo que no se ve basta con el alto.
-            let seen = rect.intersects(ui.clip_rect());
-            let shapes = ui.ctx().graphics(|g| g.get(ui.layer_id()).filter(|_| seen).map(|l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
-            now.lines.push(Line { key, rect, shapes: Arc::new(shapes.unwrap_or_default()) });
+        let Some(now) = &mut self.now else { return add(ui) };
+        let ctx = ui.ctx().clone();
+        let (list_top, top) = (now.top.unwrap_or_default(), ui.cursor().top());
+        let (gap, view) = (ui.spacing().item_spacing.y, ui.clip_rect());
+        let opens = now.fresh.iter().find(|f| f.0 == key).map_or(1.0, |f| part(&ctx, f.1, time(&ctx, Fx::Base, LINE_OPENS)));
+        let moves = now.shuffle.as_ref().map(|s| (s, part(&ctx, s.at, time(&ctx, Fx::Base, LINE_MOVES)))).filter(|m| m.1 < 1.0);
+        let was = moves.map(|(s, _)| s.was.iter().find(|l| l.key == key));
+        let under = ui.painter().add(Shape::Noop);
+        let from = mark(ui);
+        let (out, height);
+        if opens < 1.0 {
+            let shown = curve(opens, 0.0);
+            let all = ui.available_rect_before_wrap();
+            // Se sabe cuánto mide al terminar de dibujarla: hasta entonces, lo del fotograma anterior.
+            let tall = self.tall.iter().find(|t| t.0 == key).map_or(0.0, |t| t.1);
+            let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(all));
+            inner.multiply_opacity(shown);
+            inner.set_clip_rect(view.intersect(all.with_max_y(top + tall * shown).expand2(Vec2::new(2.0, 0.0))));
+            out = add(&mut inner);
+            height = inner.min_rect().height();
+            let taken = (height + gap) * shown - gap;
+            if taken > 0.0 {
+                ui.allocate_space(Vec2::new(all.width(), taken));
+            }
+        } else {
+            let opacity = ui.painter().opacity();
+            if let (Some((_, t)), Some(None)) = (moves, was) {
+                ui.set_opacity(opacity * t);
+            }
+            out = add(ui);
+            ui.set_opacity(opacity);
+            height = (ui.cursor().top() - gap - top).max(0.0);
         }
+        let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + height);
+        // De lo que no se ve basta con el alto.
+        let seen = rect.intersects(view);
+        let shapes = ctx.graphics(|g| g.get(ui.layer_id()).filter(|_| seen).map(|l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
+        let mut off = 0.0;
+        if let (Some((s, t)), Some(Some(was))) = (moves, was) {
+            // Más lejos que lo que se ve no hace falta: solo iría más deprisa.
+            let far = (was.rect.top() + was.off - s.top) - (top - list_top);
+            off = far.clamp(-view.height(), view.height()) * (1.0 - curve(t, 0.0));
+            let moved = rect.translate(Vec2::new(0.0, off));
+            if moved.intersects(view) && off.abs() > 0.1 {
+                ui.painter().set(under, Shape::rect_filled(moved, 0.0, self.ground));
+                // Si acaba fuera de la vista, o a medias, egui no la dibuja entera: se enseña como era.
+                let as_it_was = !view.contains_rect(rect) && !was.shapes.is_empty();
+                bend(ui, from, TSTransform::from_translation(Vec2::new(0.0, off)), Some(if as_it_was { Rect::NOTHING } else { view }));
+                if as_it_was {
+                    repaint(ui, &was.shapes, moved.top() - was.rect.top(), 1.0, view);
+                }
+            }
+        }
+        now.lines.push(Line { key, rect, off, shapes: Arc::new(shapes.unwrap_or_default()) });
         out
     }
 
     /// Las que se están yendo justo aquí.
     fn shrink(&mut self, ui: &mut egui::Ui) {
         let Some(now) = &mut self.now else { return };
-        let pace = time(ui.ctx(), Fx::Base, 0.22);
+        if now.top.is_none() {
+            let top = ui.max_rect().top();
+            now.top = Some(top);
+            // Lo que otro filtro ya no enseña, debajo de todo.
+            if let Some(s) = &now.shuffle {
+                let t = part(ui.ctx(), s.at, time(ui.ctx(), Fx::Base, LINE_MOVES));
+                for l in s.gone.iter().filter(|_| t < 0.4) {
+                    repaint(ui, &l.shapes, l.off + top - s.top, 1.0 - t / 0.4, ui.clip_rect());
+                }
+            }
+        }
+        let pace = time(ui.ctx(), Fx::Base, LINE_OPENS);
         let last = self.last;
         now.left.retain(|l| {
             if l.after != last {
                 return true;
             }
-            let gone = curve(part(ui.ctx(), l.at, pace), 0.0);
+            let gone = away(part(ui.ctx(), l.at, pace));
             if gone >= 1.0 {
                 return false;
             }
-            let at = ui.cursor().min;
+            let top = ui.cursor().top();
             let gap = ui.spacing().item_spacing.y * gone;
             let height = l.line.rect.height() * (1.0 - gone);
-            let area = Rect::from_min_size(at, Vec2::new(l.line.rect.width(), height));
-            let how = TSTransform::from_translation(at - l.line.rect.min);
-            let mut painter = ui.painter().clone();
-            painter.set_opacity(1.0 - gone);
-            for s in l.line.shapes.iter() {
-                let mut shape = s.shape.clone();
-                shape.transform(how);
-                painter.set_clip_rect((how * s.clip_rect).intersect(area.expand2(Vec2::new(2.0, 0.0))).intersect(ui.clip_rect()));
-                painter.add(shape);
-            }
+            let area = l.line.rect.with_min_y(top).with_max_y(top + height);
+            repaint(ui, &l.line.shapes, top - l.line.rect.top(), 1.0 - gone, area.expand2(Vec2::new(2.0, 0.0)).intersect(ui.clip_rect()));
             ui.allocate_space(Vec2::new(area.width(), (height - gap).max(0.0)));
             true
         });
@@ -933,6 +1311,71 @@ impl Leaving {
         if let Some(now) = self.now {
             ui.data_mut(|d| d.insert_temp(self.id, now));
         }
+    }
+}
+
+// ---------------------------------------------------------------- de unos colores a otros
+
+/// Cómo se veía todo con los colores de antes: se desvanece sobre lo nuevo.
+#[derive(Clone)]
+struct Veil {
+    shapes: Arc<Vec<ClippedShape>>,
+    /// Los colores que había.
+    colors: [Color32; 3],
+    at: f64,
+    pass: u64,
+}
+
+/// Por encima de todo: la tarjeta y las listas también cambian.
+fn veil_layer() -> LayerId {
+    LayerId::new(egui::Order::Debug, Id::new("veil"))
+}
+
+fn keep_look(ctx: &Context) {
+    if of(ctx, Fx::Base).is_none() {
+        return;
+    }
+    let layers = all_layers(ctx);
+    let shapes = ctx.graphics(|g| layers.iter().filter_map(|l| g.get(*l)).flat_map(|l| l.all_entries().cloned()).collect::<Vec<_>>());
+    let veil = Veil { shapes: Arc::new(shapes), colors: main_colors(), at: now(ctx), pass: ctx.cumulative_pass_nr() };
+    ctx.data_mut(|d| d.insert_temp(Id::new("veil"), veil));
+    ctx.request_repaint();
+}
+
+fn veil(ctx: &Context) {
+    let id = Id::new("veil");
+    let Some(v) = ctx.data(|d| d.get_temp::<Veil>(id)) else { return };
+    let gone = away(part(ctx, v.at, time(ctx, Fx::Base, 0.3)));
+    if gone >= 1.0 || of(ctx, Fx::Base).is_none() {
+        ctx.data_mut(|d| d.remove::<Veil>(id));
+        return;
+    }
+    // En la pasada en que se guardó aún se ve lo de verdad.
+    if v.pass == ctx.cumulative_pass_nr() {
+        return;
+    }
+    // Con los mismos colores, lo que no ha cambiado se queda quieto: fundido consigo mismo se oscurecería a medias.
+    let same = v.colors == main_colors();
+    let mut kept = vec![false; v.shapes.len()];
+    if same {
+        let layers = all_layers(ctx);
+        ctx.graphics_mut(|g| {
+            for l in layers {
+                let list = g.entry(l);
+                for n in 0..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(n), |s| match v.shapes.iter().position(|o| o == s) {
+                        Some(old) => kept[old] = true,
+                        None => thin(&mut s.shape, gone),
+                    });
+                }
+            }
+        });
+    }
+    let mut painter = ctx.layer_painter(veil_layer());
+    painter.set_opacity(1.0 - gone);
+    for s in over(&v.shapes, &kept) {
+        painter.set_clip_rect(s.clip_rect);
+        painter.add(s.shape.clone());
     }
 }
 
@@ -967,16 +1410,56 @@ fn resize_now(ctx: &Context, r: Resize) -> f32 {
     egui::lerp(r.from..=1.0, gone)
 }
 
-/// Al terminar cada fotograma, con todo dibujado.
-pub fn finish(ctx: &Context) {
+/// Las capas, de atrás hacia delante, como se dibujan.
+fn all_layers(ctx: &Context) -> Vec<LayerId> {
+    let own = ctx.memory(|m| m.layer_ids().filter(|l| *l != LayerId::background()).collect::<Vec<_>>());
+    std::iter::once(LayerId::background()).chain(own).chain([ghost_layer(), veil_layer()]).collect()
+}
+
+/// Lo de antes que hay que dibujar encima: lo que ha cambiado, y también lo quieto (`kept`) que eso taparía.
+fn over<'a>(old: &'a [ClippedShape], kept: &[bool]) -> Vec<&'a ClippedShape> {
+    let mut drawn: Vec<Rect> = Vec::new();
+    let mut all = Vec::new();
+    for (s, kept) in old.iter().zip(kept) {
+        let at = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+        if !kept || drawn.iter().any(|d| d.intersects(at)) {
+            drawn.push(at);
+            all.push(s);
+        }
+    }
+    all
+}
+
+/// Bastan para saber si son otros colores.
+fn main_colors() -> [Color32; 3] {
+    let c = super::theme::colors();
+    [c.surface, c.text, c.accent]
+}
+
+/// Deja algo ya dibujado a la vista solo en parte.
+fn thin(shape: &mut Shape, by: f32) {
+    match shape {
+        Shape::Vec(all) => all.iter_mut().for_each(|s| thin(s, by)),
+        Shape::Text(t) => t.opacity_factor *= by,
+        _ => egui::epaint::shape_transform::adjust_colors(shape, move |c| *c = c.gamma_multiply(by)),
+    }
+}
+
+/// Al terminar cada fotograma, con todo dibujado. `turns`: en el siguiente la ventana entera cambia de aspecto.
+pub fn finish(ctx: &Context, turns: bool) {
     ghosts(ctx);
+    super::popup::going(ctx);
+    veil(ctx);
+    if turns {
+        keep_look(ctx);
+    }
     let Some(r) = ctx.data(|d| d.get_temp::<Resize>(Id::new("resize"))) else { return };
     let by = resize_now(ctx, r);
     if (by - 1.0).abs() < 1e-4 {
         return;
     }
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
-    for own in [LayerId::background(), ghost_layer()] {
+    for own in [LayerId::background(), ghost_layer(), veil_layer()] {
         if !layers.contains(&own) {
             layers.push(own);
         }
@@ -1003,6 +1486,111 @@ pub mod tests {
         let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, add);
     }
 
+    /// Lo que se ve un texto, de 0.0 a 1.0.
+    fn alpha(t: &egui::epaint::TextShape) -> f32 {
+        let color = t.galley.rows.first().and_then(|r| r.visuals.mesh.vertices.first()).map_or(0, |v| v.color.a());
+        f32::from(color) / 255.0 * t.opacity_factor
+    }
+
+    /// Dónde sale cada texto de la página 0, 1 o 2 y cuánto se ve, en el momento `time`.
+    fn page_at(ctx: &Context, time: f64, index: usize, arrow: Option<bool>) -> Vec<(String, f32, u8)> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+            if let Some(forward) = arrow {
+                by_arrow(ctx, Id::new("flecha"), forward);
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                turn(ui, "p", index, Vec2::RIGHT, |ui| {
+                    let at = ui.clip_rect().center();
+                    ui.painter().text(at, egui::Align2::CENTER_CENTER, format!("{index}"), egui::FontId::default(), Color32::WHITE);
+                });
+            });
+        });
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(t) => {
+                let seen = (alpha(t) * 255.0) as u8;
+                Some((t.galley.text().to_owned(), t.visual_bounding_rect().center().x - 300.0, seen))
+            }
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn the_whole_page_moves_to_the_same_side_however_wide() {
+        for size in [Vec2::new(300.0, 200.0), Vec2::new(1000.0, 680.0), Vec2::new(3840.0, 2160.0)] {
+            let view = Rect::from_min_size(Pos2::new(48.0, 40.0), size);
+            for next in [Vec2::RIGHT, Vec2::DOWN] {
+                for off in [1.0, -1.0] {
+                    for p in [view.min, view.center(), view.max] {
+                        let gone = ((shove(view, next, off) * p - p) * next).length();
+                        let way = (shove(view, next, off) * p - p).dot(next) * off;
+                        assert!(way > 15.0 && (way - gone).abs() < 0.01, "{size:?} {next:?} {off} {p:?}: {way}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_is_seen_while_it_still_moves_and_follows_the_list() {
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        page_at(&ctx, 1.0, 0, None);
+        page_at(&ctx, 1.01, 1, None);
+        let seen = page_at(&ctx, 1.12, 1, None);
+        assert!(seen.len() == 1 && seen[0].2 == 255 && seen[0].1 > 20.0, "entera y aún lejos: {seen:?}");
+        // Elegida en una lista: hacia abajo o hacia arriba, aunque las páginas vayan a los lados.
+        for (index, down) in [(3, true), (1, false)] {
+            let center = |time, pick: bool| {
+                let out = at_page(&ctx, time, index, || if pick { by_list(&ctx, down) });
+                out.first().copied()
+            };
+            center(if down { 2.0 } else { 3.0 }, true);
+            let off = center(if down { 2.12 } else { 3.12 }, false).unwrap();
+            assert!(off.x.abs() < 1.0 && if down { off.y > 15.0 } else { off.y < -15.0 }, "{off:?}");
+        }
+    }
+
+    /// Lo que se aparta del centro cada página que se ve.
+    fn at_page(ctx: &Context, time: f64, index: usize, before: impl Fn()) -> Vec<Vec2> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let mut rest = Pos2::ZERO;
+        let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+            before();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                turn(ui, "p", index, Vec2::RIGHT, |ui| {
+                    rest = ui.clip_rect().center();
+                    ui.painter().rect_filled(Rect::from_center_size(rest, Vec2::splat(10.0)), 0.0, Color32::RED);
+                });
+            });
+        });
+        let red = |s: &ClippedShape| if let Shape::Rect(r) = &s.shape { (r.rect.width() < 12.0).then(|| r.rect.center() - rest) } else { None };
+        out.shapes.iter().rev().filter_map(red).collect()
+    }
+
+    #[test]
+    fn a_page_comes_from_its_side_and_the_old_one_leaves_by_the_other() {
+        for (from, to, arrow, side) in [(0, 1, None, 1.0), (1, 0, None, -1.0), (2, 0, Some(true), 1.0), (0, 2, Some(false), -1.0)] {
+            let ctx = Context::default();
+            pretend(&ctx, Preset::Balanced, true);
+            page_at(&ctx, 1.0, from, None);
+            page_at(&ctx, 1.01, to, arrow);
+            let seen = page_at(&ctx, 1.05, to, None);
+            let [old, new] = &seen[..] else { panic!("las dos a la vez: {seen:?}") };
+            assert_eq!((old.0.clone(), new.0.clone()), (from.to_string(), to.to_string()));
+            assert!(old.1 * side < -1.0 && new.1 * side > 1.0, "{from} a {to}: {seen:?}");
+            assert!(old.2 > 30 && new.2 > 30, "sin hueco oscuro: {seen:?}");
+            let seen = page_at(&ctx, 2.0, to, None);
+            assert!(seen.len() == 1 && seen[0].1.abs() < 0.6 && seen[0].2 == 255, "{seen:?}");
+        }
+        // Sin efectos, de una vez.
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Off, true);
+        page_at(&ctx, 1.0, 0, None);
+        let seen = page_at(&ctx, 1.01, 1, None);
+        assert!(seen.len() == 1 && seen[0].2 == 255, "{seen:?}");
+    }
+
     #[test]
     fn nothing_moves_if_windows_says_so_and_settings_survive() {
         let ctx = Context::default();
@@ -1023,7 +1611,7 @@ pub mod tests {
             at(ctx, 1.0 + n as f64 * 0.05, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    let mut rows = leaving(ctx, "prueba", 0, &keys.iter().map(Id::new).collect::<Vec<_>>());
+                    let mut rows = leaving(ctx, "prueba", 0, &keys.iter().map(Id::new).collect::<Vec<_>>(), Color32::BLACK);
                     for k in &keys {
                         rows.row(ui, Id::new(k), |ui| {
                             let r = ui.allocate_space(Vec2::new(100.0, 36.0)).1;
@@ -1038,6 +1626,138 @@ pub mod tests {
             });
         }
         out
+    }
+
+    /// En cada fotograma, de 0,03 s, dónde sale y cuánto se ve cada fila; `keys` da las que hay y su orden.
+    fn rows_over_time(ctx: &Context, keys: impl Fn(usize) -> (u8, Vec<u8>)) -> Vec<Vec<(String, f32, f32)>> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        (0..16).map(|n| {
+            let (epoch, keys) = keys(n);
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(1.0 + n as f64 * 0.03), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut rows = leaving(ctx, "filas", epoch, &keys.iter().map(Id::new).collect::<Vec<_>>(), Color32::BLACK);
+                    for k in &keys {
+                        rows.row(ui, Id::new(k), |ui| {
+                            let r = ui.allocate_space(Vec2::new(100.0, 40.0)).1;
+                            ui.painter().text(r.left_top(), egui::Align2::LEFT_TOP, k.to_string(), egui::FontId::default(), Color32::WHITE);
+                        });
+                    }
+                    rows.end(ui);
+                });
+            });
+            out.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) if s.clip_rect.height() > 0.0 => Some((t.galley.text().to_owned(), t.pos.y, alpha(t))),
+                _ => None,
+            }).collect()
+        }).collect()
+    }
+
+    #[test]
+    fn rows_slide_to_their_new_place_and_new_ones_open() {
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        let at = |f: &[(String, f32, f32)], k: &str| f.iter().find(|r| r.0 == k).map(|r| r.1);
+        // Al revés: la 0 baja y la 2 sube, sin saltos.
+        let seen = rows_over_time(&ctx, |n| if n < 2 { (0, vec![0, 1, 2]) } else { (1, vec![2, 1, 0]) });
+        let zero: Vec<f32> = seen.iter().map(|f| at(f, "0").unwrap()).collect();
+        assert!(zero[2] < 1.0 && zero.windows(2).all(|w| w[1] >= w[0] - 0.01) && (zero[15] - 80.0).abs() < 0.1, "{zero:?}");
+        assert!(zero.iter().filter(|y| **y > 2.0 && **y < 78.0).count() >= 4, "{zero:?}");
+        // Otro filtro: la que ya no sale se desvanece donde estaba y la que llega aparece.
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        let seen = rows_over_time(&ctx, |n| if n < 2 { (0, vec![0, 1]) } else { (1, vec![1, 2]) });
+        let one = |f: &[(String, f32, f32)], k: &str| f.iter().find(|r| r.0 == k).map(|r| (r.1, r.2));
+        assert!(one(&seen[3], "0").is_some_and(|(y, o)| y < 1.0 && o < 1.0 && o > 0.2), "{:?}", seen[3]);
+        assert!(one(&seen[4], "2").is_some_and(|(_, o)| o < 0.9), "{:?}", seen[4]);
+        assert_eq!(seen[15].len(), 2, "{:?}", seen[15]);
+        // Se añade una en medio: las de abajo bajan poco a poco.
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        let seen = rows_over_time(&ctx, |n| (0, if n < 2 { vec![0, 1] } else { vec![0, 5, 1] }));
+        let last: Vec<f32> = seen.iter().map(|f| at(f, "1").unwrap()).collect();
+        assert!((last[2] - 40.0).abs() < 1.0 && last.windows(2).all(|w| w[1] >= w[0] - 0.01) && (last[15] - 80.0).abs() < 0.1, "{last:?}");
+        assert!(last.iter().filter(|y| **y > 42.0 && **y < 78.0).count() >= 3, "{last:?}");
+    }
+
+    #[test]
+    fn what_stays_is_not_hidden_by_what_leaves() {
+        let box_at = |x: f32| ClippedShape { clip_rect: Rect::EVERYTHING, shape: Shape::rect_filled(Rect::from_min_size(pos2(x, 0.0), Vec2::splat(50.0)), 0.0, Color32::RED) };
+        let old = [box_at(0.0), box_at(10.0), box_at(200.0)];
+        // Cambia la primera: la segunda, que está encima, también se dibuja; la tercera no hace falta.
+        assert_eq!(over(&old, &[false, true, true]).len(), 2);
+        assert!(over(&old, &[true, true, true]).is_empty());
+    }
+
+    #[test]
+    fn the_old_look_fades_over_the_new_one() {
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        let count = |time: f64, text: &str, change: bool| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("igual");
+                    ui.label(text)
+                });
+                finish(ctx, change);
+            });
+            out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), alpha(t))) } else { None }).collect::<Vec<_>>()
+        };
+        let first = count(1.0, "a", true);
+        assert_eq!(first.len(), 2);
+        let solid = first[0].1;
+        let seen = count(1.05, "b", false);
+        assert!(seen.len() == 3 && seen[2].0 == "a" && seen[2].1 < 1.0, "lo de antes, encima: {seen:?}");
+        assert!(seen[0].1 == solid && seen[1].1 < 0.5 * solid, "lo que no cambia, quieto; lo nuevo aparece: {seen:?}");
+        assert_eq!(count(2.0, "b", false).len(), 2);
+    }
+
+    #[test]
+    fn a_stall_does_not_skip_an_animation() {
+        let ctx = Context::default();
+        let start = Instant::now();
+        let mut real = 0;
+        let mut after = |ms: u64| {
+            real += ms;
+            tick_at(&ctx, start + std::time::Duration::from_millis(real));
+            now(&ctx)
+        };
+        let first = after(0);
+        assert!((after(10) - first - 0.010).abs() < 1e-6, "normal, como el de verdad");
+        let before = after(10);
+        assert!((after(3000) - before - STEP).abs() < 1e-6, "tras un atasco, solo un paso");
+    }
+
+    #[test]
+    fn one_thing_turns_into_another_little_by_little() {
+        let ctx = Context::default();
+        let mut time = 1.0;
+        let mut run = |ctx: &Context, what: usize, frames: usize| -> Vec<f32> {
+            (0..frames).map(|_| {
+                time += 0.03;
+                let mut tall = 0.0;
+                at(ctx, time, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        swap(ui, "prueba", what, |ui| if what > 0 { ui.allocate_space(Vec2::new(50.0, 40.0 * what as f32)); });
+                        tall = ui.cursor().top();
+                    });
+                });
+                tall
+            }).collect()
+        };
+        pretend(&ctx, Preset::Balanced, true);
+        // Alto con su hueco: nada, 44 y 124.
+        assert_eq!(run(&ctx, 1, 2), [44.0, 44.0], "la primera vez, sin moverse");
+        let grows = run(&ctx, 3, 15);
+        assert!(grows[0] < 50.0 && grows.windows(2).all(|w| w[1] >= w[0]) && grows[14] == 124.0, "{grows:?}");
+        assert!(grows.iter().filter(|h| **h > 46.0 && **h < 122.0).count() >= 4, "{grows:?}");
+        let goes = run(&ctx, 0, 15);
+        assert!(goes[0] > 118.0 && goes.windows(2).all(|w| w[1] <= w[0]) && goes[14] == 0.0, "{goes:?}");
+        // Sin animaciones, de una vez.
+        pretend(&ctx, Preset::Balanced, false);
+        assert_eq!(run(&ctx, 2, 1), [84.0]);
     }
 
     #[test]
@@ -1205,6 +1925,54 @@ pub mod tests {
     }
 
     #[test]
+    fn a_list_grows_up_and_down_from_the_chosen_row_and_goes_back_to_where_it_came_from() {
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Lively, true);
+        let row = |n: f32| Rect::from_min_size(pos2(100.0, 100.0 + 40.0 * n), Vec2::new(200.0, 40.0));
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), Vec2::new(200.0, 240.0));
+        let layer = LayerId::new(egui::Order::Foreground, Id::new("lista"));
+        // Lo que se ve del recuadro de la lista, `closing` o mientras se va.
+        let words = |time: f64, draws: bool, closing: Option<f32>| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                if draws {
+                    ctx.layer_painter(layer).rect_filled(rect, 0.0, Color32::RED);
+                    ctx.layer_painter(layer).circle_filled(row(5.0).center(), 3.0, Color32::BLUE);
+                    list(ctx, Id::new("lista"), layer, rect, row(2.0), closing);
+                }
+                ghosts(ctx);
+            });
+            let rect = out.shapes.iter().find_map(|s| if let Shape::Rect(r) = &s.shape { Some(r.rect) } else { None });
+            (rect, out.shapes.iter().find_map(|s| if let Shape::Circle(c) = &s.shape { Some(c.center.y) } else { None }))
+        };
+        let seen = |time, draws, closing| words(time, draws, closing).0;
+        assert_eq!(seen(0.0, true, None), Some(row(2.0)));
+        let half = seen(0.05, true, None).unwrap();
+        assert!(half.top() < row(2.0).top() && half.top() > rect.top(), "{half:?}");
+        assert!(half.bottom() > row(2.0).bottom() && half.bottom() < rect.bottom(), "{half:?}");
+        assert_eq!(seen(1.0, true, None), Some(rect));
+        // Se eligió la 5: se recoge donde estaba la 2, y la 5 llega ahí a la vez.
+        seen(1.1, true, Some(row(2.0).top() - row(5.0).top()));
+        let back = seen(1.15, false, None).unwrap();
+        assert!(rect.expand(0.1).contains_rect(back) && back.expand(0.1).contains_rect(row(2.0)) && back.height() < rect.height(), "{back:?}");
+        let (last, chosen) = words(1.1 + 0.98 * f64::from(list_times(&ctx).1), false, None);
+        assert!((last.unwrap().center().y - row(2.0).center().y).abs() < 1.0, "{last:?}");
+        assert!((chosen.unwrap() - row(2.0).center().y).abs() < 1.0, "{chosen:?}");
+        assert_eq!(seen(3.0, false, None), None);
+    }
+
+    #[test]
+    fn a_window_comes_out_of_what_was_pressed() {
+        let center = pos2(300.0, 200.0);
+        let left_below = toward(center, pos2(40.0, 380.0));
+        assert!(left_below.x < 0.0 && left_below.y > 0.0 && left_below.length() <= 70.01, "{left_below:?}");
+        assert!(window_pose(center, 0.0, 1.0, left_below) * center != center);
+        assert_eq!(window_pose(center, 1.0, 1.0, left_below) * center, center);
+        // Sin haber pulsado nada, un poco de abajo.
+        assert_eq!(origin(&Context::default(), center), Vec2::new(0.0, 14.0));
+    }
+
+    #[test]
     fn changing_size_ends_exactly_in_place() {
         let ctx = Context::default();
         let run = |time| {
@@ -1212,7 +1980,7 @@ pub mod tests {
             at(&ctx, time, |ctx| {
                 watch_zoom(ctx);
                 by = resize_now(ctx, ctx.data(|d| d.get_temp(Id::new("resize"))).unwrap());
-                finish(ctx);
+                finish(ctx, false);
             });
             by
         };

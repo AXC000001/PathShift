@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::data_dir;
+use super::durable;
 use super::effects::Effects;
 use super::i18n::{self, Lang};
 use super::interface::Interface;
@@ -54,7 +55,6 @@ impl Shortcut {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
     /// El azul del icono, casi negro. Antes la de serie se llamaba «PathShift».
-    #[default]
     #[serde(alias = "PathShift")]
     Abyss,
     Deep,
@@ -62,7 +62,8 @@ pub enum ColorMode {
     Retro,
     Dark,
     Light,
-    /// Claro u oscuro, lo que tenga puesto Windows.
+    /// Claro u oscuro, lo que tenga puesto Windows. De fábrica (decidido por el usuario).
+    #[default]
     Windows,
 }
 
@@ -121,6 +122,9 @@ pub struct Settings {
     /// Colores de la app.
     #[serde(default)]
     pub colors: ColorMode,
+    /// Al cerrar la ventana, PathShift se queda junto al reloj en vez de cerrarse.
+    #[serde(default)]
+    pub close_to_tray: bool,
     /// Tamaño y posición de la ventana (`None` = los de fábrica).
     #[serde(default)]
     pub window: Option<WindowPlace>,
@@ -159,6 +163,7 @@ impl Default for Settings {
             shortcuts_from: appdata(),
             shortcuts_to: Vec::new(),
             colors: ColorMode::default(),
+            close_to_tray: false,
             window: None,
         }
     }
@@ -214,14 +219,8 @@ impl Settings {
         s
     }
 
-    /// Escritura atómica: archivo temporal + renombrar encima.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
-        fs::rename(&tmp, path)
+        durable::save(path, &serde_json::to_vec_pretty(self).map_err(io::Error::other)?)
     }
 }
 
@@ -276,6 +275,16 @@ mod tests {
         assert_eq!(s.default_kind, LinkKind::Junction);
         assert!(s.default_dest.is_empty());
         assert_eq!(s.shortcuts_from.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Roaming", "Local"]);
+    }
+
+    /// Quien viene de una versión sin menú ni colores a elegir se encuentra las pestañas arriba y los colores de Windows.
+    #[test]
+    fn older_settings_get_the_menu_on_top_and_the_colors_of_windows() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, br#"{"expert": true}"#).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!((s.interface.menu, s.interface.panel_right, s.colors), (MenuPlace::Top, true, ColorMode::Windows));
     }
 
     /// La beta guardaba cosas que ya no existen (bandeja, vista): lo demás se conserva.

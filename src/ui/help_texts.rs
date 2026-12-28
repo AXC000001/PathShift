@@ -180,6 +180,21 @@ const UNTOUCHED: Two = ("No se tocó nada.", "Nothing was touched.");
 const SAFE: Two = ("Están bien: PathShift no borró nada.", "They are fine: PathShift deleted nothing.");
 
 pub const FAULTS: &[Fault] = &[
+    // Los que llevan dentro el error de Windows van antes que los que explican ese error.
+    Fault {
+        title: ("La PC no se apagó", "The PC did not turn off"),
+        what: ("PathShift le pidió a Windows que apagara la PC y Windows no lo hizo.", "PathShift asked Windows to turn off the PC and Windows did not do it."),
+        data: ("Están bien: todo se movió antes de intentar apagar.", "They are fine: everything was moved before trying to turn it off."),
+        todo: ("Apágala tú desde el menú Inicio.", "Turn it off yourself from the Start menu."),
+        marks: &["No se pudo apagar la PC", "The PC could not be turned off"],
+    },
+    Fault {
+        title: ("El disco no terminó de guardar", "The drive did not finish saving"),
+        what: ("Antes de quitar el respaldo, PathShift espera a que la otra copia esté en el disco y no solo en memoria. El disco contestó con un error.", "Before removing the backup, PathShift waits until the other copy is on the drive and not only in memory. The drive answered with an error."),
+        data: ("El respaldo sigue en su sitio.", "The backup is still in its place."),
+        todo: ("Mira que el disco siga bien conectado y repite. Si se repite, no borres el respaldo: el disco puede estar fallando.", "Check that the drive is still properly connected and try again. If it happens again, do not delete the backup: the drive may be failing."),
+        marks: &["el disco no terminó de guardar", "the drive did not finish saving"],
+    },
     // Primero: aunque se sepa la causa, lo que importa es que quedó algo a medias.
     Fault {
         title: ("Hay una operación a medias", "There is an unfinished operation"),

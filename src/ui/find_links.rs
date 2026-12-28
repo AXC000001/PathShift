@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 
 use super::create_link::{path_row_drop, pick_folder};
 use super::shortcuts::Side;
-use super::{theme, green, red, yellow};
+use super::{motion, theme, green, red, yellow};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
 use crate::core::scan::{self, ScanResult};
@@ -119,6 +119,11 @@ fn fields(ui: &mut egui::Ui, st: &mut FindState) {
 
 /// Recuadro de estado: qué hacer, cómo va la búsqueda o qué se encontró.
 fn show_status(ui: &mut egui::Ui, st: &FindState) {
+    let what = (st.job.is_some(), st.message.is_some(), st.result.as_ref().map(|(r, _)| r.links.len()));
+    motion::swap(ui, "find_status", what, |ui| status(ui, st));
+}
+
+fn status(ui: &mut egui::Ui, st: &FindState) {
     if let Some(job) = &st.job {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -130,11 +135,8 @@ fn show_status(ui: &mut egui::Ui, st: &FindState) {
         ui.ctx().request_repaint_after(Duration::from_millis(150));
         return;
     }
-    if let Some((color, msg)) = &st.message {
-        theme::status(ui, *color, msg);
-        if *color != super::green() {
-            super::help::why(ui, msg);
-        }
+    super::help::notice(ui, "message", st.message.as_ref().map(|(c, m)| (*c, m.as_str(), *c != super::green())), (0.0, 0.0));
+    if st.message.is_some() {
         return;
     }
     let (color, glyph, title, detail) = match &st.result {
@@ -226,36 +228,44 @@ fn poll(st: &mut FindState) {
 
 /// Lista de enlaces encontrados, con una casilla en los que se pueden registrar.
 fn show_links(ui: &mut egui::Ui, st: &mut FindState) {
-    let Some((r, marks)) = &mut st.result else { return };
+    let searching = (st.job.is_some(), st.result.is_some());
+    let mut found: Vec<_> = st.result.iter_mut().flat_map(|(r, marks)| r.links.iter().zip(marks)).collect();
     ui.add_space(theme::GAP);
-    for (link, mark) in r.links.iter().zip(marks.iter_mut()) {
-        let route = format!("{}  >  {}", link.path.display(), link.target.display());
-        let name = link.path.file_name().unwrap_or(link.path.as_os_str()).to_string_lossy();
-        let mut toggled = false;
-        theme::row_with(
-            ui,
-            &link.path,
-            |ui| {
-                ui.spacing_mut().interact_size.y = 24.0;
-                let mut known = true;
-                let value = if link.known { &mut known } else { &mut *mark };
-                ui.add_enabled(!link.known, egui::Checkbox::without_text(value));
-            },
-            |ui| {
-                let tag = if link.known { t("ya registrado", "already registered") } else { link.kind.name() };
-                ui.label(egui::RichText::new(tag).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
-            },
-            |ui| {
-                toggled = theme::slide_with(ui, name, egui::Sense::click()).clicked();
-                let text = egui::RichText::new(&route).size(theme::SIZE_SMALL).color(theme::colors().text_weak);
-                theme::slide(ui, text);
-            },
-        );
-        if toggled && !link.known {
-            *mark = !*mark;
-        }
-        theme::divider(ui);
+    let keys: Vec<_> = found.iter().map(|(l, _)| egui::Id::new(&l.path)).collect();
+    let mut lines = motion::leaving(ui.ctx(), "found", searching, &keys, theme::colors().bg);
+    for ((link, mark), key) in found.iter_mut().zip(&keys) {
+        lines.row(ui, *key, |ui| found_row(ui, link, mark));
     }
+    lines.end(ui);
+}
+
+fn found_row(ui: &mut egui::Ui, link: &scan::FoundLink, mark: &mut bool) {
+    let route = format!("{}  >  {}", link.path.display(), link.target.display());
+    let name = link.path.file_name().unwrap_or(link.path.as_os_str()).to_string_lossy();
+    let mut toggled = false;
+    theme::row_with(
+        ui,
+        &link.path,
+        |ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
+            let mut known = true;
+            let value = if link.known { &mut known } else { &mut *mark };
+            ui.add_enabled(!link.known, egui::Checkbox::without_text(value));
+        },
+        |ui| {
+            let tag = if link.known { t("ya registrado", "already registered") } else { link.kind.name() };
+            ui.label(egui::RichText::new(tag).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+        },
+        |ui| {
+            toggled = theme::slide_with(ui, name, egui::Sense::click()).clicked();
+            let text = egui::RichText::new(&route).size(theme::SIZE_SMALL).color(theme::colors().text_weak);
+            theme::slide(ui, text);
+        },
+    );
+    if toggled && !link.known {
+        *mark = !*mark;
+    }
+    theme::divider(ui);
 }
 
 /// Apunta los marcados en el registro. Devuelve `true` si se registró alguno.

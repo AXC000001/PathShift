@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::durable;
 use super::i18n::t;
 use super::preflight::same_path;
 use crate::tr;
@@ -110,7 +111,7 @@ fn move_in(home: &Path, new: &Path) -> Result<Change, String> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
-            fs::write(new.join(f), &bytes)?;
+            durable::write(&new.join(f), &bytes)?;
             if fs::read(new.join(f))? != bytes {
                 return Err(io::Error::other(t("la copia no coincide", "the copy does not match")));
             }
@@ -127,10 +128,7 @@ fn move_in(home: &Path, new: &Path) -> Result<Change, String> {
 
 fn point_to(home: &Path, dir: &Path) -> io::Result<()> {
     let folder = (!same_path(home, dir)).then(|| dir.to_path_buf());
-    fs::create_dir_all(home)?;
-    let tmp = home.join("location.json.tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(&Location { folder }).map_err(io::Error::other)?)?;
-    fs::rename(tmp, home.join(POINTER))
+    durable::save(&home.join(POINTER), &serde_json::to_vec_pretty(&Location { folder }).map_err(io::Error::other)?)
 }
 
 #[cfg(test)]

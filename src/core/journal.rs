@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::durable;
 use super::volume::VolumeId;
 use super::LinkKind;
 
@@ -159,15 +160,9 @@ impl Journal {
         self.save().inspect_err(|_| self.ops = before)
     }
 
-    /// Escritura atómica: archivo temporal + renombrar encima.
+    /// En el disco antes de seguir: cada paso se apunta ANTES de hacerlo, también si se va la luz.
     fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(&self.ops).map_err(io::Error::other)?;
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &self.path)
+        durable::save(&self.path, &serde_json::to_vec_pretty(&self.ops).map_err(io::Error::other)?)
     }
 }
 

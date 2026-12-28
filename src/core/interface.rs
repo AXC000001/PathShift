@@ -6,8 +6,9 @@ use super::keys::Combo;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MenuPlace {
-    #[default]
     Left,
+    /// De fábrica (decidido por el usuario): como las pestañas de las versiones anteriores.
+    #[default]
     Top,
     Right,
     Bottom,
@@ -65,7 +66,7 @@ impl Default for Interface {
             menu: MenuPlace::default(),
             names: false,
             panel: PanelView::default(),
-            panel_right: false,
+            panel_right: true,
             panel_y: 0.0,
             panel_width: 240.0,
             panel_zones: Zones::default(),

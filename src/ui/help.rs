@@ -6,6 +6,7 @@ use egui_phosphor::regular as icon;
 use super::help_texts::{Fault, Question, Two, BASICS, FAULTS, KEYS, LINKS, MOVING};
 use super::theme;
 use crate::core::i18n::{is_en, t};
+use crate::core::report;
 
 #[derive(Default)]
 pub struct HelpState {
@@ -27,24 +28,60 @@ fn about(msg: &str) -> Option<&'static Fault> {
 /// «¿Por qué?» debajo de un error: se abre ahí mismo, sin cambiar de página.
 pub fn why(ui: &mut egui::Ui, msg: &str) {
     if let Some(fault) = about(msg) {
-        unfolding(ui, fault, t("¿Por qué?", "Why?"));
+        unfolding(ui, fault, t("¿Por qué?", "Why?"), &[msg]);
     }
+}
+
+/// Un mensaje que sale abriéndose y se va plegándose, con su «¿Por qué?» si `now` lo pide (el `true`).
+/// Hay que llamarlo siempre, también con `None`. `gap`: el aire de antes y de después.
+pub fn notice(ui: &mut egui::Ui, id: impl std::hash::Hash, now: Option<(egui::Color32, &str, bool)>, gap: (f32, f32)) {
+    #[derive(Clone, Default, PartialEq)]
+    struct Said {
+        color: egui::Color32,
+        text: String,
+        why: bool,
+    }
+    let id = ui.id().with(("notice", id));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (mut turn, seen, old) = ui.data(|d| d.get_temp::<(u32, u64, Said)>(id)).unwrap_or_default();
+    let new = now.map(|(color, text, why)| Said { color, text: text.to_owned(), why });
+    if pass > seen + 1 {
+        // Hacía rato que no se dibujaba (otra página, una operación): lo de entonces no se cierra ahora,
+        // y lo que ya se había leído no vuelve a salir.
+        turn += 1;
+        if new.as_ref() != Some(&old) {
+            theme::ease(ui, ui.id().with(("unfold", (id, turn))), false, theme::OPENING);
+        }
+    }
+    let open = new.is_some();
+    let said = new.unwrap_or(old);
+    theme::unfold_still(ui, (id, turn), open, |ui| {
+        ui.add_space(gap.0);
+        theme::status(ui, said.color, &said.text);
+        if said.why {
+            why(ui, &said.text);
+        }
+        ui.add_space(gap.1);
+    });
+    ui.data_mut(|d| d.insert_temp(id, (turn, pass, said)));
 }
 
 /// Lo mismo para varios errores: uno por causa, con su nombre si hay más de una.
 pub fn why_all<'a>(ui: &mut egui::Ui, msgs: impl Iterator<Item = &'a str>) {
-    let mut faults: Vec<&'static Fault> = Vec::new();
-    for fault in msgs.filter_map(about) {
-        if !faults.iter().any(|f| f.title == fault.title) {
-            faults.push(fault);
+    let mut faults: Vec<(&'static Fault, Vec<&str>)> = Vec::new();
+    for msg in msgs {
+        let Some(fault) = about(msg) else { continue };
+        match faults.iter_mut().find(|(f, _)| f.title == fault.title) {
+            Some((_, all)) => all.push(msg),
+            None => faults.push((fault, vec![msg])),
         }
     }
-    for fault in &faults {
-        unfolding(ui, fault, if faults.len() == 1 { t("¿Por qué?", "Why?") } else { say(fault.title) });
+    for (fault, msgs) in &faults {
+        unfolding(ui, fault, if faults.len() == 1 { t("¿Por qué?", "Why?") } else { say(fault.title) }, msgs);
     }
 }
 
-fn unfolding(ui: &mut egui::Ui, fault: &'static Fault, name: &str) {
+fn unfolding(ui: &mut egui::Ui, fault: &'static Fault, name: &str, msgs: &[&str]) {
     let id = ui.id().with(("why", fault.title.0));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     // Debajo del texto del error, no de su icono.
@@ -54,8 +91,25 @@ fn unfolding(ui: &mut egui::Ui, fault: &'static Fault, name: &str) {
         if ui.add(theme::quiet(text)).clicked() {
             ui.data_mut(|d| d.insert_temp(id, !open));
         }
-        theme::unfold(ui, id, open, |ui| explain(ui, fault));
+        theme::unfold(ui, id, open, |ui| {
+            explain(ui, fault);
+            copy_report(ui, id.with("report"), fault, msgs);
+        });
     }));
+}
+
+/// «Copiar informe»: para pedir ayuda sin enseñar rutas ni nombres. Dice «Copiado» un momento.
+fn copy_report(ui: &mut egui::Ui, id: egui::Id, fault: &Fault, msgs: &[&str]) {
+    let now = ui.input(|i| i.time);
+    let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 2.0);
+    let text = if done { t("Copiado", "Copied") } else { t("Copiar informe", "Copy report") };
+    let hint = t("Para pedir ayuda: versión, Windows y la causa. Sin rutas ni nombres.", "To ask for help: version, Windows and the cause. No paths or names.");
+    if ui.add(theme::quiet(text)).on_hover_text(hint).clicked() {
+        let report = report::text(say(fault.title), msgs);
+        ui.output_mut(|o| o.copied_text = report);
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+    }
 }
 
 /// Qué pasó, tus datos y qué hacer.
@@ -221,6 +275,55 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// Un fotograma con `now` encima de una lista larga: el alto de lo que ocupa el mensaje, y cuánto ha bajado la lista.
+    fn with_notice(ctx: &egui::Context, time: f64, drawn: bool, now: Option<&str>) -> (f32, f32) {
+        let mut got = (0.0, 0.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                if drawn {
+                    notice(ui, "prueba", now.map(|m| (egui::Color32::RED, m, false)), (0.0, 8.0));
+                }
+                got.0 = ui.cursor().top();
+                let area = egui::ScrollArea::vertical();
+                let area = if time < 0.05 { area.vertical_scroll_offset(300.0) } else { area };
+                let list = area.show(ui, |ui| ui.allocate_space(egui::vec2(100.0, 3000.0)));
+                got.1 = list.state.offset.y;
+            });
+        });
+        got
+    }
+
+    #[test]
+    fn a_message_unfolds_and_folds_without_moving_the_page() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut run = |frames: usize, drawn: bool, now: Option<&str>| -> Vec<(f32, f32)> {
+            (0..frames).map(|_| { time += 0.03; with_notice(&ctx, time, drawn, now) }).collect()
+        };
+        run(3, true, None);
+        let opening = run(20, true, Some("Hecho"));
+        let open = opening[19].0;
+        assert!(open > 15.0 && opening.iter().any(|h| h.0 > 1.0 && h.0 < open - 1.0), "{opening:?}");
+        assert!(opening.iter().all(|h| h.1 == 300.0), "{opening:?}");
+        let closing = run(20, true, None);
+        assert!(closing.iter().any(|h| h.0 > 1.0 && h.0 < open - 1.0) && closing[19].0 == 0.0, "{closing:?}");
+        assert!(closing.windows(2).all(|w| w[1].0 <= w[0].0 + 0.1), "{closing:?}");
+        // Tras un rato en otra página: el mismo ya está abierto, uno que ya se quitó no vuelve y uno nuevo se abre.
+        run(20, true, Some("Hecho"));
+        run(3, false, None);
+        assert_eq!(run(2, true, Some("Hecho"))[1].0, open);
+        run(3, false, None);
+        assert!(run(5, true, None).iter().all(|h| h.0 == 0.0));
+        run(3, false, None);
+        let new = run(20, true, Some("Otro"));
+        assert!(new[1].0 < open - 1.0 && new[19].0 == open, "{new:?}");
+    }
+
     /// Textos que no son un error: nombres, pasos, avisos de que todo va bien y envoltorios
     /// (`{e}`) cuya causa ya se explica. Uno nuevo del motor hay que ponerlo aquí o en la Ayuda.
     const NOT_ERRORS: &[&str] = &[
@@ -237,6 +340,8 @@ mod tests {
         "Cierra la aplicación que usa", "Cierra las aplicaciones que usan",
         // Lo que se pidió, no un fallo.
         "Cancelada. No se movió nada.", "cancelada",
+        // El informe que se copia, no un fallo.
+        "PathShift {VERSION}", "sí",
         // Interfaz: cuentas y un botón apagado.
         "Desactivado: no se pudo abrir", "{bad} con problemas", "1 con problemas",
     ];
@@ -299,6 +404,17 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(dir);
         let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "rs"));
         files.map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap())).collect()
+    }
+
+    /// Con el error de Windows dentro, se explica lo que pasó y no solo ese error.
+    #[test]
+    fn the_cause_wins_over_the_windows_error_inside() {
+        for (msg, title) in [
+            ("No se pudo apagar la PC: Acceso denegado. (os error 5)", "La PC no se apagó"),
+            (r"el disco no terminó de guardar D:\X\a.txt: Acceso denegado. (os error 5)", "El disco no terminó de guardar"),
+        ] {
+            assert_eq!(about(msg).unwrap().title.0, title);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Página «Mis enlaces»: operaciones hechas, estado del enlace, liberar espacio y deshacer.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use super::rate::Rate;
 use super::link_groups::{self, Entry, Kind};
 use super::stepper::{self, Choice};
 use super::taskbar::Progress;
@@ -274,7 +276,7 @@ struct Job {
     copied: Arc<AtomicU64>,
     total: u64,
     permanent: bool,
-    started: Instant,
+    rate: RefCell<Rate>,
 }
 
 /// Adónde llevan los botones de la página vacía.
@@ -337,13 +339,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         motion::keep_lines(ui.ctx(), "links");
         return None; // el journal está ocupado mientras tanto
     }
-    if let Some((color, msg)) = &st.message {
-        theme::status(ui, *color, msg);
-        if *color != green() {
-            help::why(ui, msg);
-        }
-        ui.add_space(8.0);
-    }
+    help::notice(ui, "message", st.message.as_ref().map(|(c, m)| (*c, m.as_str(), *c != green())), (0.0, 8.0));
 
     let ops: Vec<(Operation, bool)> = match journal.try_lock() {
         Ok(j) => {
@@ -386,25 +382,28 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         // Con uno solo basta el botón de su fila.
         let ticks = free.len() > 1;
         show_totals(ui, st, rows.iter().map(|r| &r.op), &free, cfg.permanent_delete());
-        if !gone.is_empty() && st.shown != Shown::ToFree {
-            if let Some(f) = gone_notice(ui, st, &gone) {
-                forget = Some(f);
+        let lost = if st.shown == Shown::ToFree { &[][..] } else { &gone[..] };
+        let quit = motion::swap(ui, "gone", lost.len(), |ui| if lost.is_empty() { None } else { gone_notice(ui, st, lost) });
+        if quit.is_some() {
+            forget = quit;
+        }
+        let nothing = rows.is_empty() && gone.is_empty();
+        go = motion::swap(ui, "nothing_yet", nothing, |ui| if nothing { nothing_yet(ui) } else { None });
+        let none = visible.is_empty() && !rows.is_empty() && (gone.is_empty() || st.shown == Shown::ToFree);
+        let none = none.then(|| match st.shown {
+            Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
+            _ => t("Ningún enlace con problemas.", "No links with problems."),
+        });
+        motion::swap(ui, "none_shown", none, |ui| {
+            if let Some(text) = none {
+                theme::help(ui, text);
             }
-        }
-        if rows.is_empty() && gone.is_empty() {
-            go = nothing_yet(ui);
-        }
-        if visible.is_empty() && !rows.is_empty() && (gone.is_empty() || st.shown == Shown::ToFree) {
-            theme::help(ui, match st.shown {
-                Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
-                _ => t("Ningún enlace con problemas.", "No links with problems."),
-            });
-        }
+        });
         let all = link_groups::entries(&visible, |r| r.op.clone(), *order);
         let (urgent, fine): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.rows.iter().any(|r| needs_attention(r, &st.health)));
         let key = |e: &Entry<&Row>| e.kind.as_ref().map_or_else(|| egui::Id::new(e.rows[0].op.id), egui::Id::new);
         let keys: Vec<_> = urgent.iter().chain(&fine).map(key).collect();
-        let mut lines = motion::leaving(ui.ctx(), "links", (st.shown as u8, *order as u8), &keys);
+        let mut lines = motion::leaving(ui.ctx(), "links", (st.shown as u8, *order as u8), &keys, theme::colors().bg);
         for (entry, key) in urgent.iter().chain(&fine).zip(&keys) {
             let look = Look { ticks, permanent: cfg.permanent_delete(), inside: None };
             let asked = lines.row(ui, *key, |ui| {
@@ -552,9 +551,15 @@ fn moved_totals<'a>(
 /// Lo sacado de cada disco y, a la derecha, el botón que libera todo o lo marcado.
 fn show_totals<'a>(ui: &mut egui::Ui, st: &mut ManagerState, ops: impl IntoIterator<Item = &'a Operation>, free: &[&Operation], permanent: bool) {
     let totals = moved_totals(ops, |op| st.backup(op));
-    if totals.is_empty() {
-        return;
-    }
+    let button = free.len() > 1;
+    motion::swap(ui, "totals", (totals.len(), button), |ui| {
+        if !totals.is_empty() {
+            totals_row(ui, st, &totals, free, permanent);
+        }
+    });
+}
+
+fn totals_row(ui: &mut egui::Ui, st: &mut ManagerState, totals: &[Moved], free: &[&Operation], permanent: bool) {
     let button = free.len() > 1;
     let picked: Vec<Operation> = free.iter().filter(|o| st.picked.is_empty() || st.picked.contains(&o.id)).map(|o| (*o).clone()).collect();
     let mut ask = false;
@@ -575,7 +580,7 @@ fn show_totals<'a>(ui: &mut egui::Ui, st: &mut ManagerState, ops: impl IntoItera
             }
         },
         |ui| {
-            for m in &totals {
+            for m in totals {
                 let mut rest = tr!(
                     "sacados de {} en {}", "moved off {} in {}",
                     m.drive,
@@ -1136,14 +1141,18 @@ fn show_history(ui: &mut egui::Ui, opened: &mut Option<u64>, history: &[Operatio
         count(history.len() as u64, t("movimiento terminado", "finished move"), t("movimientos terminados", "finished moves"))
     );
     ui.visuals_mut().collapsing_header_frame = false;
-    egui::CollapsingHeader::new(egui::RichText::new(title).size(theme::SIZE_SMALL).color(theme::colors().text_weak))
-        .id_salt("history")
-        .default_open(false)
-        .show_unindented(ui, |ui| {
+    // De la cabecera de egui solo se usa la fila; lo de debajo se abre y se cierra como en el resto.
+    let head = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let title = egui::RichText::new(title).size(theme::SIZE_SMALL).color(theme::colors().text_weak);
+        egui::CollapsingHeader::new(title).id_salt("history").default_open(false).show_unindented(ui, |_| {}).header_response.id
+    });
+    let open = egui::collapsing_header::CollapsingState::load(ui.ctx(), head.inner).is_some_and(|s| s.is_open());
+    theme::unfold(ui, "history", open, |ui| {
             // Solo las que ya no dejan nada en disco se pueden quitar.
             let finished: Vec<u64> = history.iter().filter(|op| finished.is_some_and(|f| f.contains(&op.id))).map(|op| op.id).collect();
             let keys: Vec<_> = history.iter().map(|o| egui::Id::new(o.id)).collect();
-            let mut lines = motion::leaving(ui.ctx(), "history", 0, &keys);
+            let mut lines = motion::leaving(ui.ctx(), "history", 0, &keys, theme::colors().bg);
             for op in history {
                 lines.row(ui, egui::Id::new(op.id), |ui| {
                     let icon = if op.stage == Stage::Undone { "\u{E08A}" } else { "\u{E4F8}" };
@@ -1542,7 +1551,7 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm, permanent
         let _ = tx.send(result.map_err(|e| e.to_string()));
         ctx.request_repaint();
     });
-    Job { action: c.action, rx, copied, total, permanent, started: Instant::now() }
+    Job { action: c.action, rx, copied, total, permanent, rate: RefCell::default() }
 }
 
 /// Lo que se hace con un solo enlace; devuelve qué contar.
@@ -1628,7 +1637,7 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
                 "Copiando de vuelta… {} de {}{}", "Copying back… {} of {}{}",
                 human_bytes(copied),
                 human_bytes(job.total),
-                super::rate_text(copied, job.total, job.started.elapsed())
+                job.rate.borrow_mut().text(copied, job.total)
             ),
         ));
     } else {
@@ -1852,6 +1861,46 @@ mod tests {
     }
 
     /// «Liberar todo» pasa a «Liberar seleccionados» y lleva solo lo marcado.
+    #[test]
+    fn the_history_folds_little_by_little_both_ways() {
+        let ctx = egui::Context::default();
+        let history = [op(1, r"C:\uno", 10), op(2, r"C:\dos", 10)];
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.03;
+            let mut tall = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    show_history(ui, &mut None, &history, None);
+                    tall = ui.cursor().top();
+                });
+            });
+            tall
+        };
+        let at = egui::pos2(40.0, 8.0);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        let shut = frame(vec![]);
+        let mut click = || {
+            frame(vec![press(true)]);
+            let mut all = vec![frame(vec![press(false)])];
+            all.extend((0..25).map(|_| frame(vec![])));
+            all
+        };
+        let (opening, closing) = (click(), click());
+        let open = *opening.last().unwrap();
+        assert!(open > shut + 40.0, "{opening:?}");
+        assert!(opening.iter().any(|h| *h > shut + 5.0 && *h < open - 5.0), "{opening:?}");
+        assert!(closing.iter().filter(|h| **h > shut + 5.0 && **h < open - 5.0).count() >= 2, "{closing:?}");
+        assert!(closing.windows(2).all(|w| w[1] <= w[0] + 0.5) && closing.last() == Some(&shut), "{shut} {closing:?}");
+    }
+
     #[test]
     fn what_is_ticked_is_what_gets_freed() {
         let mut b = Bench::new(&[("a", "Google"), ("b", "Google"), ("a", "Juego"), ("a", "Roto")]);

@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, RichText};
 use egui_phosphor::regular as icon;
 
 use super::shortcuts::{drop_on, Side};
-use super::theme;
+use super::{motion, theme};
 use crate::core::i18n::t;
 use crate::core::preflight::{self, drive_label, Scan};
 use crate::core::volume::{self, Disk};
@@ -103,7 +103,8 @@ pub fn show(
             let glyph = if done { icon::LINK } else { icon::FOLDER };
             let head = Head { role: t("Desde", "From"), side: &if same_disk { String::new() } else { free(&from) }, glyph, name: name_of(&from), empty: t("Elige una carpeta", "Choose a folder"), detail: &detail, add: !done };
             clicked.add = head.show(ui);
-            clicked.browse_source = path_field(ui, source, r"C:\Users\X\AppData\Roaming\Discord");
+            // Con varias, aquí va la lista (`move_link::list_boxes`).
+            clicked.browse_source = motion::swap(ui, "from", 1, |ui| path_field(ui, source, r"C:\Users\X\AppData\Roaming\Discord"));
         },
         |ui| {
             let detail = match to.parent().filter(|_| to.file_name().is_some()) {
@@ -171,8 +172,9 @@ fn framed(ui: &mut egui::Ui, edge: Color32, add: impl FnOnce(&mut egui::Ui)) -> 
 /// La flecha: quieta, con el paso y cuánto lleva al lado, o terminada.
 fn arrow(ui: &mut egui::Ui, trip: Trip) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ARROW_H), egui::Sense::hover());
-    // Mientras se mueve, los recuadros se apagan; la flecha no.
-    let p = &ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(ui.clip_rect());
+    // Mientras se mueve, los recuadros se apagan; la flecha no. Pero sí aparece con su página.
+    let mut p = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(ui.clip_rect());
+    p.set_opacity(ui.painter().opacity());
     let (glyph, color) = match trip {
         Trip::Done => (icon::CHECK_CIRCLE, theme::colors().ok),
         _ => (icon::ARROW_DOWN, theme::colors().accent_hover),

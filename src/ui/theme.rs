@@ -1,5 +1,5 @@
-//! Estilo visual de PathShift. De serie, «Abismo» (azul casi negro, azul de acento y
-//! detalles en turquesa); también hay otros azules, oscuro neutro y claro.
+//! Estilo visual de PathShift. De fábrica sigue a Windows (oscuro neutro o claro);
+//! también hay «Abismo» (azul casi negro, detalles en turquesa) y otros azules.
 //!
 //! Todos los colores y medidas viven aquí: ninguna pantalla inventa los suyos.
 //! Para cambiar el aspecto de toda la app basta con tocar las constantes.
@@ -51,7 +51,7 @@ pub struct Palette {
     pub error: Color32,
 }
 
-/// «Abismo», la de serie: el azul del icono casi en negro.
+/// «Abismo»: el azul del icono casi en negro.
 const ABYSS: Palette = Palette {
     bg: Color32::from_rgb(4, 7, 15),
     surface: Color32::from_rgb(10, 16, 32),
@@ -178,20 +178,31 @@ pub fn sample(choice: ColorMode) -> [Color32; 3] {
     }
 }
 
-/// Pone los colores elegidos. Devuelve `true` si cambiaron.
-pub fn set_colors(ctx: &egui::Context, choice: ColorMode) -> bool {
-    let new = match choice {
+/// Cuál de `PALETTES` toca con esa opción.
+fn wanted(choice: ColorMode) -> usize {
+    match choice {
         ColorMode::Abyss => 0,
         ColorMode::Deep => 1,
         ColorMode::Retro => 2,
         ColorMode::Dark => 3,
         ColorMode::Light => 4,
-        ColorMode::Windows => {
-            // Windows puede cambiar con la app quieta: volver a mirar de vez en cuando.
-            ctx.request_repaint_after(std::time::Duration::from_secs(2));
-            if detector::windows_is_light() { 4 } else { 3 }
-        }
-    };
+        ColorMode::Windows if detector::windows_is_light() => 4,
+        ColorMode::Windows => 3,
+    }
+}
+
+/// Los colores van a cambiar en el fotograma siguiente.
+pub fn colors_change(choice: ColorMode) -> bool {
+    wanted(choice) != ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Pone los colores elegidos. Devuelve `true` si cambiaron.
+pub fn set_colors(ctx: &egui::Context, choice: ColorMode) -> bool {
+    if choice == ColorMode::Windows {
+        // Windows puede cambiar con la app quieta: volver a mirar de vez en cuando.
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+    let new = wanted(choice);
     if ACTIVE.swap(new, Ordering::Relaxed) == new {
         return false;
     }
@@ -441,7 +452,7 @@ pub fn ease_in(ctx: &egui::Context, id: egui::Id, on: bool, seconds: f32) -> f32
 pub fn appear(ui: &mut egui::Ui, id: impl std::hash::Hash, what: impl std::hash::Hash) {
     const SECONDS: f64 = 0.14;
     let id = egui::Id::new(("appear", id));
-    let (now, what) = (ui.input(|i| i.time), egui::Id::new(what));
+    let (now, what) = (motion::now(ui.ctx()), egui::Id::new(what));
     let (seen, since) = ui.data(|d| d.get_temp::<(egui::Id, f64)>(id)).unwrap_or((what, f64::MIN));
     let since = if seen == what { since } else { now };
     ui.data_mut(|d| d.insert_temp(id, (what, since)));
@@ -600,6 +611,15 @@ fn fold_back(ui: &egui::Ui, area: egui::Rect, resp: &egui::Response, open: bool)
 
 /// Lo que sale debajo de una fila, abriéndose o cerrándose poco a poco. `None`: cerrada del todo.
 pub fn unfold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    unfold_by(ui, id, open, true, add)
+}
+
+/// Como `unfold`, para lo que sale solo (un aviso, un mensaje): la página no se mueve para enseñarlo.
+pub fn unfold_still<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    unfold_by(ui, id, open, false, add)
+}
+
+fn unfold_by<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, follow: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let id = ui.id().with(("unfold", id));
     let part = ease(ui, id, open, OPENING);
     if part <= 0.0 {
@@ -625,7 +645,7 @@ pub fn unfold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: i
     if part < 1.0 {
         ui.ctx().request_repaint();
         // Que lo que se abre no se quede por debajo de lo que se ve.
-        if open {
+        if open && follow {
             ui.scroll_to_rect(seen, None);
         }
     }
@@ -1056,12 +1076,13 @@ pub fn thin_bar() -> egui::style::ScrollStyle {
 
 /// Contenido con desplazamiento dentro de `rect`, sin aire entre filas. La barrita sale en
 /// el margen, a la derecha, solo si no cabe todo. Devuelve el alto de todo el contenido.
-pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, bar: bool, add: impl FnOnce(&mut egui::Ui)) -> f32 {
     inside(ui, rect.with_max_x(rect.right() + 7.0), egui::Layout::top_down(egui::Align::Min), |ui| {
         let sp = ui.spacing_mut();
         sp.item_spacing.y = 0.0;
         sp.scroll = thin_bar();
-        let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
+        let shown = if bar { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded } else { egui::scroll_area::ScrollBarVisibility::AlwaysHidden };
+        let out = egui::ScrollArea::vertical().id_salt(id).scroll_bar_visibility(shown).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
             ui.set_max_width(rect.width());
             add(ui);
         });
@@ -1129,6 +1150,41 @@ pub fn status(ui: &mut egui::Ui, color: Color32, text: &str) {
 }
 
 
+/// Una franja de aviso que sale de su borde de la ventana y se va por ahí. `add` se sigue llamando
+/// mientras se cierra: tiene que saber dibujar lo último que dijo.
+pub fn strip(ctx: &egui::Context, id: &'static str, top: bool, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::new(id);
+    let known = ctx.data(|d| d.get_temp::<f32>(id));
+    if known.is_none() {
+        // Aunque ya haga falta al abrir PathShift, también sale de su borde.
+        ctx.data_mut(|d| d.insert_temp(id, 0.0_f32));
+        ctx.request_repaint();
+    }
+    let part = ease_in(ctx, id, open && known.is_some(), OPENING);
+    if part <= 0.0 {
+        return;
+    }
+    let tall = known.unwrap_or(0.0);
+    let panel = if top { egui::TopBottomPanel::top(id) } else { egui::TopBottomPanel::bottom(id) };
+    panel.frame(egui::Frame::none()).show_separator_line(false).exact_height(tall * part).show(ctx, |ui| {
+        // Aparte: lo que aún no cabe no agranda la franja. La de arriba baja con su borde de abajo.
+        let room = ui.max_rect();
+        let from = if top { room.bottom() - tall } else { room.top() };
+        let all = egui::Rect::from_x_y_ranges(room.x_range(), from..=from + tall.max(200.0));
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(all));
+        let now = bar_frame().show(&mut inner, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_space(4.0);
+            add(ui);
+            ui.add_space(4.0);
+        }).response.rect.height();
+        if (now - tall).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(id, now));
+            ctx.request_repaint();
+        }
+    });
+}
+
 /// Marco de los avisos de arriba.
 pub fn bar_frame() -> egui::Frame {
     egui::Frame::none()
@@ -1157,6 +1213,8 @@ pub fn centered<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
 struct Middle {
     key: egui::Id,
     top: f32,
+    /// Cuándo se centró: cada vez empieza quieta.
+    since: u64,
     /// Fotogramas que faltan para dar por buena la medida.
     settle: u8,
 }
@@ -1176,19 +1234,24 @@ pub fn middle<R>(ui: &mut egui::Ui, key: impl std::hash::Hash, add: impl FnOnce(
     let all = ui.available_size();
     let key = egui::Id::new((key, all.x.round() as i32, all.y.round() as i32));
     let known = ui.data(|d| d.get_temp::<Middle>(id)).filter(|m| m.key == key);
-    let mut m = known.unwrap_or(Middle { key, top: 0.0, settle: 4 });
+    let mut m = known.unwrap_or(Middle { key, top: 0.0, since: ui.ctx().cumulative_pass_nr(), settle: 4 });
     set_hidden(ui, 0.0);
-    ui.add_space(m.top);
+    // Ya centrada, si crece sube poco a poco.
+    let shown = if m.settle > 0 { m.top } else { motion::follow(ui.ctx(), id.with(m.since), m.top, motion::time(ui.ctx(), Fx::Base, 0.24), 0.0) };
+    ui.add_space(shown);
     let out = ui.scope(add);
     let hidden = ui.data(|d| d.get_temp::<f32>(hidden_id())).unwrap_or(0.0);
     let room = (all.y - out.response.rect.height() - hidden).max(0.0);
     let top = if m.settle > 0 { room * 0.4 } else { m.top.min(room) };
+    if (top - m.top).abs() > 0.5 {
+        if m.settle > 0 {
+            ui.ctx().request_discard("sitio de la página");
+        }
+        ui.ctx().request_repaint();
+    }
     if m.settle > 0 {
         m.settle -= 1;
         ui.ctx().request_repaint();
-    }
-    if (top - m.top).abs() > 0.5 {
-        ui.ctx().request_discard("sitio de la página");
     }
     m.top = top;
     ui.data_mut(|d| d.insert_temp(id, m));
@@ -1224,6 +1287,33 @@ pub fn progress(fraction: f32, text: String) -> egui::ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_comes_out_of_its_edge_and_goes_back() {
+        for top in [true, false] {
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut run = |open: bool| -> Vec<f32> {
+                (0..20).map(|_| {
+                    time += 0.03;
+                    let mut room = egui::Rect::NOTHING;
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0));
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                        strip(ctx, "franja", top, open, |ui| _ = ui.label("Aviso"));
+                        room = ctx.available_rect();
+                    });
+                    400.0 - room.height()
+                }).collect()
+            };
+            assert_eq!(run(false)[19], 0.0);
+            let opening = run(true);
+            let open = opening[19];
+            assert!(open > 30.0 && opening.iter().any(|h| *h > 2.0 && *h < open - 2.0), "{opening:?}");
+            let closing = run(false);
+            assert!(closing.iter().any(|h| *h > 2.0 && *h < open - 2.0) && closing[19] == 0.0, "{closing:?}");
+            assert!(closing.windows(2).all(|w| w[1] <= w[0] + 0.1), "{closing:?}");
+        }
+    }
 
     /// Contraste según WCAG (4.5 = texto normal legible).
     fn contrast(a: Color32, b: Color32) -> f32 {
@@ -1422,7 +1512,7 @@ mod tests {
         let ctx = egui::Context::default();
         let top_with = |height: f32, key: u8| {
             let mut top = 0.0;
-            for _ in 0..6 {
+            for _ in 0..40 {
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 600.0));
                 let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
                     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
@@ -1440,11 +1530,31 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_grows_goes_up_little_by_little() {
+        let ctx = egui::Context::default();
+        motion::tests::pretend(&ctx, crate::core::effects::Preset::Balanced, true);
+        let mut tops = Vec::new();
+        for n in 0..30 {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 600.0));
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(1.0 + f64::from(n) * 0.03), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    let top = middle(ui, "crece", |ui| ui.allocate_space(Vec2::new(100.0, if n < 10 { 200.0 } else { 560.0 })).1.top());
+                    if n > 5 {
+                        tops.push(top);
+                    }
+                });
+            });
+        }
+        assert!(tops.windows(2).all(|w| w[1] <= w[0] + 0.01 && w[0] - w[1] < 60.0), "{tops:?}");
+        assert!((tops[0] - 160.0).abs() < 0.5 && (tops[tops.len() - 1] - 40.0).abs() < 0.5, "{tops:?}");
+    }
+
+    #[test]
     fn a_centered_list_grows_down_and_then_scrolls() {
         let ctx = egui::Context::default();
         let page = |height: f32| {
             let (mut top, mut shown) = (0.0, 0.0);
-            for _ in 0..8 {
+            for _ in 0..40 {
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0));
                 let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
                     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {

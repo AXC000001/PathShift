@@ -16,7 +16,7 @@ use crate::core::settings::{ColorMode, LinksOrder, Settings, WindowPlace};
 use crate::core::keys::{Act, Combo, Keys};
 use crate::core::interface::{Interface, MenuPlace, PanelView};
 use crate::core::{data_dir, shell_menu, update};
-use crate::core::i18n::{self, t, Lang};
+use crate::core::i18n::{t, Lang};
 use crate::core::{detector, LinkKind};
 use crate::tr;
 
@@ -513,29 +513,24 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
         st.stop_catching();
     }
     // En «Avanzado» sale junto a lo que se acaba de tocar.
-    if let Some((color, msg)) = st.message.as_ref().filter(|_| st.group != Group::Advanced) {
-        theme::status(ui, *color, msg);
-        if *color == red() {
-            help::why(ui, msg);
-        }
-        ui.add_space(8.0);
-    }
+    help::notice(ui, "message", st.message.as_ref().filter(|_| st.group != Group::Advanced).map(said), (0.0, 8.0));
     theme::page_scroll(ui, st.group as u8, |ui| {
-        theme::appear(ui, "settings", st.group as u8);
         let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
             Group::Look => &[look_section, place_section],
             Group::Effects => &[style_section, sample_section, fx_section],
-            Group::General => &[general_section, defaults_section, explorer_section, about_section],
+            Group::General => &[general_section, closing_section, defaults_section, explorer_section, about_section],
             Group::Keys => &[page_keys_section, view_keys_section, fixed_keys_section],
             Group::Help => &[|ui, st| help::show(ui, &mut st.help)],
             Group::Advanced => &[symlink_section, data_section, expert_section],
         };
-        for (n, section) in sections.iter().enumerate() {
-            if n > 0 {
-                ui.add_space(theme::GAP);
+        motion::turn(ui, "settings", st.group as usize, egui::Vec2::RIGHT, |ui| {
+            for (n, section) in sections.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(theme::GAP);
+                }
+                section(ui, st);
             }
-            section(ui, st);
-        }
+        });
     });
 }
 
@@ -559,11 +554,13 @@ fn explorer_section(ui: &mut egui::Ui, st: &mut SettingsState) {
             "In Windows 11 it is under «Show more options». It works with several folders at once. It only opens PathShift with them filled in: nothing is moved. \
              Turn it off before deleting PathShift.",
         ));
-        if let Some(e) = &st.shell_error {
-            theme::status(ui, red(), e);
-            help::why(ui, e);
-        }
+        help::notice(ui, "shell", st.shell_error.as_ref().map(|e| (red(), e.as_str(), true)), (0.0, 0.0));
     });
+}
+
+/// Un mensaje, con su «¿Por qué?» si es un error.
+fn said((color, text): &(egui::Color32, String)) -> (egui::Color32, &str, bool) {
+    (*color, text, *color == red())
 }
 
 /// Versión y búsqueda de una nueva. No descarga ni instala: abre la página.
@@ -594,20 +591,21 @@ fn about_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 ui.spinner();
             }
         });
-        match &st.update {
-            Update::Answer(Ok(Some(new))) => {
-                theme::status(ui, yellow(), &tr!("Hay una versión nueva: {new}", "There is a new version: {new}"));
-                if ui.add(theme::suggested(t("Abrir la página de descarga", "Open the download page"))).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_URL));
-                }
+        let new = if let Update::Answer(Ok(Some(new))) = &st.update { Some(new) } else { None };
+        theme::unfold_still(ui, "new version", new.is_some(), |ui| {
+            let Some(new) = new else { return };
+            theme::status(ui, yellow(), &tr!("Hay una versión nueva: {new}", "There is a new version: {new}"));
+            if ui.add(theme::suggested(t("Abrir la página de descarga", "Open the download page"))).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_URL));
             }
-            Update::Answer(Ok(None)) => theme::status(ui, green(), t("Tienes la última versión.", "You have the latest version.")),
-            Update::Answer(Err(e)) => {
-                theme::status(ui, red(), &tr!("No se pudo buscar: {e}", "The check failed: {e}"));
-                help::why(ui, e);
-            }
-            _ => {}
-        }
+        });
+        let failed = if let Update::Answer(Err(e)) = &st.update { tr!("No se pudo buscar: {e}", "The check failed: {e}") } else { String::new() };
+        let answer = match &st.update {
+            Update::Answer(Ok(None)) => Some((green(), t("Tienes la última versión.", "You have the latest version."), false)),
+            Update::Answer(Err(_)) => Some((red(), failed.as_str(), true)),
+            _ => None,
+        };
+        help::notice(ui, "update", answer, (0.0, 0.0));
         theme::help(ui, t(
             "Solo se conecta a internet si pulsas el botón. Software libre (GPL-3.0 o posterior).",
             "It only connects to the internet if you press the button. Free software (GPL-3.0 or later).",
@@ -665,6 +663,7 @@ fn sample_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     let c = theme::colors();
     let moves = motion::windows_moves(ui.ctx());
     theme::card(ui, Some(t("Pruébalo aquí", "Try it here")), |ui| {
+        let mut from_button = egui::Pos2::ZERO;
         ui.add_enabled_ui(moves, |ui| {
             ui.horizontal(|ui| {
                 if ui.add(theme::button(t("Otra página", "Another page"))).clicked() {
@@ -675,9 +674,11 @@ fn sample_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                     st.sample.big = !st.sample.big;
                 }
                 let window = if st.sample.window { t("Cerrar ventana", "Close window") } else { t("Abrir ventana", "Open window") };
-                if ui.add(theme::button(window)).clicked() {
+                let button = ui.add(theme::button(window));
+                if button.clicked() {
                     st.sample.window = !st.sample.window;
                 }
+                from_button = button.rect.center();
             });
         });
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
@@ -689,7 +690,7 @@ fn sample_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         ui.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
 
         let from = motion::mark(ui);
-        motion::turn(ui, "sample", st.sample.page, |ui| sample_page(ui, rect, st.sample.page));
+        motion::turn(ui, "sample", st.sample.page, egui::Vec2::RIGHT, |ui| sample_page(ui, rect, st.sample.page));
         let ctx = ui.ctx().clone();
         let size = motion::follow(&ctx, id.with("size"), if st.sample.big { 1.2 } else { 1.0 }, motion::time(&ctx, Fx::Zoom, 0.2), 0.0);
         motion::bend(ui, from, motion::scale(rect.center(), size, egui::Vec2::ZERO), Some(ui.clip_rect()));
@@ -703,7 +704,7 @@ fn sample_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 ui.multiply_opacity(open.min(1.0));
                 sample_window(ui, egui::Rect::from_center_size(rect.center(), egui::vec2(280.0, 104.0)));
             });
-            motion::bend(ui, from, motion::window_pose(rect.center(), open, play.map_or(0.0, |p| p.strength)), Some(ui.clip_rect()));
+            motion::bend(ui, from, motion::window_pose(rect.center(), open, play.map_or(0.0, |p| p.strength), motion::toward(rect.center(), from_button)), Some(ui.clip_rect()));
         }
     });
 }
@@ -740,8 +741,8 @@ fn fx_text(fx: Fx) -> (&'static str, &'static str, &'static str) {
         Fx::Light => (icon::SUN, t("Luz bajo el mouse", "Light under the mouse"), t("Un brillo tenue en los recuadros grandes", "A faint glow in the big boxes")),
         Fx::Wave => (icon::WAVES, t("Onda al pulsar", "Ripple when pressing"), t("Sale de donde pulsas", "It starts where you press")),
         Fx::Bounce => (icon::BASKETBALL, t("Rebote", "Bounce"), t("Lo que pulsas se hunde un poco y vuelve", "What you press sinks a little and comes back")),
-        Fx::Window => (icon::APP_WINDOW, t("Zoom de ventanas", "Window zoom"), t("Las preguntas y las listas crecen al abrirse", "Questions and lists grow as they open")),
-        Fx::Page => (icon::CARDS, t("Zoom entre páginas", "Page zoom"), t("La página se acerca al cambiar", "The page zooms in when you switch")),
+        Fx::Window => (icon::APP_WINDOW, t("Ventanas y listas", "Windows and lists"), t("Las preguntas salen de lo que pulsas y las listas, de lo elegido", "Questions come out of what you press, and lists out of the selection")),
+        Fx::Page => (icon::CARDS, t("Zoom entre páginas", "Page zoom"), t("La página se acerca desde el lado de su pestaña", "The page zooms in from the side of its tab")),
         Fx::Zoom => (icon::MAGNIFYING_GLASS_PLUS, t("Zoom de la interfaz", "Interface zoom"), t("Al agrandar o achicar todo", "When you make everything bigger or smaller")),
     }
 }
@@ -821,6 +822,22 @@ fn general_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     theme::card(ui, None, |ui| language_rows(ui, st));
 }
 
+/// Qué pasa al cerrar la ventana.
+fn closing_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Al cerrar la ventana", "When you close the window")), |ui| {
+        let text = t("Dejar PathShift en la bandeja, junto al reloj", "Keep PathShift in the tray, next to the clock");
+        if ui.checkbox(&mut st.settings.close_to_tray, text).changed() {
+            st.persist_or_warn();
+        }
+        theme::help(ui, t(
+            "Una copia en marcha sigue sola y te avisa al terminar. Pulsa el icono para volver; para cerrarlo del todo, clic derecho > «Salir». \
+             Si no ves el icono, está en la flechita ^ junto al reloj.",
+            "A running copy keeps going on its own and tells you when it is done. Press the icon to come back; to close it for good, right click > «Quit». \
+             If you do not see the icon, it is under the little arrow ^ next to the clock.",
+        ));
+    });
+}
+
 /// Dónde va el menú y cómo se ven los atajos y los discos.
 fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     let mut new = st.settings.interface.clone();
@@ -845,12 +862,11 @@ fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         let looks = [(false, t("Lista", "List")), (true, t("Cuadrícula", "Grid"))];
         set_row(ui, t("Atajos", "Shortcuts"), &mut new.shortcuts_grid, &looks);
         set_row(ui, t("Discos", "Drives"), &mut new.drives_grid, &looks);
-        if new.names || new.panel == PanelView::Always {
-            theme::help(ui, t(
-                "En una ventana estrecha, lo que está siempre a la vista se encoge para no quitarle sitio a la página.",
-                "In a narrow window, whatever is always visible shrinks so the page keeps its room.",
-            ));
-        }
+        let note = t(
+            "En una ventana estrecha, lo que está siempre a la vista se encoge para no quitarle sitio a la página.",
+            "In a narrow window, whatever is always visible shrinks so the page keeps its room.",
+        );
+        hint(ui, "shrinks", new.names || new.panel == PanelView::Always, note);
         let keys = st.key_text(Act::Panel);
         theme::help(ui, &tr!(
             "{keys} enseña o guarda los atajos y discos. La tarjeta se mueve arrastrando su título; el borde cambia \
@@ -959,9 +975,7 @@ fn key_row(ui: &mut egui::Ui, st: &mut SettingsState, act: Act) {
             }
         });
     });
-    if let Some(error) = st.key_error.as_ref().filter(|_| catching) {
-        theme::status(ui, yellow(), error);
-    }
+    help::notice(ui, ("key", act), st.key_error.as_ref().filter(|_| catching).map(|e| (yellow(), e.as_str(), false)), (0.0, 0.0));
 }
 
 fn split_line(ui: &mut egui::Ui) {
@@ -981,21 +995,29 @@ fn choice_row<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, value: T, opt
 /// Colores de la app. Se aplican al momento y se guardan.
 fn colors_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
     let options = [
+        (ColorMode::Windows, t("Según Windows", "Same as Windows")),
         (ColorMode::Abyss, t("Abismo", "Abyss")),
         (ColorMode::Deep, t("Profundo", "Deep blue")),
         (ColorMode::Retro, t("Retro (el original)", "Retro (the original)")),
         (ColorMode::Dark, t("Oscuro", "Dark")),
         (ColorMode::Light, t("Claro", "Light")),
-        (ColorMode::Windows, t("Según Windows", "Same as Windows")),
     ]
     .map(|(mode, name)| Choice { value: mode, name: name.to_owned(), sample: Some(theme::sample(mode)) });
     if let Some(new) = choice_row(ui, t("Colores", "Colors"), st.settings.colors, &options) {
         st.settings.colors = new;
         st.persist_or_warn();
     }
-    if st.settings.colors == ColorMode::Windows {
-        theme::help(ui, t("Cambia solo cuando cambias Windows entre claro y oscuro.", "Changes by itself when you switch Windows between light and dark."));
-    }
+    let note = t("Cambia solo cuando cambias Windows entre claro y oscuro.", "Changes by itself when you switch Windows between light and dark.");
+    hint(ui, "windows_colors", st.settings.colors == ColorMode::Windows, note);
+}
+
+/// Una explicación que solo hace falta con cierta opción puesta.
+fn hint(ui: &mut egui::Ui, id: &str, needed: bool, text: &str) {
+    motion::swap(ui, id, needed, |ui| {
+        if needed {
+            theme::help(ui, text);
+        }
+    });
 }
 
 /// Tamaños que se ofrecen, en %.
@@ -1065,18 +1087,15 @@ fn scale_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
     ));
 }
 
-/// Idioma de la interfaz. Se aplica al momento y se guarda.
+/// Idioma de la interfaz. Se guarda; lo aplica la app en el siguiente fotograma, o este saldría en dos idiomas.
 fn language_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
     let options = Lang::ALL.map(|l| Choice::new(l, l.name()));
     // En los dos idiomas: quien no entienda el actual debe poder encontrarlo.
     if let Some(chosen) = choice_row(ui, "Idioma / Language", st.settings.lang(), &options) {
         st.settings.language = Some(chosen);
-        i18n::set(chosen);
         st.persist_or_warn();
     }
-    if st.settings.language.is_none() {
-        theme::help(ui, t("Elegido según el idioma de Windows.", "Chosen from the Windows language."));
-    }
+    hint(ui, "windows_language", st.settings.language.is_none(), t("Elegido según el idioma de Windows.", "Chosen from the Windows language."));
 }
 
 fn defaults_section(ui: &mut egui::Ui, st: &mut SettingsState) {
@@ -1192,10 +1211,10 @@ fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 st.ask(Toggle::Expert);
             }
         });
-        if leaving {
+        theme::unfold(ui, "warning", leaving, |ui| {
             ui.add_space(theme::GAP);
             warning_panel(ui, st, Toggle::Expert);
-        }
+        });
 
         ui.add_space(theme::GAP);
         ui.horizontal(|ui| {
@@ -1208,26 +1227,21 @@ fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         ui.add_enabled_ui(expert, |ui| {
             for toggle in Toggle::DANGEROUS {
                 danger_row(ui, st, toggle);
-                if st.asking == Some(toggle) {
+                let name = toggle.label().1;
+                theme::unfold(ui, ("warning", name), st.asking == Some(toggle), |ui| {
                     warning_panel(ui, st, toggle);
                     ui.add_space(8.0);
-                }
+                });
             }
         });
-        if expert && st.settings.no_backups && st.settings.permanent_delete {
+        theme::unfold_still(ui, "no way back", expert && st.settings.no_backups && st.settings.permanent_delete, |ui| {
             ui.add_space(4.0);
             theme::status(ui, red(), t(
                 "Con las dos últimas encendidas, el original se borra al terminar y no hay vuelta atrás.",
                 "With the last two on, the original is deleted at the end and there is no going back.",
             ));
-        }
-        if let Some((color, msg)) = &st.message {
-            ui.add_space(8.0);
-            theme::status(ui, *color, msg);
-            if *color == red() {
-                help::why(ui, msg);
-            }
-        }
+        });
+        help::notice(ui, "message", st.message.as_ref().map(said), (8.0, 0.0));
     });
 }
 
@@ -1309,6 +1323,10 @@ fn warning_panel(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
             go = ui.add(theme::primary(if expert { t("Despedirla", "Fire her") } else { t("Activar", "Turn on") })).clicked();
         });
     });
+    if st.asking != Some(toggle) {
+        // Se está cerrando: sus botones ya no cuentan.
+        return;
+    }
     if std::mem::take(&mut st.reveal) {
         panel.response.scroll_to_me(None);
     }
@@ -1392,12 +1410,7 @@ fn data_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 }
             });
         }
-        if let Some((color, msg)) = &st.data_message {
-            theme::status(ui, *color, msg);
-            if *color == red() {
-                help::why(ui, msg);
-            }
-        }
+        help::notice(ui, "data", st.data_message.as_ref().map(said), (0.0, 0.0));
     });
 }
 
