@@ -265,49 +265,6 @@ fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {
     last.filter(|p| p.is_dir())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn start_dir_prefers_field_then_last_then_windows() {
-        let tmp = std::env::temp_dir();
-        // Campo con una ruta que aún no existe: su carpeta existente más cercana.
-        let field = tmp.join("no-existe-aun").join("App");
-        assert_eq!(start_dir(&field.display().to_string(), None), Some(tmp.clone()));
-        // Campo vacío: la última elegida; si no hay, nada (decide Windows).
-        assert_eq!(start_dir("", Some(tmp.clone())), Some(tmp));
-        assert_eq!(start_dir("  ", None), None);
-        // Una ruta relativa o una última carpeta que ya no existe se ignoran.
-        assert_eq!(start_dir("x", None), None);
-        assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), None);
-    }
-
-    #[test]
-    fn several_folders_get_their_links_in_one_place() {
-        let tmp = crate::core::safe_fs::test_util::TempDir::new();
-        let dirs = [r"a\Fotos", r"b\Fotos", "Musica"].map(|n| tmp.path().join(n));
-        dirs.iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
-        let mut st = LinkOnlyState::default();
-        st.add_targets(&dirs[..1]);
-        assert!(!st.many() && st.target_path == dirs[0].display().to_string());
-        let place = tmp.path().join("Accesos");
-        st.link_in(&place);
-        st.add_targets(&dirs);
-        assert_eq!((st.list.len(), &st.place), (3, &place.display().to_string()));
-        assert_eq!(st.aims(), ["Fotos a", "Fotos b", "Musica"].map(|n| place.join(n)));
-        // Al quitar hasta dejar una, vuelve la página de siempre con su enlace.
-        st.list.truncate(1);
-        st.settle();
-        assert!(!st.many());
-        assert_eq!(st.link_path, place.join("Fotos").display().to_string());
-        // Sin decir dónde no hay nada que crear.
-        let mut st = LinkOnlyState::default();
-        st.add_targets(&dirs);
-        assert!(st.aims().is_empty());
-    }
-}
-
 /// Aviso si se eligió Symlink pero este proceso no puede crearlos.
 pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
     theme::unfold_still(ui, "symlink", kind == LinkKind::Symlink && !detector::can_create_symlinks(), |ui| {
@@ -782,4 +739,47 @@ fn free_sibling(path: &Path) -> Option<PathBuf> {
             n => parent.join(format!("{name}-enlace-{n}")),
         })
         .find(|p| std::fs::symlink_metadata(p).is_err())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_dir_prefers_field_then_last_then_windows() {
+        let tmp = std::env::temp_dir();
+        // Campo con una ruta que aún no existe: su carpeta existente más cercana.
+        let field = tmp.join("no-existe-aun").join("App");
+        assert_eq!(start_dir(&field.display().to_string(), None), Some(tmp.clone()));
+        // Campo vacío: la última elegida; si no hay, nada (decide Windows).
+        assert_eq!(start_dir("", Some(tmp.clone())), Some(tmp));
+        assert_eq!(start_dir("  ", None), None);
+        // Una ruta relativa o una última carpeta que ya no existe se ignoran.
+        assert_eq!(start_dir("x", None), None);
+        assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), None);
+    }
+
+    #[test]
+    fn several_folders_get_their_links_in_one_place() {
+        let tmp = crate::core::safe_fs::test_util::TempDir::new();
+        let dirs = [r"a\Fotos", r"b\Fotos", "Musica"].map(|n| tmp.path().join(n));
+        dirs.iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let mut st = LinkOnlyState::default();
+        st.add_targets(&dirs[..1]);
+        assert!(!st.many() && st.target_path == dirs[0].display().to_string());
+        let place = tmp.path().join("Accesos");
+        st.link_in(&place);
+        st.add_targets(&dirs);
+        assert_eq!((st.list.len(), &st.place), (3, &place.display().to_string()));
+        assert_eq!(st.aims(), ["Fotos a", "Fotos b", "Musica"].map(|n| place.join(n)));
+        // Al quitar hasta dejar una, vuelve la página de siempre con su enlace.
+        st.list.truncate(1);
+        st.settle();
+        assert!(!st.many());
+        assert_eq!(st.link_path, place.join("Fotos").display().to_string());
+        // Sin decir dónde no hay nada que crear.
+        let mut st = LinkOnlyState::default();
+        st.add_targets(&dirs);
+        assert!(st.aims().is_empty());
+    }
 }
