@@ -85,6 +85,7 @@ pub fn show(
         .update(preflight::clean_path(source), preflight::clean_path(dest))
         .to_path_buf();
     let free = |p: &Path| free_on(disks, p);
+    // Es el mismo disco: basta con decir una vez cuánto le queda, en «Hacia».
     let same_disk = !drive_label(&from).is_empty() && drive_label(&from) == drive_label(&to);
     let done = trip == Trip::Done;
     let (top, bottom) = pair(
@@ -100,7 +101,7 @@ pub fn show(
                 },
             };
             let glyph = if done { icon::LINK } else { icon::FOLDER };
-            let head = Head { role: t("Desde", "From"), side: &free(&from), glyph, name: name_of(&from), empty: t("Elige una carpeta", "Choose a folder"), detail: &detail, add: !done };
+            let head = Head { role: t("Desde", "From"), side: &if same_disk { String::new() } else { free(&from) }, glyph, name: name_of(&from), empty: t("Elige una carpeta", "Choose a folder"), detail: &detail, add: !done };
             clicked.add = head.show(ui);
             clicked.browse_source = path_field(ui, source, r"C:\Users\X\AppData\Roaming\Discord");
         },
@@ -109,8 +110,7 @@ pub fn show(
                 Some(parent) => tr!("Dentro de {}", "Inside {}", parent.display()),
                 None => t("Puede ser una carpeta que ya tengas", "It can be a folder you already have").to_owned(),
             };
-            let side = if same_disk { t("Mismo disco", "Same drive").to_owned() } else { free(&to) };
-            Head { role: t("Hacia", "To"), side: &side, glyph: icon::FOLDER_PLUS, name: name_of(&to), empty: t("Elige dónde guardarla", "Choose where to keep it"), detail: &detail, add: false }.show(ui);
+            Head { role: t("Hacia", "To"), side: &free(&to), glyph: icon::FOLDER_PLUS, name: name_of(&to), empty: t("Elige dónde guardarla", "Choose where to keep it"), detail: &detail, add: false }.show(ui);
             clicked.browse_dest = path_field(ui, dest, r"D:\AppData");
         },
     );

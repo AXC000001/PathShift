@@ -237,7 +237,8 @@ impl ShortcutsUi {
     /// El atajo que se está renombrando: Intro o salir del campo guarda; Esc cancela.
     fn rename(&mut self, ui: &mut egui::Ui, lists: &mut Lists, rect: Rect) {
         let Some((side, i, text)) = &mut self.renaming else { return };
-        let resp = ui.put(rect, egui::TextEdit::singleline(text).vertical_align(egui::Align::Center));
+        let edit = egui::TextEdit::singleline(text).vertical_align(egui::Align::Center);
+        let resp = theme::inside(ui, rect, egui::Layout::top_down(egui::Align::Min), |ui| theme::field(ui, rect.size(), edit));
         let first = ui.data_mut(|d| {
             let known = d.get_temp_mut_or(egui::Id::new("renaming_shortcut"), (Side::From, usize::MAX));
             std::mem::replace(known, (*side, *i)) != (*side, *i)

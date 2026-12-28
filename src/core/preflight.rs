@@ -291,12 +291,7 @@ pub fn build_plan_until(
 
     // Lo que ya está abierto lo detecta `scan_source`; esto es para lo que se
     // abra después, durante la copia.
-    plan.warn(t(
-        "Cierra la aplicación que usa esta carpeta (mira también junto al reloj). Si algo \
-         la abre durante la copia, PathShift dejará todo como estaba.",
-        "Close the application that uses this folder (also check next to the clock). If \
-         something opens it during the copy, PathShift will leave everything as it was.",
-    ));
+    plan.warn(close_first(false));
 
     if plan.can_execute() {
         plan.steps = build_steps(
@@ -625,6 +620,25 @@ fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
             human_bytes(needed)
         )),
         None => plan.warn(t("No se pudo comprobar el espacio libre del destino.", "Could not check the destination's free space.")),
+    }
+}
+
+/// El consejo de siempre antes de copiar. `many`: son varias carpetas.
+pub fn close_first(many: bool) -> &'static str {
+    if many {
+        t(
+            "Cierra las aplicaciones que usan estas carpetas (mira también junto al reloj). Si algo \
+             abre una durante la copia, PathShift la dejará como estaba.",
+            "Close the applications that use these folders (also check next to the clock). If \
+             something opens one during the copy, PathShift will leave it as it was.",
+        )
+    } else {
+        t(
+            "Cierra la aplicación que usa esta carpeta (mira también junto al reloj). Si algo \
+             la abre durante la copia, PathShift dejará todo como estaba.",
+            "Close the application that uses this folder (also check next to the clock). If \
+             something opens it during the copy, PathShift will leave everything as it was.",
+        )
     }
 }
 
@@ -1138,7 +1152,7 @@ mod tests {
         assert!(blocked_with(&plan, &file.display().to_string()), "dice cuál");
         assert!(scan(true).can_execute(), "en el mismo disco no se copia: no hace falta leerlo");
         // Y si pasa durante la copia, el error también dice qué archivo fue.
-        let e = super::super::copier::copy_tree(&src, &tmp.path().join("copia"), &AtomicU64::new(0)).unwrap_err();
+        let e = super::super::copier::copy_tree(&src, &tmp.path().join("copia"), &AtomicU64::new(0), &Default::default()).unwrap_err();
         assert!(e.to_string().contains(&file.display().to_string()) && !e.to_string().contains("os error"), "{e}");
         assert_eq!(super::super::copier::os_code(&e), Some(5));
         drop(denied);

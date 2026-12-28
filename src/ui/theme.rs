@@ -30,6 +30,8 @@ pub struct Palette {
     pub border: Color32,
     /// Cuadros de texto.
     pub field: Color32,
+    /// Su borde: más claro que los demás, para que se vea dónde se escribe.
+    pub field_edge: Color32,
     /// Fondo de lo seleccionado (opción elegida en un selector).
     pub selected: Color32,
     /// Texto normal.
@@ -39,6 +41,8 @@ pub struct Palette {
     /// Azul del icono: el botón principal de cada pantalla (con texto blanco).
     pub accent: Color32,
     pub accent_hover: Color32,
+    /// Bajo el ratón, el botón principal se oscurece: aclararlo dejaría su texto poco legible.
+    pub accent_darkens: bool,
     /// Turquesa del icono: barras de progreso, datos destacados.
     pub teal: Color32,
     /// Estados: bien, cuidado y error.
@@ -55,11 +59,13 @@ const ABYSS: Palette = Palette {
     control_hover: Color32::from_rgb(26, 39, 69),
     border: Color32::from_rgb(27, 41, 71),
     field: Color32::from_rgb(2, 4, 9),
+    field_edge: Color32::from_rgb(82, 98, 128),
     selected: Color32::from_rgb(18, 45, 102),
     text: Color32::from_rgb(230, 236, 247),
     text_weak: Color32::from_rgb(138, 154, 186),
     accent: Color32::from_rgb(25, 75, 210),
     accent_hover: Color32::from_rgb(76, 132, 255),
+    accent_darkens: false,
     teal: Color32::from_rgb(15, 181, 165),
     ..RETRO
 };
@@ -72,6 +78,7 @@ const DEEP: Palette = Palette {
     control_hover: Color32::from_rgb(31, 46, 77),
     border: Color32::from_rgb(32, 48, 82),
     field: Color32::from_rgb(5, 9, 18),
+    field_edge: Color32::from_rgb(85, 101, 134),
     selected: Color32::from_rgb(23, 54, 111),
     accent: Color32::from_rgb(29, 86, 224),
     teal: Color32::from_rgb(16, 191, 174),
@@ -87,11 +94,13 @@ const RETRO: Palette = Palette {
     control_hover: Color32::from_rgb(41, 53, 71),
     border: Color32::from_rgb(42, 52, 69),
     field: Color32::from_rgb(11, 15, 21),
+    field_edge: Color32::from_rgb(95, 106, 123),
     selected: Color32::from_rgb(30, 58, 107),
     text: Color32::from_rgb(227, 232, 239),
-    text_weak: Color32::from_rgb(139, 151, 168),
+    text_weak: Color32::from_rgb(148, 159, 175),
     accent: Color32::from_rgb(37, 99, 235),
     accent_hover: Color32::from_rgb(59, 118, 246),
+    accent_darkens: true,
     teal: Color32::from_rgb(20, 184, 166),
     ok: Color32::from_rgb(95, 208, 138),
     warn: Color32::from_rgb(232, 180, 74),
@@ -106,6 +115,7 @@ const DARK: Palette = Palette {
     control_hover: Color32::from_rgb(44, 44, 44),
     border: Color32::from_rgb(43, 43, 43),
     field: Color32::from_rgb(6, 6, 6),
+    field_edge: Color32::from_rgb(100, 100, 100),
     selected: Color32::from_rgb(34, 64, 116),
     text: Color32::from_rgb(238, 238, 238),
     text_weak: Color32::from_rgb(166, 166, 166),
@@ -122,16 +132,29 @@ const LIGHT: Palette = Palette {
     control_hover: Color32::from_rgb(224, 229, 237),
     border: Color32::from_rgb(207, 214, 224),
     field: Color32::from_rgb(255, 255, 255),
+    field_edge: Color32::from_rgb(138, 148, 162),
     selected: Color32::from_rgb(212, 226, 255),
     text: Color32::from_rgb(27, 36, 48),
     text_weak: Color32::from_rgb(88, 100, 117),
     accent: Color32::from_rgb(37, 99, 235),
     accent_hover: Color32::from_rgb(29, 78, 216),
+    accent_darkens: true,
     teal: Color32::from_rgb(11, 120, 110),
     ok: Color32::from_rgb(20, 116, 58),
     warn: Color32::from_rgb(146, 88, 0),
     error: Color32::from_rgb(190, 40, 30),
 };
+
+impl Palette {
+    /// Un botón de color, según cuánto se señala (0.0 a 1.0).
+    pub fn pointed(&self, fill: Color32, lit: f32) -> Color32 {
+        if fill == self.accent && self.accent_darkens {
+            mix(fill, Color32::BLACK, 0.1 * lit)
+        } else {
+            mix(fill, Color32::WHITE, 0.12 * lit)
+        }
+    }
+}
 
 const PALETTES: [&Palette; 5] = [&ABYSS, &DEEP, &RETRO, &DARK, &LIGHT];
 /// Cuál de `PALETTES` está puesta.
@@ -371,6 +394,11 @@ fn style(s: &mut egui::Style) {
 
 // ---------------------------------------------------------------- piezas
 
+/// Borde de lo que flota: se tiene que distinguir de cualquier fondo.
+pub fn list_edge() -> Color32 {
+    mix(colors().border, colors().text_weak, 0.4)
+}
+
 /// Un botón normal. Todos salen de aquí: llevan los efectos.
 pub fn button(text: impl Into<egui::WidgetText>) -> motion::Button {
     motion::Button::new(text)
@@ -405,8 +433,7 @@ pub fn ease(ui: &egui::Ui, id: egui::Id, on: bool, seconds: f32) -> f32 {
 
 /// Como `ease`, para lo que flota y no tiene `Ui`.
 pub fn ease_in(ctx: &egui::Context, id: egui::Id, on: bool, seconds: f32) -> f32 {
-    let t = ctx.animate_bool_with_time(id, on, motion::time(ctx, Fx::Base, seconds));
-    t * t * (3.0 - 2.0 * t)
+    motion::soft(ctx, id, on, motion::time(ctx, Fx::Base, seconds))
 }
 
 /// Lo que se va a dibujar en `ui` aparece poco a poco cuando cambia `what` (otra página, otro
@@ -613,11 +640,12 @@ pub fn pinned(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, pad: f32,
     let height = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(CONTROL_H);
     let (_, home) = ui.allocate_space(Vec2::new(ui.available_width(), height));
     unfold(ui, id, open, body);
-    let view = ui.clip_rect();
+    let (view, pass) = (ui.clip_rect(), ui.ctx().cumulative_pass_nr());
     let top = (view.top() + pad).min(ui.min_rect().bottom() - height).max(home.top());
     let at = egui::Rect::from_min_size(egui::pos2(home.left(), top), home.size());
     if top > home.top() {
         // Tapa lo que pasa por detrás.
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("pinned_top"), (pass, view.top())));
         ui.painter().rect_filled(egui::Rect::from_x_y_ranges(at.x_range().expand(1.0), view.top()..=at.bottom() + pad), 0.0, colors().surface);
     }
     // Se dibuja lo último: queda encima, también para el ratón.
@@ -742,6 +770,14 @@ fn slide_offset(seconds: f32, over: f32) -> f32 {
     ((seconds - 0.35) * 90.0).clamp(0.0, over)
 }
 
+/// Un campo de texto, con su borde. Todos salen de aquí.
+pub fn field(ui: &mut egui::Ui, size: Vec2, edit: egui::TextEdit) -> egui::Response {
+    let usual = std::mem::replace(&mut ui.visuals_mut().widgets.inactive.bg_stroke.color, colors().field_edge);
+    let resp = ui.add_sized(size, edit);
+    ui.visuals_mut().widgets.inactive.bg_stroke.color = usual;
+    resp
+}
+
 /// Campo para una ruta. Si no cabe, se desliza y se enseña entera al pasar el ratón
 /// (salvo al escribir).
 pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) {
@@ -750,7 +786,7 @@ pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32)
         .hint_text(hint)
         .vertical_align(egui::Align::Center)
         .margin(Vec2::new(SIDE, 4.0));
-    let resp = ui.add_sized([width, CONTROL_H], edit);
+    let resp = field(ui, Vec2::new(width, CONTROL_H), edit);
     let font = FontId::new(SIZE_BODY, egui::FontFamily::Proportional);
     let inside = resp.rect.shrink2(Vec2::new(SIDE, 2.0));
     let hovered = (resp.hovered() || resp.is_tooltip_open()) && !resp.has_focus();
@@ -1025,13 +1061,53 @@ pub fn scroll_in(ui: &mut egui::Ui, rect: egui::Rect, id: impl std::hash::Hash, 
         let sp = ui.spacing_mut();
         sp.item_spacing.y = 0.0;
         sp.scroll = thin_bar();
-        egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
+        let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).show(ui, |ui| {
             ui.set_max_width(rect.width());
             add(ui);
-        })
-        .content_size
-        .y
+        });
+        fade_edges(ui, &out, rect.width(), colors().surface);
+        out.content_size.y
     })
+}
+
+/// Alto de lo que se desvanece en el borde donde hay más por ver.
+const FADE: f32 = 28.0;
+
+/// Desvanece los bordes de lo que se desplaza hacia donde hay más: `back` es el color de detrás.
+pub fn fade_edges<R>(ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>, width: f32, back: Color32) {
+    let view = out.inner_rect;
+    let above = out.state.offset.y;
+    let below = out.content_size.y - view.height() - above;
+    let covered = ui.data(|d| d.get_temp::<(u64, f32)>(egui::Id::new("pinned_top")));
+    // Una cabecera fija ya tapa lo de arriba: no se desvanece ella.
+    let covered = covered.is_some_and(|(pass, top)| pass == ui.ctx().cumulative_pass_nr() && (top - view.top()).abs() < 8.0);
+    let x = (view.left() - 1.0)..=(view.left() + width + 1.0);
+    let clear = Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    let mut band = |outer: f32, inner: f32, hidden: f32| {
+        // Sale poco a poco: a un paso del final ya casi no está.
+        let color = back.gamma_multiply((hidden / FADE).clamp(0.0, 1.0));
+        // egui deja asomar lo de dentro unos puntos por fuera del borde: ahí, liso.
+        let past = outer + ui.visuals().clip_rect_margin * (outer - inner).signum();
+        for (from, to, end) in [(past, outer, color), (outer, inner, clear)] {
+            let n = mesh.vertices.len() as u32;
+            for (x, y, c) in [(x.start(), from, color), (x.end(), from, color), (x.end(), to, end), (x.start(), to, end)] {
+                mesh.colored_vertex(egui::pos2(*x, y), c);
+            }
+            mesh.add_triangle(n, n + 1, n + 2);
+            mesh.add_triangle(n, n + 2, n + 3);
+        }
+    };
+    let depth = FADE.min(view.height() / 4.0);
+    if above > 0.5 && !covered {
+        band(view.top(), view.top() + depth, above);
+    }
+    if below > 0.5 {
+        band(view.bottom(), view.bottom() - depth, below);
+    }
+    if !mesh.is_empty() {
+        ui.painter().add(mesh);
+    }
 }
 
 /// Línea fina entre filas, con el mismo aire arriba y abajo.
@@ -1132,6 +1208,7 @@ pub fn page_scroll(ui: &mut egui::Ui, id: impl std::hash::Hash, add: impl FnOnce
         ui.set_max_width(all.width());
         add(ui);
     });
+    fade_edges(ui, &out, all.width(), colors().bg);
     ui.allocate_space(Vec2::new(all.width(), wide.min_rect().height()));
     set_hidden(ui, (out.content_size.y - out.inner_rect.height()).max(0.0));
 }
@@ -1156,6 +1233,31 @@ mod tests {
         };
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Las bandas que se dibujan con la página bajada `offset`, y el alto de cada una.
+    fn faded(content: f32, offset: f32) -> usize {
+        let ctx = egui::Context::default();
+        let mut bands = 0;
+        for _ in 0..2 {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 200.0));
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = egui::ScrollArea::vertical().vertical_scroll_offset(offset).show(ui, |ui| ui.allocate_space(Vec2::new(100.0, content)));
+                    fade_edges(ui, &out, 100.0, Color32::BLACK);
+                });
+            });
+            bands = out.shapes.iter().filter_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m.indices.len() / 12) } else { None }).sum();
+        }
+        bands
+    }
+
+    #[test]
+    fn edges_fade_only_where_there_is_more() {
+        assert_eq!(faded(100.0, 0.0), 0, "cabe todo");
+        assert_eq!(faded(900.0, 0.0), 1, "hay más abajo");
+        assert_eq!(faded(900.0, 300.0), 2, "por los dos lados");
+        assert_eq!(faded(900.0, 5000.0), 1, "al final");
     }
 
     #[test]
@@ -1279,7 +1381,11 @@ mod tests {
                 }
             }
             assert!(contrast(p.text, p.control) >= 4.5 && contrast(p.text, p.selected) >= 4.5, "paleta {i}: botones");
-            assert!(contrast(Color32::WHITE, p.accent) >= 4.5, "paleta {i}: botón principal");
+            for lit in [0.0, 1.0] {
+                assert!(contrast(Color32::WHITE, p.pointed(p.accent, lit)) >= 4.5, "paleta {i}: botón principal, señalado {lit}");
+            }
+            // Un borde que hay que ver pide 3.
+            assert!(contrast(p.field_edge, p.field) >= 3.0 && contrast(p.field_edge, p.surface) >= 3.0, "paleta {i}: campos");
         }
     }
 

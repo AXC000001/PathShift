@@ -11,6 +11,7 @@ pub mod shortcuts;
 pub mod motion;
 mod move_link;
 mod move_visual;
+pub mod popup;
 pub mod dock;
 mod drives;
 mod stepper;

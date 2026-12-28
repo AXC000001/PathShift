@@ -17,7 +17,7 @@ use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
 use super::i18n::t;
-use super::{busy, copier, count, human_bytes, scan, volume, LinkKind};
+use super::{busy, copier::{self, Cancel}, count, human_bytes, scan, volume, LinkKind};
 use crate::tr;
 
 /// Se llama antes de cada paso. En producción no hace nada; los tests lo usan
@@ -40,11 +40,14 @@ pub enum MoveError {
         error: String,
         rollback: Result<(), String>,
     },
+    /// Se pidió cancelar la copia, y todo volvió a su sitio.
+    Cancelled,
 }
 
 impl fmt::Display for MoveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            MoveError::Cancelled => f.write_str(t("Cancelada. No se movió nada.", "Cancelled. Nothing was moved.")),
             MoveError::Blocked(reasons) => {
                 f.write_str(&tr!(
                     "No se hizo nada. Problemas: {}",
@@ -80,7 +83,9 @@ impl fmt::Display for MoveError {
     }
 }
 
-/// Mueve `source` a `dest` y deja un enlace en `source`.
+/// Mueve `source` a `dest` y deja un enlace en `source`. `cancel` solo cuenta mientras se copia y se
+/// comprueba la copia: hasta ahí el original no se ha tocado.
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     source: &Path,
     dest: &Path,
@@ -88,6 +93,7 @@ pub fn execute(
     opts: preflight::Options,
     journal: &mut Journal,
     copied_bytes: &AtomicU64,
+    cancel: &Cancel,
     fault: Fault,
 ) -> Result<Operation, MoveError> {
     let plan = preflight::build_plan(source, dest, kind, opts, &AtomicU64::new(0));
@@ -115,7 +121,7 @@ pub fn execute(
         source: spec.source,
         dest: spec.dest,
     };
-    perform(op, journal, copied_bytes, fault)
+    perform(op, journal, copied_bytes, cancel, fault)
 }
 
 fn new_id(journal: &Journal) -> u64 {
@@ -330,7 +336,7 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
     }
 
     // Copiar de vuelta y verificar, con el enlace todavía en su sitio.
-    let prepared = copier::copy_tree(dst, restore, copied_bytes).and_then(|copied| {
+    let prepared = copier::copy_tree(dst, restore, copied_bytes, &Cancel::default()).and_then(|copied| {
         let found = copier::tally(restore)?;
         if found != copied {
             return Err(io::Error::other(t(
@@ -412,10 +418,11 @@ fn perform(
     mut op: Operation,
     journal: &mut Journal,
     copied_bytes: &AtomicU64,
+    cancel: &Cancel,
     fault: Fault,
 ) -> Result<Operation, MoveError> {
     journal.put(&op).map_err(MoveError::Journal)?;
-    match run_steps(&mut op, journal, copied_bytes, fault) {
+    match run_steps(&mut op, journal, copied_bytes, cancel, fault) {
         Ok(()) => {
             op.stage = Stage::Done;
             // Si esto fallara, al reabrir la operación saldría como pendiente y
@@ -425,9 +432,13 @@ fn perform(
         }
         Err((stage, e)) => {
             // Antes de revertir: borrar la copia tarda y el programa podría soltarla.
-            let error = explain_failure(&op, stage, &e);
+            let cancelled = cancel.asked();
+            let error = if cancelled { t("cancelada", "cancelled").to_owned() } else { explain_failure(&op, stage, &e) };
             op.error = Some(error.clone());
             let rollback = rollback(&mut op, journal).map_err(|e| e.to_string());
+            if cancelled && rollback.is_ok() {
+                return Err(MoveError::Cancelled);
+            }
             Err(MoveError::Failed {
                 stage,
                 error,
@@ -466,6 +477,7 @@ fn run_steps(
     op: &mut Operation,
     journal: &mut Journal,
     copied_bytes: &AtomicU64,
+    cancel: &Cancel,
     fault: Fault,
 ) -> StepResult {
     let src = op.source.clone();
@@ -483,6 +495,8 @@ fn run_steps(
     }
 
     if op.same_volume {
+        // Es un instante: no hay nada que cancelar a medias.
+        cancel.close().map_err(at(Stage::Moving))?;
         enter(op, journal, fault, Stage::Moving)?;
         fs::rename(&src, &dst).map_err(at(Stage::Moving))?;
     } else {
@@ -490,10 +504,10 @@ fn run_steps(
         let bak = with_suffix(&src, BACKUP_SUFFIX);
 
         enter(op, journal, fault, Stage::Copying)?;
-        let copied = copier::copy_tree(&src, &staging, copied_bytes).map_err(at(Stage::Copying))?;
+        let copied = copier::copy_tree(&src, &staging, copied_bytes, cancel).map_err(at(Stage::Copying))?;
 
         enter(op, journal, fault, Stage::Verifying)?;
-        let found = copier::tally(&staging).map_err(at(Stage::Verifying))?;
+        let found = copier::tally_unless(&staging, cancel).map_err(at(Stage::Verifying))?;
         if found != copied {
             return Err((
                 Stage::Verifying,
@@ -507,6 +521,8 @@ fn run_steps(
             ));
         }
 
+        // Hasta aquí, cancelar era solo quitar la copia. Desde aquí se termina o se deshace solo.
+        cancel.close().map_err(at(Stage::Verifying))?;
         enter(op, journal, fault, Stage::RenamingCopy)?;
         fs::rename(&staging, &dst).map_err(at(Stage::RenamingCopy))?;
 
@@ -715,7 +731,7 @@ mod tests {
     /// Mueve con éxito y devuelve el id (1).
     fn moved(f: &mut Fixture, same_volume: bool) -> u64 {
         let o = op(f, same_volume);
-        perform(o, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        perform(o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &no_fault).unwrap();
         1
     }
 
@@ -787,7 +803,7 @@ mod tests {
     fn cross_volume_success() {
         let mut f = fixture();
         let o = op(&f, false);
-        let done = perform(o, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        let done = perform(o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &no_fault).unwrap();
 
         assert_eq!(done.stage, Stage::Done);
         assert_linked(&f);
@@ -801,7 +817,7 @@ mod tests {
     fn same_volume_success() {
         let mut f = fixture();
         let o = op(&f, true);
-        perform(o, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        perform(o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &no_fault).unwrap();
         assert_linked(&f);
         assert!(!present(&with_suffix(&f.src, BACKUP_SUFFIX)));
     }
@@ -813,7 +829,7 @@ mod tests {
                 let ctx = format!("mismo disco={same_volume}, fallo en {stage:?}");
                 let mut f = fixture();
                 let o = op(&f, same_volume);
-                let err = perform(o, &mut f.journal, &AtomicU64::new(0), &fail_at(stage))
+                let err = perform(o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &fail_at(stage))
                     .unwrap_err();
                 match err {
                     MoveError::Failed {
@@ -831,6 +847,57 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_while_copying_leaves_no_trace() {
+        for stage in [Stage::CreatingParent, Stage::Copying, Stage::Verifying] {
+            let mut f = fixture();
+            let (o, cancel) = (op(&f, false), Cancel::default());
+            let ask = |s: Stage| {
+                if s == stage {
+                    assert!(cancel.ask());
+                }
+                Ok(())
+            };
+            let err = perform(o, &mut f.journal, &AtomicU64::new(0), &cancel, &ask).unwrap_err();
+            assert!(matches!(err, MoveError::Cancelled), "{stage:?}: {err}");
+            assert_original_intact(&f, &format!("cancelada en {stage:?}"));
+            assert_eq!(f.journal.get(1).unwrap().stage, Stage::RolledBack);
+        }
+    }
+
+    #[test]
+    fn it_is_too_late_to_cancel_once_the_copy_is_good() {
+        for (same_volume, stage) in [(false, Stage::RenamingCopy), (false, Stage::SettingAside), (false, Stage::Linking), (true, Stage::Moving)] {
+            let mut f = fixture();
+            let (o, cancel) = (op(&f, same_volume), Cancel::default());
+            let ask = |s: Stage| {
+                if s == stage {
+                    assert!(!cancel.ask(), "{stage:?}");
+                }
+                Ok(())
+            };
+            let done = perform(o, &mut f.journal, &AtomicU64::new(0), &cancel, &ask).unwrap();
+            assert_eq!(done.stage, Stage::Done);
+            assert_linked(&f);
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_copy_is_not_a_cancellation() {
+        let mut f = fixture();
+        let (o, cancel) = (op(&f, false), Cancel::default());
+        let fail = |s: Stage| {
+            if s == Stage::Linking {
+                cancel.ask();
+                return Err(io::Error::other("fallo"));
+            }
+            Ok(())
+        };
+        let err = perform(o, &mut f.journal, &AtomicU64::new(0), &cancel, &fail).unwrap_err();
+        assert!(matches!(err, MoveError::Failed { rollback: Ok(()), .. }), "{err}");
+        assert_original_intact(&f, "tarde");
+    }
+
+    #[test]
     fn crash_mid_operation_is_recovered_on_restart() {
         for (same_volume, stages) in [(false, &CROSS_STAGES[..]), (true, &SAME_STAGES[..])] {
             for &stage in stages {
@@ -839,7 +906,7 @@ mod tests {
                 let mut o = op(&f, same_volume);
                 f.journal.put(&o).unwrap();
                 // "Apagón": el paso falla y nadie revierte.
-                run_steps(&mut o, &mut f.journal, &AtomicU64::new(0), &fail_at(stage))
+                run_steps(&mut o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &fail_at(stage))
                     .unwrap_err();
 
                 // Al volver a abrir la app:
@@ -875,7 +942,7 @@ mod tests {
         let mut f = fixture();
         // Situación anómala: hay copia en destino pero el original no está ni en su sitio ni en .bak.
         fs::create_dir_all(f.dst.parent().unwrap()).unwrap();
-        copier::copy_tree(&f.src, &f.dst, &AtomicU64::new(0)).unwrap();
+        copier::copy_tree(&f.src, &f.dst, &AtomicU64::new(0), &Cancel::default()).unwrap();
         fs::rename(&f.src, f.tmp.path().join("perdido")).unwrap();
         let mut o = op(&f, false);
         o.stage = Stage::Linking;
@@ -911,7 +978,7 @@ mod tests {
             LinkKind::Junction,
             preflight::Options::default(),
             &mut f.journal,
-            &AtomicU64::new(0),
+            &AtomicU64::new(0), &Cancel::default(),
             &no_fault,
         )
         .unwrap_err();
@@ -989,7 +1056,7 @@ mod tests {
         let latest = app_writes_after_move(&f);
         // Apagón justo después de quitar el enlace (la copia ya estaba verificada).
         let restore = with_suffix(&f.src, STAGING_SUFFIX);
-        copier::copy_tree(&f.dst, &restore, &AtomicU64::new(0)).unwrap();
+        copier::copy_tree(&f.dst, &restore, &AtomicU64::new(0), &Cancel::default()).unwrap();
         safe_fs::remove_link(&f.src).unwrap();
         let mut o = f.journal.get(id).unwrap().clone();
         o.stage = Stage::Undoing;
@@ -1046,7 +1113,7 @@ mod tests {
         let bak = with_suffix(&f.src, BACKUP_SUFFIX);
         let old_bak = f.tmp.path().join("bak-viejo");
         fs::rename(&bak, &old_bak).unwrap(); // que el .bak viejo no estorbe
-        perform(o2, &mut f.journal, &AtomicU64::new(0), &no_fault).unwrap();
+        perform(o2, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &no_fault).unwrap();
         assert!(is_real_dir(&bak), "el .bak ahora es de la operación 2");
 
         assert!(superseded(&f.journal, id));
@@ -1128,7 +1195,7 @@ mod tests {
                 }
                 Ok(())
             };
-            let err = perform(op, &mut f.journal, &AtomicU64::new(0), &open_late).unwrap_err();
+            let err = perform(op, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &open_late).unwrap_err();
             held.take();
             let me = std::env::current_exe().unwrap();
             let me = me.file_name().unwrap().to_string_lossy().into_owned();
@@ -1145,7 +1212,7 @@ mod tests {
         let (src, dst) = (f.src.clone(), f.dst.clone());
         let run = |f: &mut Fixture| {
             let copied = AtomicU64::new(0);
-            execute(&src, &dst, LinkKind::Junction, Default::default(), &mut f.journal, &copied, &no_fault)
+            execute(&src, &dst, LinkKind::Junction, Default::default(), &mut f.journal, &copied, &Cancel::default(), &no_fault)
         };
         assert!(matches!(run(&mut f), Err(MoveError::Blocked(_))));
         assert!(f.journal.ops().is_empty() && !dst.exists());
@@ -1162,7 +1229,7 @@ mod tests {
             LinkKind::Junction,
             preflight::Options::default(),
             &mut f.journal,
-            &AtomicU64::new(0),
+            &AtomicU64::new(0), &Cancel::default(),
             &no_fault,
         )
         .unwrap();

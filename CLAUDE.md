@@ -226,8 +226,7 @@ usuario confirme.
      de enlace (`theme::choices`); a la derecha un recuadro que cambia con el momento y lleva los
      botones (`ui/guide.rs`; los momentos de Mover son `move_link::Phase`). En ventana estrecha
      ese recuadro es una franja abajo que se abre sola si hay algo que leer. Los botones están
-     SIEMPRE a la vista (hay test). Solo cuenta lo que se sabe: sin «Cancelar» al mover, porque
-     el motor no puede. Sin botones de disco en los recuadros: para eso están los atajos de
+     SIEMPRE a la vista (hay test). Solo cuenta lo que se sabe. Sin botones de disco en los recuadros: para eso están los atajos de
      «Hacia». TODAS las páginas van centradas, a lo ancho y a lo alto
      (`theme::centered` + `theme::middle`; pedido por el usuario). Lo que se desplaza en ellas,
      con `theme::page_scroll` (la barra va en el margen, sin tapar las filas; el usuario prefiere su
@@ -309,11 +308,32 @@ usuario confirme.
      efectos. Recuadros con `theme::card` o `lit_frame`. Lo elegido en un grupo se marca con `motion::glide`.
      Zoom de la interfaz: el tamaño cambia de una vez y solo se anima el dibujo (`finish`), porque cada tamaño
      rehace las letras.
+   - «Cancelar» una copia (`copier::Cancel`, aprobado por el usuario): solo mientras se copia o se comprueba la
+     copia, cuando el original no se ha tocado. `run_steps` lo cierra (`close`) antes de renombrar la copia: desde
+     ahí se termina o se deshace solo. Cancelar = el rollback de siempre, y no cuenta como fallo
+     (`MoveError::Cancelled`); con varias, las que faltan se quedan en su sitio. Se pregunta en el recuadro de la
+     derecha y la copia sigue mientras tanto. Los archivos se copian con `CopyFileExW` para poder cortar uno grande.
    - Rueda del ratón (`motion::wheel`, desde `raw_input_hook`; pedido por el usuario): sustituye los saltos por
      un muelle que no se pasa, en píxeles enteros, para TODO lo que se desplaza. Obedece las líneas por giro
      de Windows; al pulsar algo se para. No mirar el disco al dibujar: en «Mis enlaces» lo guarda `Seen`.
-   - Listas de los selectores (`stepper::list_top`, elegido por el usuario con una demo): la elegida se abre
-     sobre el nombre; si así no cabe en `theme::room`, la lista sale debajo. El orden no cambia nunca.
+   - Listas de los selectores (`ui/stepper.rs`): la elegida se abre SIEMPRE sobre el nombre y el orden no cambia
+     nunca. Si así no cabe en `theme::room`, la lista sale en una ventanita propia que puede sobresalir de la app
+     (`ui/popup.rs`: con dueña, sin icono en la barra y sin quitar el foco; el teclado lo lleva la ventana
+     principal). Si Windows no la abre, sale debajo, dentro. Nace fuera de la pantalla y se coloca ya dibujada.
+     Diferida y no inmediata: con `panic = "abort"`, un fallo al crear una inmediata cerraría la app.
+   - Campos de texto con `theme::field` (su borde se ve en todos los colores; hay test). Lo que se desplaza se
+     desvanece en el borde si hay más (`theme::fade_edges`). Una fila que se quita se encoge (`motion::leaving`).
+   - Sin repetir (pedido por el usuario): el espacio libre, solo en «Hacia» si es el mismo disco; el total, solo en
+     «Desde»; en «Mis enlaces», un botón en la fila significa que hay algo pendiente (por eso no está «Abrir»).
+     En los textos, siempre «mouse». Descartado: menú del botón derecho en las filas, avisos que se van solos,
+     barras de disco que crecen y recortar rutas por el medio.
+   - Movimiento que cambia de idea (aprobado por el usuario): lo que se interrumpe a medias conserva su velocidad
+     y se desvía sin tirón (`motion::follow`, `glide` y `soft`, que es lo que hay detrás de `theme::ease`). Quieto,
+     sale como siempre. Las barras de copia avanzan seguidas (`motion::flow`), siempre por detrás de lo copiado de
+     verdad; la cifra es la real.
+   - En una lista abierta, una letra o un número señala la siguiente opción que empieza así (`stepper::typed`).
+   - Vistos en el launcher de Suspect (GPL-3.0; se tomaron ideas, no código) y descartados por el usuario: fondo
+     con resplandor. Tampoco: cristal borroso, logo en 3D ni animación al abrir.
    - `motion.rs`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
    - Pasos (`move_link::step_list`): los mismos en «Ver detalles» y mientras se mueve, con palomitas según
      `preflight::StepKind`; si falla, el que falló queda en rojo. Las palomitas salen siempre; apagar los efectos

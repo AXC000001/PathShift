@@ -3,14 +3,63 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use walkdir::WalkDir;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE};
 
 use super::preflight::strip_verbatim;
 use crate::tr;
+
+/// Si se puede cancelar una copia, y si ya se pidió. Lo comparten quien copia y quien mira: lo que
+/// llegue antes gana, así que nunca se cancela algo que ya siguió adelante.
+#[derive(Debug, Default)]
+pub struct Cancel(AtomicU8);
+
+impl Cancel {
+    const OPEN: u8 = 0;
+    const ASKED: u8 = 1;
+    const CLOSED: u8 = 2;
+
+    fn swap_open(&self, to: u8) -> bool {
+        self.0.compare_exchange(Self::OPEN, to, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    /// Pide cancelar. `false` si ya no se puede.
+    pub fn ask(&self) -> bool {
+        self.swap_open(Self::ASKED) || self.asked()
+    }
+
+    pub fn asked(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::ASKED
+    }
+
+    /// Todavía se puede cancelar.
+    pub fn open(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::OPEN
+    }
+
+    /// Desde aquí ya no se puede cancelar. Falla si se pidió antes.
+    pub fn close(&self) -> io::Result<()> {
+        self.swap_open(Self::CLOSED);
+        self.check()
+    }
+
+    /// Para otra operación, que se podrá cancelar.
+    pub fn reset(&self) {
+        self.0.store(Self::OPEN, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> io::Result<()> {
+        // ERROR_REQUEST_ABORTED, el mismo que da Windows al cortar una copia.
+        if self.asked() { Err(io::Error::from_raw_os_error(1235)) } else { Ok(()) }
+    }
+}
 
 /// Recuento de lo que hay (o se copió) en un árbol de carpetas.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -53,11 +102,13 @@ pub fn os_code(e: &io::Error) -> Option<i32> {
 }
 
 /// Copia `src` en `dst` (que no debe existir). Devuelve lo copiado, contado en el origen.
-/// `copied_bytes` avanza a medida que se copian archivos (para la barra de progreso).
-pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64) -> io::Result<Tally> {
+/// `copied_bytes` avanza a medida que se copia (para la barra de progreso). Con `cancel` se corta, también a
+/// mitad de un archivo grande; lo copiado hasta entonces lo quita quien llama.
+pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<Tally> {
     fs::create_dir(dst)?;
     let mut tally = Tally::default();
     for entry in WalkDir::new(src).follow_links(false).min_depth(1) {
+        cancel.check()?;
         let entry = entry.map_err(io::Error::from)?;
         let rel = entry
             .path()
@@ -72,20 +123,76 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64) -> io::Result
             fs::create_dir(&target).map_err(not_copied(entry.path()))?;
             tally.dirs += 1;
         } else {
-            // CopyFileEx: conserva atributos y fecha de modificación.
-            let n = fs::copy(entry.path(), &target).map_err(not_copied(entry.path()))?;
+            let n = copy_file(entry.path(), &target, copied_bytes, cancel).map_err(not_copied(entry.path()))?;
             tally.files += 1;
             tally.bytes += n;
-            copied_bytes.fetch_add(n, Ordering::Relaxed);
         }
     }
     Ok(tally)
 }
 
+/// Lo que `CopyFileEx` va contando de un archivo.
+struct Going<'a> {
+    copied_bytes: &'a AtomicU64,
+    cancel: &'a Cancel,
+    /// Bytes copiados del contenido principal.
+    done: u64,
+}
+
+/// Copia un archivo con `CopyFileEx`, como `fs::copy`: conserva atributos y fecha de modificación.
+fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<u64> {
+    unsafe extern "system" fn going(
+        _size: i64, _moved: i64, _stream_size: i64, stream_moved: i64, stream: u32, _why: LPPROGRESS_ROUTINE_CALLBACK_REASON, _from: HANDLE, _to: HANDLE, data: *const c_void,
+    ) -> u32 {
+        let going = &mut *data.cast_mut().cast::<Going>();
+        // Los demás son datos sueltos que Windows guarda junto al archivo.
+        if stream == 1 {
+            let now = u64::try_from(stream_moved).unwrap_or(0);
+            going.copied_bytes.fetch_add(now.saturating_sub(going.done), Ordering::Relaxed);
+            going.done = now;
+        }
+        if going.cancel.asked() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
+    }
+    let (from, to) = (long(from)?, long(to)?);
+    let mut state = Going { copied_bytes, cancel, done: 0 };
+    // SAFETY: rutas acabadas en cero y `state` viven hasta que vuelve la llamada, que no devuelve antes
+    // de la última llamada a `going`.
+    let ok = unsafe { CopyFileExW(from.as_ptr(), to.as_ptr(), Some(going), (&raw mut state).cast::<c_void>(), std::ptr::null_mut(), 0) };
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(state.done) }
+}
+
+/// La ruta para Windows. Las largas necesitan `\\?\` delante para pasar de 260 letras.
+fn long(path: &Path) -> io::Result<Vec<u16>> {
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().collect::<Vec<_>>();
+    let mut out = wide(path.as_os_str());
+    if out.len() >= 240 {
+        let full = std::path::absolute(path)?;
+        let prefix = match full.components().next() {
+            Some(std::path::Component::Prefix(p)) => Some(p.kind()),
+            _ => None,
+        };
+        let all = wide(full.as_os_str());
+        out = match prefix {
+            Some(Prefix::Disk(_)) => wide(r"\\?\".as_ref()).into_iter().chain(all).collect(),
+            // `\\servidor\sitio` pasa a `\\?\UNC\servidor\sitio`.
+            Some(Prefix::UNC(..)) => wide(r"\\?\UNC".as_ref()).into_iter().chain(all.into_iter().skip(1)).collect(),
+            _ => all,
+        };
+    }
+    out.push(0);
+    Ok(out)
+}
+
 /// Cuenta lo que hay en `root` sin seguir enlaces.
 pub fn tally(root: &Path) -> io::Result<Tally> {
+    tally_unless(root, &Cancel::default())
+}
+
+/// Lo mismo, pero se puede cancelar.
+pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
     let mut tally = Tally::default();
     for entry in WalkDir::new(root).follow_links(false).min_depth(1) {
+        cancel.check()?;
         let entry = entry.map_err(io::Error::from)?;
         let ft = entry.file_type();
         if ft.is_symlink() {
@@ -121,6 +228,62 @@ mod tests {
     use crate::core::safe_fs::{is_link, test_util::{precious_dir, TempDir}};
 
     #[test]
+    fn a_big_file_stops_in_the_middle_and_leaves_no_piece() {
+        let tmp = TempDir::new();
+        let (src, dst) = (tmp.path().join("grande.bin"), tmp.path().join("copia.bin"));
+        fs::write(&src, vec![7u8; 64 << 20]).unwrap();
+        let (copied, cancel) = (AtomicU64::new(0), Cancel::default());
+        let result = std::thread::scope(|s| {
+            let copy = s.spawn(|| copy_file(&src, &dst, &copied, &cancel));
+            while copied.load(Ordering::Relaxed) == 0 && !copy.is_finished() {
+                std::hint::spin_loop();
+            }
+            assert!(cancel.ask());
+            copy.join().unwrap()
+        });
+        // En un PC muy rápido puede acabar antes: entonces está entera.
+        match result {
+            Err(e) => assert!(e.raw_os_error() == Some(1235) && !dst.exists(), "{e}"),
+            Ok(n) => assert_eq!(n, 64 << 20),
+        }
+        assert_eq!(fs::metadata(&src).unwrap().len(), 64 << 20);
+    }
+
+    #[test]
+    fn very_long_paths_keep_date_and_attributes() {
+        let tmp = TempDir::new();
+        let src = tmp.path().join("a".repeat(100)).join("b".repeat(100)).join("c".repeat(100));
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("dato.txt");
+        fs::write(&file, b"hola").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let mut only_read = fs::metadata(&file).unwrap().permissions();
+        only_read.set_readonly(true);
+        fs::set_permissions(&file, only_read.clone()).unwrap();
+        let dst = tmp.path().join("z".repeat(120));
+        let top = tmp.path().join("a".repeat(100));
+        let copied = AtomicU64::new(0);
+        copy_tree(&top, &dst, &copied, &Cancel::default()).unwrap();
+        let there = dst.join("b".repeat(100)).join("c".repeat(100)).join("dato.txt");
+        let meta = fs::metadata(&there).unwrap();
+        assert_eq!((fs::read(&there).unwrap(), copied.into_inner()), (b"hola".to_vec(), 4));
+        assert!(meta.modified().unwrap() == old && meta.permissions().readonly());
+        #[allow(clippy::permissions_set_readonly_false)]
+        only_read.set_readonly(false);
+        fs::set_permissions(&file, only_read.clone()).unwrap();
+        fs::set_permissions(&there, only_read).unwrap();
+    }
+
+    #[test]
+    fn whoever_comes_first_wins() {
+        let c = Cancel::default();
+        assert!(c.open() && c.close().is_ok() && !c.ask() && !c.asked(), "ya no se puede");
+        c.reset();
+        assert!(c.ask() && c.ask() && c.close().is_err() && c.asked());
+    }
+
+    #[test]
     fn copies_files_dirs_and_links_as_links() {
         let tmp = TempDir::new();
         let (outside, _) = precious_dir(tmp.path());
@@ -132,7 +295,7 @@ mod tests {
 
         let dst = tmp.path().join("dst");
         let progress = AtomicU64::new(0);
-        let copied = copy_tree(&src, &dst, &progress).unwrap();
+        let copied = copy_tree(&src, &dst, &progress, &Cancel::default()).unwrap();
 
         let expected = Tally {
             files: 2,
@@ -157,7 +320,7 @@ mod tests {
         let (dir, _) = precious_dir(tmp.path());
         let src = tmp.path().join("src");
         fs::create_dir(&src).unwrap();
-        assert!(copy_tree(&src, &dir, &AtomicU64::new(0)).is_err());
+        assert!(copy_tree(&src, &dir, &AtomicU64::new(0), &Cancel::default()).is_err());
         assert!(dir.join("importante.txt").exists());
     }
 }

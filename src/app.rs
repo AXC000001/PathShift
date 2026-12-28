@@ -86,6 +86,7 @@ impl PathShiftApp {
         if place.is_some_and(|p| p.maximized) {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
+        ui::popup::set_owner(window_id(cc));
         Self {
             tab: Tab::Move,
             dock: ui::dock::Dock::new(&settings.get().interface),
@@ -572,7 +573,10 @@ impl eframe::App for PathShiftApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        ui::motion::wheel(ctx, raw);
+        // La lista que se sale de la ventana no se desplaza.
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            ui::motion::wheel(ctx, raw);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -615,6 +619,7 @@ impl PathShiftApp {
         }
         let cfg = self.settings.get().clone();
         let mut to_links = None;
+        let mut go = None;
         let mut order = cfg.links_order;
         egui::CentralPanel::default()
             .frame(ui::theme::page_frame())
@@ -625,7 +630,7 @@ impl PathShiftApp {
                 }),
                 Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link, &cfg, self.dock.disks.list())),
                 Tab::Links => ui::theme::centered(ui, |ui| {
-                    ui::theme::middle(ui, "links", |ui| ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order))
+                    go = ui::theme::middle(ui, "links", |ui| ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order));
                 }),
                 Tab::Find => ui::theme::centered(ui, |ui| {
                     ui::theme::middle(ui, "find", |ui| ui::manager::show_search(ui, &mut self.manager, journal))
@@ -637,6 +642,11 @@ impl PathShiftApp {
             })});
         if order != cfg.links_order {
             self.settings.set_links_order(order);
+        }
+        match go {
+            Some(ui::manager::Go::Move) => self.tab = Tab::Move,
+            Some(ui::manager::Go::Find) => self.tab = Tab::Find,
+            None => {}
         }
         if let Some(asked) = to_links {
             match (asked, journal) {

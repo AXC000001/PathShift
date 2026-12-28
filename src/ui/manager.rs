@@ -277,7 +277,39 @@ struct Job {
     started: Instant,
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings, order: &mut LinksOrder) {
+/// Adónde llevan los botones de la página vacía.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Go {
+    Move,
+    Find,
+}
+
+/// Cuando aún no hay ningún enlace.
+fn nothing_yet(ui: &mut egui::Ui) -> Option<Go> {
+    let c = theme::colors();
+    let mut go = None;
+    ui.add_space(theme::GAP);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(egui_phosphor::regular::LINK).size(44.0).color(c.text_weak));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t("Todavía no hay enlaces", "No links yet")).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
+        ui.label(egui::RichText::new(t("Mueve una carpeta pesada a otro disco y aparecerá aquí.", "Move a heavy folder to another drive and it will show up here.")).size(theme::SIZE_SMALL).color(c.text_weak));
+    });
+    ui.add_space(theme::GAP - 4.0);
+    theme::centered_row(ui, "nothing", |ui| {
+        if ui.add(theme::suggested(t("Mover carpeta", "Move folder"))).clicked() {
+            go = Some(Go::Move);
+        }
+        if ui.add(theme::button(t("Buscar los que ya tengas", "Find the ones you already have"))).clicked() {
+            go = Some(Go::Find);
+        }
+    });
+    ui.add_space(theme::GAP);
+    go
+}
+
+/// Devuelve si hay que ir a otra página.
+pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings, order: &mut LinksOrder) -> Option<Go> {
     theme::header(ui, t("Mis enlaces", "My links"), "", |ui| {
         if ui
             .add_enabled(st.job.is_none(), theme::button(t("Revisar", "Check")))
@@ -294,7 +326,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     }
     let Some(journal) = journal else {
         ui.colored_label(red(), t("No se pudo abrir el registro de operaciones.", "The operations log could not be opened."));
-        return;
+        return None;
     };
     if !st.checked && st.job.is_none() {
         st.refresh(journal);
@@ -302,7 +334,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
 
     if let Some(job) = &st.job {
         show_progress(ui, job);
-        return; // el journal está ocupado mientras tanto
+        motion::keep_lines(ui.ctx(), "links");
+        return None; // el journal está ocupado mientras tanto
     }
     if let Some((color, msg)) = &st.message {
         theme::status(ui, *color, msg);
@@ -324,7 +357,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
                 ui.label(t("Hay otra operación en curso…", "Another operation is in progress…"));
             });
             ui.ctx().request_repaint_after(Duration::from_millis(250));
-            return;
+            motion::keep_lines(ui.ctx(), "links");
+            return None;
         }
     };
     let (mut rows, history) = split(ops, |o| st.seen.as_ref().and_then(|s| s.left.get(&o.id)).cloned().unwrap_or_default());
@@ -343,7 +377,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     }
     sort_rows(&mut rows, *order);
 
-    let mut forget = None;
+    let (mut forget, mut go) = (None, None);
     theme::page_scroll(ui, "links", |ui| {
         // Lo que necesita atención, arriba (el orden de cada grupo no cambia).
         let visible: Vec<&Row> = rows.iter().filter(|r| is_shown(r, st.shown, &st.health, st.backup(&r.op))).collect();
@@ -358,12 +392,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
             }
         }
         if rows.is_empty() && gone.is_empty() {
-            theme::help(ui, t(
-                "Todavía no hay enlaces. Usa «Mover carpeta», o «Buscar enlaces» \
-                 si ya tienes alguno.",
-                "No links yet. Use «Move folder», or «Find links» \
-                 if you already have some.",
-            ));
+            go = nothing_yet(ui);
         }
         if visible.is_empty() && !rows.is_empty() && (gone.is_empty() || st.shown == Shown::ToFree) {
             theme::help(ui, match st.shown {
@@ -373,17 +402,24 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         }
         let all = link_groups::entries(&visible, |r| r.op.clone(), *order);
         let (urgent, fine): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.rows.iter().any(|r| needs_attention(r, &st.health)));
-        for entry in urgent.iter().chain(&fine) {
+        let key = |e: &Entry<&Row>| e.kind.as_ref().map_or_else(|| egui::Id::new(e.rows[0].op.id), egui::Id::new);
+        let keys: Vec<_> = urgent.iter().chain(&fine).map(key).collect();
+        let mut lines = motion::leaving(ui.ctx(), "links", (st.shown as u8, *order as u8), &keys);
+        for (entry, key) in urgent.iter().chain(&fine).zip(&keys) {
             let look = Look { ticks, permanent: cfg.permanent_delete(), inside: None };
-            let asked = match &entry.kind {
-                Some(kind) => group_row(ui, st, entry, kind, look),
-                None => link_row(ui, st, entry.rows[0], look),
-            };
+            let asked = lines.row(ui, *key, |ui| {
+                let asked = match &entry.kind {
+                    Some(kind) => group_row(ui, st, entry, kind, look),
+                    None => link_row(ui, st, entry.rows[0], look),
+                };
+                theme::divider(ui);
+                asked
+            });
             if asked.is_some() {
                 forget = asked;
             }
-            theme::divider(ui);
         }
+        lines.end(ui);
         if st.shown == Shown::All && !history.is_empty() {
             if let Some(f) = show_history(ui, &mut st.open, &history, st.seen.as_ref().map(|s| &s.finished)) {
                 forget = Some(f);
@@ -438,6 +474,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     }
 
     confirm_window(ui.ctx(), st, journal, cfg);
+    go
 }
 
 impl ManagerState {
@@ -965,10 +1002,6 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, look: Look) -> 
                 }
             } else if has_bak {
                 release_button(ui, st, op, &bak, ok, permanent);
-            } else if ok
-                && ui.add(theme::button(t("Abrir", "Open"))).on_hover_text(super::explorer_hint()).clicked()
-            {
-                super::show_in_explorer(&op.dest);
             }
             let size = if op.registered { t("registrado", "registered").to_owned() } else { human_bytes(op.bytes) };
             ui.label(egui::RichText::new(size).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
@@ -1034,7 +1067,7 @@ fn rename_line(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, master:
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(t("Carpeta maestra", "Master folder")).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
         let edit = egui::TextEdit::singleline(text).vertical_align(egui::Align::Center).margin(egui::vec2(10.0, 4.0));
-        if ui.add_sized([220.0_f32.min(ui.available_width() / 2.0), theme::CONTROL_H], edit).changed() {
+        if theme::field(ui, egui::vec2(220.0_f32.min(ui.available_width() / 2.0), theme::CONTROL_H), edit).changed() {
             *text = clean_name(text);
         }
         let name = text.trim().trim_end_matches('.').to_owned();
@@ -1059,16 +1092,17 @@ fn recycle(label: &str, permanent: bool) -> motion::Button {
     if permanent { theme::danger(label) } else { theme::button(label.to_owned()) }
 }
 
-/// Línea informativa de la fila abierta: tipo de enlace y qué pasó con el original.
+/// Línea informativa de la fila abierta: tipo de enlace y, si hace falta decirlo, qué pasó con el original.
+/// El tamaño ya está en la fila.
 fn about(op: &Operation, has_bak: bool) -> String {
     let note = if op.registered {
-        t("no lo creó PathShift", "not created by PathShift").to_owned()
+        t("no lo creó PathShift", "not created by PathShift")
     } else if has_bak || op.stage != Stage::Done {
-        human_bytes(op.bytes)
+        return op.kind.name().to_owned();
     } else if op.same_volume {
-        t("mismo disco", "same drive").to_owned()
+        t("mismo disco", "same drive")
     } else {
-        t("respaldo ya liberado", "backup already freed").to_owned()
+        t("respaldo ya liberado", "backup already freed")
     };
     format!("{} · {note}", op.kind.name())
 }
@@ -1108,40 +1142,45 @@ fn show_history(ui: &mut egui::Ui, opened: &mut Option<u64>, history: &[Operatio
         .show_unindented(ui, |ui| {
             // Solo las que ya no dejan nada en disco se pueden quitar.
             let finished: Vec<u64> = history.iter().filter(|op| finished.is_some_and(|f| f.contains(&op.id))).map(|op| op.id).collect();
+            let keys: Vec<_> = history.iter().map(|o| egui::Id::new(o.id)).collect();
+            let mut lines = motion::leaving(ui.ctx(), "history", 0, &keys);
             for op in history {
-                let icon = if op.stage == Stage::Undone { "\u{E08A}" } else { "\u{E4F8}" };
-                let name = folder_name(op);
-                let open = *opened == Some(op.id);
-                let pressed = theme::fold_row(
-                    ui,
-                    op.id,
-                    Some(open),
-                    &name,
-                    (theme::colors().text_weak, icon),
-                    |_| {},
-                    |ui| {
-                        let what = if op.stage == Stage::Undone {
-                            t("Deshecha: los datos volvieron a su sitio", "Undone: the data went back to its place")
-                        } else {
-                            t("Se revirtió: no se movió nada", "Rolled back: nothing was moved")
-                        };
-                        theme::slide(ui, &name);
-                        theme::help(ui, what);
-                    },
-                );
-                if pressed {
-                    *opened = (!open).then_some(op.id);
-                }
-                theme::unfold(ui, op.id, *opened == Some(op.id), |ui| {
-                    details(ui, op, "", |ui| {
-                        let what = t("Solo lo quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched.");
-                        if finished.contains(&op.id) && action_line(ui, true, t("Quitar del historial", "Remove from history"), what) {
-                            forget = Some(Forget::One(op.id));
-                        }
+                lines.row(ui, egui::Id::new(op.id), |ui| {
+                    let icon = if op.stage == Stage::Undone { "\u{E08A}" } else { "\u{E4F8}" };
+                    let name = folder_name(op);
+                    let open = *opened == Some(op.id);
+                    let pressed = theme::fold_row(
+                        ui,
+                        op.id,
+                        Some(open),
+                        &name,
+                        (theme::colors().text_weak, icon),
+                        |_| {},
+                        |ui| {
+                            let what = if op.stage == Stage::Undone {
+                                t("Deshecha: los datos volvieron a su sitio", "Undone: the data went back to its place")
+                            } else {
+                                t("Se revirtió: no se movió nada", "Rolled back: nothing was moved")
+                            };
+                            theme::slide(ui, &name);
+                            theme::help(ui, what);
+                        },
+                    );
+                    if pressed {
+                        *opened = (!open).then_some(op.id);
+                    }
+                    theme::unfold(ui, op.id, *opened == Some(op.id), |ui| {
+                        details(ui, op, "", |ui| {
+                            let what = t("Solo lo quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched.");
+                            if finished.contains(&op.id) && action_line(ui, true, t("Quitar del historial", "Remove from history"), what) {
+                                forget = Some(Forget::One(op.id));
+                            }
+                        });
                     });
+                    theme::divider(ui);
                 });
-                theme::divider(ui);
             }
+            lines.end(ui);
             if !finished.is_empty()
                 && ui
                     .button(t("Limpiar historial", "Clear history"))
@@ -1584,7 +1623,7 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
     let copied = job.copied.load(Ordering::Relaxed);
     if matches!(job.action, Action::Undo | Action::UndoMany) && job.total > 0 && copied < job.total {
         ui.add(theme::progress(
-            copied as f32 / job.total as f32,
+            motion::flow(ui.ctx(), egui::Id::new("undo_bar"), copied as f32 / job.total as f32),
             tr!(
                 "Copiando de vuelta… {} de {}{}", "Copying back… {} of {}{}",
                 human_bytes(copied),

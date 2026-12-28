@@ -106,10 +106,10 @@ pub const MOVING: &[Question] = &[
         ),
     ),
     q(
-        ("¿Por qué no hay «Cancelar» mientras copia?", "Why is there no «Cancel» while copying?"),
+        ("¿Puedo cancelar mientras copia?", "Can I cancel while it is copying?"),
         (
-            "PathShift todavía no sabe parar una copia a medias. Si se apaga la PC, al abrirlo de nuevo te ofrece «Revertir».",
-            "PathShift cannot stop a copy halfway yet. If the computer turns off, it offers «Revert» when you open it again.",
+            "Sí, con «Cancelar»: se borra la copia a medias y tu carpeta sigue en su sitio. Cuando la copia ya está comprobada no hace falta: termina en un momento o se deshace solo. Si se apaga la PC, al abrirlo de nuevo te ofrece «Revertir».",
+            "Yes, with «Cancel»: the unfinished copy is deleted and your folder stays in its place. Once the copy has been checked there is no need: it finishes in a moment or undoes itself. If the computer turns off, it offers «Revert» when you open it again.",
         ),
     ),
     q(

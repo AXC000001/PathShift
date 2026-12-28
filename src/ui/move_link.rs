@@ -63,6 +63,8 @@ pub struct MoveState {
     notes: Vec<Note>,
     /// Con esto falló: no se vuelve a revisar solo, para que se lea por qué.
     failed: Option<Inputs>,
+    /// No falló: se canceló.
+    cancelled: bool,
     /// Los pasos del que falló y en cuál se paró.
     stopped: Option<(Vec<Step>, usize)>,
     /// Última «Nueva ubicación» propuesta con la carpeta por defecto. Mientras
@@ -669,7 +671,14 @@ impl MoveState {
                 self.moved_op = Some(op.clone());
                 self.notes = moved_notes(&op, not_released, job.inputs.opts.permanent);
             }
+            Some(Err(MoveError::Cancelled)) => {
+                let detail = tr!("{} sigue en su sitio. Se borró la copia a medias.", "{} is still in its place. The unfinished copy was deleted.", name_of(Path::new(preflight::clean_path(&self.source))).unwrap_or_default());
+                self.notes = vec![Note::new(Tone::Good, t("No se movió nada", "Nothing was moved"), detail)];
+                self.failed = Some(job.inputs);
+                (self.cancelled, self.stopped) = (true, None);
+            }
             Some(Err(e)) => {
+                self.cancelled = false;
                 let text = e.to_string();
                 let (title, detail) = first_sentence(&text);
                 self.notes = vec![Note::new(Tone::Bad, title, detail)];
@@ -887,6 +896,8 @@ struct RunJob {
     at: usize,
     ends: Vec<Option<Finished>>,
     started: Instant,
+    /// Se está preguntando si se cancela. La copia sigue mientras tanto.
+    asking: bool,
 }
 
 /// Pasos que se enseñan en la flecha, por número de `step_of`.
@@ -942,7 +953,21 @@ impl RunJob {
             ctx.request_repaint();
         });
         let ends = cargo.iter().map(|_| None).collect();
-        Self { inputs: inputs.clone(), rx, watch, step, kind: doing, cargo, at: 0, ends, started: Instant::now() }
+        Self { inputs: inputs.clone(), rx, watch, step, kind: doing, cargo, at: 0, ends, started: Instant::now(), asking: false }
+    }
+
+    /// Se puede cancelar: solo mientras se copia o se comprueba la copia.
+    fn can_cancel(&self) -> bool {
+        matches!(self.step(), 1 | 2) && self.watch.cancel.open()
+    }
+
+    fn cancelling(&self) -> bool {
+        self.watch.cancel.asked()
+    }
+
+    /// La copia ya está bien: falta un momento.
+    fn nearly(&self) -> bool {
+        !self.cargo[self.at].same_volume && (self.step() == 4 || self.step() == 2 && !self.can_cancel() && !self.cancelling())
     }
 
     fn total(&self) -> u64 {
@@ -992,6 +1017,7 @@ impl RunJob {
 fn end_mark(end: &Finished) -> Mark {
     match end {
         Ok(_) => Mark::Done(t("Movida", "Moved")),
+        Err(MoveError::Cancelled) => Mark::Failed(t("Cancelada: sigue en su sitio", "Cancelled: still in its place").to_owned()),
         Err(e) => Mark::Failed(e.to_string()),
     }
 }
@@ -1003,8 +1029,12 @@ struct Ended {
 }
 
 impl Ended {
+    fn cancelled(&self) -> bool {
+        self.ends.iter().any(|(_, end)| matches!(end, Some(Err(MoveError::Cancelled))))
+    }
+
     fn failures(&self) -> Vec<String> {
-        self.ends.iter().filter_map(|(_, end)| end.as_ref()?.as_ref().err()).map(ToString::to_string).collect()
+        self.ends.iter().filter_map(|(_, end)| end.as_ref()?.as_ref().err()).filter(|e| !matches!(e, MoveError::Cancelled)).map(ToString::to_string).collect()
     }
 
     fn moved(&self, source: &Path) -> bool {
@@ -1025,6 +1055,10 @@ enum Action {
     Yes,
     No,
     Stop,
+    /// Preguntar si se cancela la copia, seguir con ella o cancelarla.
+    AskCancel,
+    KeepCopying,
+    Cancel,
     Another,
     Retry,
     SeeLinks,
@@ -1092,6 +1126,15 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         (Some(Action::Stop), _) => {
             if let Some(job) = &st.run {
                 job.watch.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        (Some(a @ (Action::AskCancel | Action::KeepCopying | Action::Cancel)), _) => {
+            if let Some(job) = &mut st.run {
+                job.asking = matches!(a, Action::AskCancel);
+                if matches!(a, Action::Cancel) {
+                    // Si justo ahora ya no se puede, termina bien y lo dice.
+                    job.watch.cancel.ask();
+                }
             }
         }
         (Some(Action::Another), _) => st.start_over(),
@@ -1199,6 +1242,8 @@ fn list_boxes(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Di
     let free_from = {
         let from = st.list.first().map(|i| preflight::drive_label(&i.source));
         let same = st.list.iter().all(|i| Some(preflight::drive_label(&i.source)) == from);
+        // Si es también el de destino, ya lo dice «Hacia».
+        let same = same && from.as_deref() != Some(&preflight::drive_label(&place));
         st.list.first().filter(|_| same).map_or_else(String::new, |i| free_on(disks, &i.source))
     };
     let own = |list: &[Item]| list.iter().map(|i| i.folder.clone()).collect::<Vec<_>>();
@@ -1264,10 +1309,26 @@ fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Ac
             let part = job.part().map_or_else(String::new, |p| format!(" · {:.0} %", p * 100.0));
             let step = step_name(job.step());
             let first = if job.cargo.len() > 1 { format!("{}{part}", progress_title(job)) } else { format!("{step}{part}") };
+            if job.asking && job.can_cancel() {
+                return Now {
+                    title: t("¿Cancelar?", "Cancel?"),
+                    short: short(t("¿Cancelar?", "Cancel?"), t("Se borra la copia a medias", "The unfinished copy is deleted")),
+                    important: true,
+                    buttons: vec![
+                        button(t("Cancelar", "Cancel").to_owned(), Action::Cancel, false, true, ""),
+                        button(t("Seguir copiando", "Keep copying").to_owned(), Action::KeepCopying, true, true, ""),
+                    ],
+                };
+            }
+            if job.cancelling() {
+                let gone = t("Se borra la copia a medias", "The unfinished copy is being deleted");
+                return Now { title: t("Cancelando…", "Cancelling…"), short: short(t("Cancelando…", "Cancelling…"), gone), important: false, buttons: vec![] };
+            }
             let left = job.at + 1 < job.cargo.len();
             let stop = if job.stopping() { t("Parará al terminar esta", "It will stop after this one") } else { t("Parar después de esta", "Stop after this one") };
             let buttons = left.then(|| button(stop.to_owned(), Action::Stop, false, !job.stopping(), t("La que está en marcha se termina; las demás se quedan en su sitio.", "The current one finishes; the others stay where they are.")));
-            Now { title: t("Moviendo", "Moving"), short: (first, t("No cierres PathShift hasta que termine", "Do not close PathShift until it finishes").to_owned()), important: false, buttons: buttons.into_iter().collect() }
+            let cancel = job.can_cancel().then(|| button(t("Cancelar", "Cancel").to_owned(), Action::AskCancel, false, true, t("Pregunta antes. La copia sigue mientras tanto.", "It asks first. The copy goes on meanwhile.")));
+            Now { title: t("Moviendo", "Moving"), short: (first, t("No cierres PathShift hasta que termine", "Do not close PathShift until it finishes").to_owned()), important: false, buttons: buttons.into_iter().chain(cancel).collect() }
         }
         Phase::Checking(_) => Now {
             title: t("Revisando…", "Checking…"),
@@ -1300,7 +1361,7 @@ fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Ac
                 button(t("Mover otras carpetas", "Move other folders").to_owned(), Action::Another, true, true, "")
             };
             Now {
-                title: if left > 0 { t("Terminó, con avisos", "Finished, with notices") } else { t("Listo", "Done") },
+                title: if ended.cancelled() { t("Cancelado", "Cancelled") } else if left > 0 { t("Terminó, con avisos", "Finished, with notices") } else { t("Listo", "Done") },
                 short: (notes[0].title.clone(), notes.get(1).map_or_else(String::new, |n| n.title.clone())),
                 important: notes.len() > 1,
                 buttons: vec![see(), last],
@@ -1308,9 +1369,8 @@ fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Ac
         }
         Phase::Planned(checked) if many => {
             let (ok, bad) = (checked.ready().count(), checked.blocked().count());
-            let bytes = checked.ready().filter_map(|(_, p)| p.scan.as_ref()).map(|s| s.bytes).sum();
             let list = if ok == 1 { t("1 lista", "1 ready").to_owned() } else { tr!("{ok} listas", "{ok} ready") };
-            let detail = if bad > 0 { tr!("{bad} con algo que resolver", "{bad} with something to fix") } else { tr!("{} en total", "{} in total", human_bytes(bytes)) };
+            let detail = if bad > 0 { tr!("{bad} con algo que resolver", "{bad} with something to fix") } else { t("Se mueven una por una", "They move one by one").to_owned() };
             let text = match (ok, bad) {
                 (_, 0) => go_text.to_owned(),
                 (0 | 1, _) => t("Mover la que está lista", "Move the one that is ready").to_owned(),
@@ -1347,9 +1407,9 @@ fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Ac
             }
         }
         Phase::Failed => {
-            let note = st.notes.iter().find(|n| n.tone == Tone::Bad);
+            let note = st.notes.first();
             Now {
-                title: t("No se pudo mover", "It could not be moved"),
+                title: if st.cancelled { t("Cancelado", "Cancelled") } else { t("No se pudo mover", "It could not be moved") },
                 short: note.map_or_else(Default::default, |n| (n.title.clone(), n.detail.clone())),
                 important: true,
                 buttons: vec![again(true)],
@@ -1501,16 +1561,17 @@ fn show_plans(ui: &mut egui::Ui, checked: &Checked, disks: &[Disk], unblock: &Un
     if ready.is_empty() {
         return want;
     }
-    let bytes: u64 = ready.iter().filter_map(|(_, p)| p.scan.as_ref()).map(|s| s.bytes).sum();
     let title = if ready.len() == 1 { t("1 lista", "1 ready").to_owned() } else { tr!("{} listas", "{} ready", ready.len()) };
-    guide::line(ui, (green(), icon::CHECK_CIRCLE), &title, &tr!("{} en total. Se mueven una por una y cada una se puede deshacer.", "{} in total. They move one by one and each can be undone.", human_bytes(bytes)));
+    guide::line(ui, (green(), icon::CHECK_CIRCLE), &title, t("Se mueven una por una y cada una se puede deshacer.", "They move one by one and each can be undone."));
     let mut seen: Vec<&str> = Vec::new();
     for c in ready.iter().flat_map(|(_, p)| &p.checks).filter(|c| c.level == Level::Warn) {
-        if !seen.contains(&c.msg.as_str()) {
-            seen.push(&c.msg);
-            let (title, detail) = first_sentence(&c.msg);
+        let several = ready.len() > 1 && c.msg == preflight::close_first(false);
+        let msg = if several { preflight::close_first(true) } else { &c.msg };
+        if !seen.contains(&msg) {
+            seen.push(msg);
+            let (title, detail) = first_sentence(msg);
             guide::line(ui, (yellow(), icon::WARNING), title, detail);
-            help::why(ui, &c.msg);
+            help::why(ui, msg);
         }
     }
     want = unblock.show(ui, ready.iter().map(|(_, p)| *p), expert).or(want);
@@ -1537,7 +1598,12 @@ fn ended_notes(ended: &Ended, left: usize) -> Vec<Note> {
         notes.push(Note::new(Tone::Good, title, t("Tus programas usan la ruta de siempre.", "Your programs use the usual path.")));
     }
     if left > 0 {
-        notes.push(Note::new(Tone::Care, tr!("{left} sin mover", "{left} not moved"), t("En la lista dice por qué. No se borró nada.", "The list says why. Nothing was deleted.")));
+        let detail = if ended.cancelled() {
+            t("Siguen en su sitio. Se borró la copia a medias.", "They are still in their place. The unfinished copy was deleted.")
+        } else {
+            t("En la lista dice por qué. No se borró nada.", "The list says why. Nothing was deleted.")
+        };
+        notes.push(Note::new(Tone::Care, tr!("{left} sin mover", "{left} not moved"), detail));
     }
     if done.iter().any(|(op, _)| op.space_released) {
         notes.push(released_note(ended.permanent));
@@ -1559,6 +1625,23 @@ fn ended_notes(ended: &Ended, left: usize) -> Vec<Note> {
 fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
     let step = job.step();
     let now = &job.cargo[job.at];
+    if job.cancelling() {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(theme::ICON));
+            theme::status(ui, theme::colors().text, t("Borrando la copia a medias", "Deleting the unfinished copy"));
+        });
+        theme::help(ui, t("Tu carpeta original no se toca.", "Your original folder is not touched."));
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        return;
+    }
+    if job.asking && job.can_cancel() {
+        let rest = if job.at + 1 < job.cargo.len() {
+            t("Se borra la copia a medias. Tu carpeta original no se toca, y las que faltan se quedan en su sitio.", "The unfinished copy is deleted. Your original folder is not touched, and the ones left stay in their place.")
+        } else {
+            t("Se borra la copia a medias. Tu carpeta original no se toca.", "The unfinished copy is deleted. Your original folder is not touched.")
+        };
+        theme::status(ui, theme::colors().text, rest);
+    }
     if job.cargo.len() > 1 {
         guide::line(ui, (theme::colors().accent_hover, icon::FOLDER), &name_of(&now.trip.source).unwrap_or_default(), &progress_title(job));
     }
@@ -1589,7 +1672,9 @@ fn show_part(ui: &mut egui::Ui, job: &RunJob) {
     if let Some(part) = job.part() {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            theme::meter(ui, &[(part, theme::colors().accent_hover)]);
+            // La barra avanza seguida; la cifra es la de verdad.
+            let bar = motion::flow(ui.ctx(), egui::Id::new("copy_bar"), part);
+            theme::meter(ui, &[(bar, theme::colors().accent_hover)]);
             theme::help(ui, &tr!("{:.0} % · {} de {}", "{:.0} % · {} of {}", part * 100.0, human_bytes(copied), human_bytes(job.total())));
             let rate = super::rate_text(copied, job.total(), job.started.elapsed());
             theme::help(ui, rate.trim_start_matches(" · "));
@@ -1598,6 +1683,9 @@ fn show_part(ui: &mut egui::Ui, job: &RunJob) {
         theme::help(ui, &human_bytes(copied));
     }
     theme::status(ui, yellow(), t("No cierres PathShift hasta que termine.", "Do not close PathShift until it finishes."));
+    if job.nearly() {
+        theme::help(ui, t("Ya casi. Desde aquí se termina o se deshace solo.", "Almost there. From here it finishes or undoes itself."));
+    }
 }
 
 /// Cuándo se recupera el espacio del disco de origen: no es al terminar de mover.
@@ -1953,8 +2041,17 @@ mod tests {
         /// Espera a que se lea `text` y lo pulsa (si está dos veces, el de encima).
         fn press(&mut self, text: &str) {
             self.wait(text, |b| b.texts.iter().any(|(seen, _)| seen == text));
-            let at = self.texts.iter().rev().find(|(seen, _)| seen == text).unwrap().1;
-            self.click(at);
+            // Como cualquiera: cuando el botón deja de moverse.
+            let place = |b: &Self| b.texts.iter().rev().find(|(seen, _)| seen == text).map(|t| t.1);
+            let mut at = place(self);
+            for _ in 0..60 {
+                self.frame(vec![]);
+                let last = std::mem::replace(&mut at, place(self));
+                if at.is_some() && at == last {
+                    break;
+                }
+            }
+            self.click(at.unwrap());
         }
 
         fn click(&mut self, at: egui::Pos2) {
@@ -2339,11 +2436,55 @@ mod tests {
         let watch = Arc::new(Watch::default());
         watch.copied.store(250, Ordering::Relaxed);
         let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
-        let job = RunJob { inputs, rx: mpsc::channel().1, watch, step: Arc::new(AtomicU8::new(1)), kind: Arc::new(AtomicU8::new(NOT_STARTED)), cargo: cargo.into(), at: 2, ends: vec![None, None, None], started: Instant::now() };
+        let job = RunJob { inputs, rx: mpsc::channel().1, watch, step: Arc::new(AtomicU8::new(1)), kind: Arc::new(AtomicU8::new(NOT_STARTED)), cargo: cargo.into(), at: 2, ends: vec![None, None, None], started: Instant::now(), asking: false };
         assert_eq!((job.part(), job.part_now()), (Some(0.625), Some(0.5)));
         // Al comprobar la copia sigue el total, pero no lo de esa carpeta.
         job.step.store(2, Ordering::Relaxed);
         assert_eq!((job.part(), job.part_now()), (Some(0.625), None));
+    }
+
+    #[test]
+    fn cancelling_is_offered_only_while_it_copies() {
+        let cargo = [100, 200].map(|bytes| Cargo { trip: Trip { source: r"C:\X".into(), dest: r"D:\X".into(), master: false }, bytes, same_volume: false, steps: vec![] });
+        let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
+        let job = RunJob { inputs: inputs.clone(), rx: mpsc::channel().1, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo: cargo.into(), at: 0, ends: vec![None, None], started: Instant::now(), asking: false };
+        let mut st = MoveState { run: Some(job), ..Default::default() };
+        let texts = |st: &MoveState| {
+            let now = now(st, &inputs, true, &Settings::default());
+            (now.title, now.buttons.iter().map(|b| b.text.to_string()).collect::<Vec<_>>())
+        };
+        let step = |st: &MoveState, n: u8| st.run.as_ref().unwrap().step.store(n, Ordering::Relaxed);
+        assert_eq!(texts(&st).1, ["Parar después de esta"], "revisando aún no hay copia");
+        for n in [1, 2] {
+            step(&st, n);
+            assert_eq!(texts(&st).1, ["Parar después de esta", "Cancelar"]);
+        }
+        st.run.as_mut().unwrap().asking = true;
+        assert_eq!(texts(&st), ("¿Cancelar?", vec!["Cancelar".to_owned(), "Seguir copiando".to_owned()]));
+        // La copia acabó mientras se pensaba: ya no se pregunta.
+        st.run.as_ref().unwrap().watch.cancel.close().unwrap();
+        assert_eq!(texts(&st), ("Moviendo", vec!["Parar después de esta".to_owned()]));
+        assert!(st.run.as_ref().unwrap().nearly());
+        let job = st.run.as_ref().unwrap();
+        job.watch.cancel.reset();
+        assert!(job.watch.cancel.ask());
+        assert_eq!(texts(&st), ("Cancelando…", vec![]));
+    }
+
+    #[test]
+    fn a_cancelled_one_says_that_nothing_moved() {
+        let (tx, rx) = mpsc::channel();
+        let trip = Trip { source: r"C:\Datos\X".into(), dest: r"D:\X".into(), master: false };
+        let inputs = Inputs { trips: vec![trip.clone()], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
+        let cargo = vec![Cargo { trip, bytes: 1, same_volume: false, steps: vec![] }];
+        let job = RunJob { inputs: inputs.clone(), rx, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo, at: 0, ends: vec![None], started: Instant::now(), asking: true };
+        let mut st = MoveState { run: Some(job), source: r"C:\Datos\X".into(), ..Default::default() };
+        tx.send(Event::Done(0, Err(MoveError::Cancelled))).unwrap();
+        drop(tx);
+        st.poll_run();
+        let now = now(&st, &inputs, true, &Settings::default());
+        assert_eq!((now.title, now.short.0.as_str()), ("Cancelado", "No se movió nada"));
+        assert!(now.short.1.starts_with("X sigue en su sitio") && st.stopped.is_none());
     }
 
     #[test]
@@ -2361,6 +2502,7 @@ mod tests {
             at: 0,
             ends: vec![None],
             started: Instant::now(),
+            asking: false,
         };
         let seen = |job: &RunJob, stages: &[Stage]| {
             let mut out = vec![job.steps().1];

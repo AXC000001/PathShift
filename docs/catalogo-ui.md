@@ -193,18 +193,18 @@ Lo de la web no se copia tal cual a Rust: se toma la fórmula o la idea.
 
 ## 6. Qué mejorar en PathShift
 
-Propuestas, nada decidido. Esfuerzo: S (poco), M (medio), L (mucho).
+✓ = hecho (versión 0.4.0, sin publicar). Lo demás son propuestas, nada decidido. Esfuerzo: S (poco), M (medio), L (mucho).
 
 ### 6.1 Corregir
 
 | # | Qué pasa | Arreglo | Esf. |
 |---|---|---|---|
-| C1 | La lista de opciones no se abre sobre la elegida si no cabe | Ventanita propia que sobresalga | M |
-| C2 | Solo en Retro: el texto gris de la fila bajo el ratón o abierta queda en 4.18 (mínimo 4.5). Sobre una opción elegida ya se usa el color de texto normal, en todos los colores | Aclarar un poco el gris de Retro (148, 159, 175 da 4.63) | S |
-| C3 | El botón principal con el ratón encima baja a 4.18 en Retro, Oscuro y Claro, porque se aclara | Aclararlo menos, u oscurecerlo | S |
-| C4 | Los bordes de los campos de texto casi no se ven: de 1.42 a 1.53 (se recomienda 3) | Borde algo más claro solo en los campos | S |
+| C1 ✓ | La lista de opciones no se abre sobre la elegida si no cabe | Ventanita propia que sobresalga | M |
+| C2 ✓ | Solo en Retro: el texto gris de la fila bajo el ratón o abierta queda en 4.18 (mínimo 4.5). Sobre una opción elegida ya se usa el color de texto normal, en todos los colores | Aclarar un poco el gris de Retro (148, 159, 175 da 4.63) | S |
+| C3 ✓ | El botón principal con el ratón encima baja a 4.18 en Retro, Oscuro y Claro, porque se aclara | Aclararlo menos, u oscurecerlo | S |
+| C4 ✓ | Los bordes de los campos de texto casi no se ven: de 1.42 a 1.53 (se recomienda 3) | Borde algo más claro solo en los campos | S |
 | C5 | No se mira el [contraste alto de Windows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-highcontrastw) | Detectarlo y usar una paleta para ese caso | M |
-| C6 | Textos: se mezclan «mouse» y «ratón», y con varias carpetas un aviso sigue diciendo «esta carpeta» | Una sola palabra, y el aviso en plural | S |
+| C6 ✓ | Textos: se mezclan «mouse» y «ratón», y con varias carpetas un aviso sigue diciendo «esta carpeta» | Una sola palabra, y el aviso en plural | S |
 
 ### 6.2 Limpiar (no se nota al usarla)
 
@@ -220,8 +220,8 @@ Propuestas, nada decidido. Esfuerzo: S (poco), M (medio), L (mucho).
 
 | # | Idea | Referencia | Esf. |
 |---|---|---|---|
-| A2 | Pantallas vacías con icono, una frase y un botón | GNOME HIG | S |
-| A4 | Cancelar una copia en marcha. Toca el motor, no solo la UI | COSMIC Files, UniGetUI | L |
+| A2 ✓ | Pantallas vacías con icono, una frase y un botón | GNOME HIG | S |
+| A4 ✓ | Cancelar una copia en marcha. Toca el motor, no solo la UI | COSMIC Files, UniGetUI | L |
 | A5 | Pasar de egui 0.29 a la versión actual: mejores menús y lectores de pantalla. Obliga a revisar toda la UI | Historial de egui | L |
 
 ### 6.4 Animaciones
@@ -230,8 +230,8 @@ Todas dentro de «Efectos», para que obedezcan a Windows y a sus ajustes.
 
 | # | Idea | Referencia | Esf. |
 |---|---|---|---|
-| N1 | Bordes que se desvanecen al desplazarse, para ver que hay más | egui 0.34 | S |
-| N3 | Una fila que se quita se encoge y las demás suben | Motion | M |
+| N1 ✓ | Bordes que se desvanecen al desplazarse, para ver que hay más | egui 0.34 | S |
+| N3 ✓ | Una fila que se quita se encoge y las demás suben | Motion | M |
 
 No conviene: fondos animados, partículas ni desenfoques. Gastan batería y distraen en un
 programa que mueve archivos importantes.
@@ -250,10 +250,10 @@ programa que mueve archivos importantes.
 
 | # | Qué se repite | Arreglo | Esf. |
 |---|---|---|---|
-| R1 | «Abrir», en la fila de un enlace, hace lo mismo que «Ver» de «Archivos» en su detalle | Quitar «Abrir»: un botón en la fila significa que hay algo pendiente | S |
-| R2 | Al mover varias carpetas, el total sale en «Desde» y otra vez en el recuadro de la derecha | Dejarlo solo en «Desde» | S |
-| R3 | Si origen y destino están en el mismo disco, su espacio libre sale dos veces | Dejarlo solo en «Hacia» | S |
-| R4 | El tamaño de un enlace con respaldo sale tres veces: en la fila, en «Regresa 1.2 GB…» y en «Junction · 1.2 GB» | Quitarlo de la última línea y dejar solo el tipo | S |
+| R1 ✓ | «Abrir», en la fila de un enlace, hace lo mismo que «Ver» de «Archivos» en su detalle | Quitar «Abrir»: un botón en la fila significa que hay algo pendiente | S |
+| R2 ✓ | Al mover varias carpetas, el total sale en «Desde» y otra vez en el recuadro de la derecha | Dejarlo solo en «Desde» | S |
+| R3 ✓ | Si origen y destino están en el mismo disco, su espacio libre sale dos veces | Dejarlo solo en «Hacia» | S |
+| R4 ✓ | El tamaño de un enlace con respaldo sale tres veces: en la fila, en «Regresa 1.2 GB…» y en «Junction · 1.2 GB» | Quitarlo de la última línea y dejar solo el tipo | S |
 
 ### 6.7 Orden propuesto
 

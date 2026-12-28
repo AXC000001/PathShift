@@ -7,7 +7,7 @@ use eframe::egui::{self, vec2, Color32, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
 
 use super::create_link::{pick_folder, pick_folders};
-use super::theme;
+use super::{motion, theme};
 use crate::core::batch::{self, Item, Known, Master};
 use crate::core::i18n::t;
 use crate::core::preflight::{self, drive_label, same_path};
@@ -144,24 +144,28 @@ pub fn show(ui: &mut egui::Ui, st: &mut ListUi, items: &mut Vec<Item>, targets: 
         let ui = &mut wide;
         ui.spacing_mut().scroll = theme::thin_bar();
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().id_salt("folders").auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+        let out = egui::ScrollArea::vertical().id_salt("folders").auto_shrink([false, true]).max_height(room).show(ui, |ui| {
             ui.set_max_width(all.width());
             let mut offered = false;
             if let Some(known) = places.known.filter(|_| editable) {
                 offered = offers(ui, st, items, known, places.common, &mut edits);
             }
+            let key = |i: &Item| i.master.as_ref().map_or_else(|| egui::Id::new(&i.source), |m| egui::Id::new(("master", m.id)));
+            let keys: Vec<_> = items.iter().map(key).collect();
+            let mut lines = motion::leaving(ui.ctx(), "folders", 0, &keys);
             let mut drawn = Vec::new();
             let mut view = View { targets, rows, places, editable, edits: &mut edits };
             for n in 0..items.len() {
                 match items[n].master.clone() {
-                    None => view.item(ui, st, items, n),
+                    None => lines.row(ui, keys[n], |ui| view.item(ui, st, items, n)),
                     Some(m) if !drawn.contains(&m.id) => {
                         drawn.push(m.id);
-                        view.master(ui, st, items, &m);
+                        lines.row(ui, keys[n], |ui| view.master(ui, st, items, &m));
                     }
                     Some(_) => {}
                 }
             }
+            lines.end(ui);
             let loose: Vec<usize> = (0..items.len()).filter(|n| items[*n].master.is_none()).collect();
             if editable && places.known.is_some() && !offered && loose.len() > 1 {
                 theme::divider(ui);
@@ -172,6 +176,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ListUi, items: &mut Vec<Item>, targets: 
                 }
             }
         });
+        theme::fade_edges(ui, &out, all.width(), theme::colors().surface);
     }
     ui.allocate_space(vec2(all.width(), wide.min_rect().height()));
     // De atrás hacia delante: quitar una no cambia el número de las anteriores.
@@ -418,7 +423,7 @@ impl View<'_> {
                 let mut text = if m.fixed { m.name.clone() } else if m.name.is_empty() { String::new() } else { name.to_owned() };
                 let hint = t("Carpeta maestra", "Master folder");
                 let edit = egui::TextEdit::singleline(&mut text).hint_text(hint).vertical_align(egui::Align::Center).margin(vec2(10.0, 4.0));
-                if ui.add_sized([ui.available_width(), theme::ROW_H], edit).changed() {
+                if theme::field(ui, vec2(ui.available_width(), theme::ROW_H), edit).changed() {
                     self.edits.push(Edit::Master(Master { name: batch::clean_name(&text), fixed: true, ..m.clone() }));
                 }
             });
@@ -613,7 +618,7 @@ fn picker(ui: &mut egui::Ui, item: &mut Item, target: &Path, size: Option<u64>, 
             let mut name = item.name.clone().unwrap_or(own);
             let edit = egui::TextEdit::singleline(&mut name).hint_text(item.label()).vertical_align(egui::Align::Center).margin(vec2(10.0, 4.0));
             let tip = t("Solo cambia allí. Tus programas siguen usando el nombre de siempre.", "It only changes there. Your programs keep using the usual name.");
-            if ui.add_sized([ui.available_width(), theme::ROW_H], edit).on_hover_text(tip).changed() {
+            if theme::field(ui, vec2(ui.available_width(), theme::ROW_H), edit).on_hover_text(tip).changed() {
                 item.name = Some(batch::clean_name(&name));
             }
         });

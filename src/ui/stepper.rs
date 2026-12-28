@@ -1,9 +1,14 @@
 //! Selector con flechas: cambia de una en una, y al pulsar el nombre abre la lista
-//! con la opción elegida justo encima, las anteriores arriba y las siguientes abajo.
+//! con la opción elegida justo encima, las anteriores arriba y las siguientes abajo. Si para eso hay
+//! que salirse de la ventana, se sale (`popup`).
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icon;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use super::popup::{self, Popup};
 use super::{motion, theme};
 use crate::core::i18n::t;
 
@@ -102,13 +107,22 @@ fn option_text<T>(p: &egui::Painter, rect: Rect, option: &Choice<T>, color: Colo
     p.galley(egui::pos2(left + dots, rect.center().y - text.size().y / 2.0), text, color);
 }
 
-/// Dónde empieza la lista. Con la elegida (`at`) justo encima del nombre (`over`) si así cabe en `room`; si
+/// Dónde empezaría la lista con la elegida (`at`) justo encima del nombre (`over`).
+fn top_over(at: usize, over: Rect) -> f32 {
+    over.center().y - ROW_H * (at as f32 + 0.5) - LIST_PAD
+}
+
+fn list_size(over: Rect, count: usize) -> Vec2 {
+    Vec2::new(over.width(), ROW_H * count as f32 + 2.0 * LIST_PAD)
+}
+
+/// Dónde empieza la lista dentro de la ventana. Con la elegida (`at`) justo encima del nombre (`over`) si así cabe en `room`; si
 /// no, debajo de él, o arriba si tampoco. Si sobre el nombre no cabe ni una fila, siempre debajo: que
 /// cada opción salga en el mismo sitio se elija la que se elija. El orden no cambia nunca.
 fn list_top(at: usize, count: usize, over: Rect, room: Rect) -> f32 {
     const AWAY: f32 = 4.0;
     let height = ROW_H * count as f32 + 2.0 * LIST_PAD;
-    let with = |at: usize| over.center().y - ROW_H * (at as f32 + 0.5) - LIST_PAD;
+    let with = |at: usize| top_over(at, over);
     let some_above = count < 2 || with(1) >= room.top();
     if some_above && with(at) >= room.top() && with(at) + height <= room.bottom() {
         with(at)
@@ -117,6 +131,101 @@ fn list_top(at: usize, count: usize, over: Rect, room: Rect) -> f32 {
     } else {
         over.top() - AWAY - height
     }
+}
+
+/// Las filas de la lista, dentro de `rect`. `lit`: la señalada con el teclado. Devuelve la pulsada.
+fn rows<T>(ui: &egui::Ui, id: egui::Id, rect: Rect, at: usize, lit: Option<usize>, options: &[Choice<T>], mut each: impl FnMut(usize, &egui::Response)) -> Option<usize> {
+    let c = theme::colors();
+    let mut picked = None;
+    for (i, option) in options.iter().enumerate() {
+        let row = Rect::from_min_size(rect.min + Vec2::new(LIST_PAD, LIST_PAD + ROW_H * i as f32), Vec2::new(rect.width() - 2.0 * LIST_PAD, ROW_H));
+        let r = ui.interact(row, id.with(i), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, i == at, &option.name));
+        each(i, &r);
+        let pointed = r.has_focus() || lit == Some(i);
+        let fill = if i == at {
+            c.selected
+        } else if r.hovered() || pointed {
+            c.control_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        let edge = if i == at { c.accent } else if pointed { c.teal } else { Color32::TRANSPARENT };
+        ui.painter().rect(row.shrink(1.0), theme::RADIUS, fill, Stroke::new(1.0_f32, edge));
+        option_text(ui.painter(), row, option, c.text);
+        if r.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// La opción que empieza por la letra o el número que se acaba de escribir: la siguiente a `from`, dando la vuelta.
+/// Sin mirar mayúsculas ni acentos.
+fn typed<T>(ctx: &egui::Context, from: usize, options: &[Choice<T>]) -> Option<usize> {
+    let first = |text: &str| super::help::plain(text).chars().find(|c| c.is_alphanumeric());
+    let wanted = ctx.input(|i| i.events.iter().rev().find_map(|e| if let egui::Event::Text(s) = e { first(s) } else { None }))?;
+    (1..=options.len()).map(|n| (from + n) % options.len()).find(|i| first(&options[*i].name) == Some(wanted))
+}
+
+/// La lista, cuando se sale de la ventana.
+#[derive(Clone)]
+struct Outside {
+    popup: Popup,
+    /// La señalada, con el ratón o con las flechas del teclado.
+    lit: Arc<AtomicUsize>,
+    /// La pulsada, o `NONE`.
+    picked: Arc<AtomicUsize>,
+}
+
+const NONE: usize = usize::MAX;
+
+/// La lista en su propia ventana. El teclado lo sigue recibiendo la principal. `None`: no se pudo abrir.
+/// Si no, la opción elegida y si hay que cerrarla.
+fn outside<T>(ui: &egui::Ui, resp: &egui::Response, over: Rect, at: usize, options: &[Choice<T>], opening: bool, out: &Outside) -> Option<(Option<usize>, bool)> {
+    let ctx = ui.ctx();
+    let id = resp.id.with("window");
+    if opening {
+        resp.request_focus();
+    }
+    // Que las flechas y Tab no se lleven el foco a otro control.
+    let keep = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+    ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, keep));
+    let pressed = |key| ctx.input(|i| i.key_pressed(key));
+    let lit = out.lit.load(Ordering::Relaxed).min(options.len() - 1);
+    let step = usize::from(pressed(egui::Key::ArrowDown)) as isize - usize::from(pressed(egui::Key::ArrowUp)) as isize;
+    let next = typed(ctx, lit, options).unwrap_or_else(|| lit.saturating_add_signed(step).min(options.len() - 1));
+    let window = egui::ViewportId(id);
+    if next != lit {
+        out.lit.store(next, Ordering::Relaxed);
+        ctx.request_repaint_of(window);
+    }
+    let enter = !opening && (pressed(egui::Key::Enter) || pressed(egui::Key::Space));
+    let picked = Some(out.picked.load(Ordering::Relaxed)).filter(|i| *i < options.len()).or(enter.then_some(next));
+    let list = Rect::from_min_size(egui::pos2(over.left(), top_over(at, over)), list_size(over, options.len()));
+    let away = ctx.input(|i| i.pointer.any_pressed()) && !resp.contains_pointer();
+    let leave = !opening && (resp.clicked() || away || pressed(egui::Key::Escape) || pressed(egui::Key::Tab) || out.popup.stale(ctx, list));
+    if picked.is_some() || leave {
+        return Some((picked, true));
+    }
+    let names: Vec<_> = options.iter().map(|o| Choice { value: (), name: o.name.clone(), sample: o.sample }).collect();
+    let (lit, chosen) = (out.lit.clone(), out.picked.clone());
+    let shown = out.popup.show(ctx, id, list.size(), move |ui| {
+        let play = theme::ease(ui, id.with("shown"), true, 0.12);
+        ui.multiply_opacity(play);
+        let moved = ui.input(|i| i.pointer.is_moving());
+        let pressed = rows(ui, id, ui.max_rect(), at, Some(lit.load(Ordering::Relaxed)), &names, |i, r| {
+            // El ratón quieto no le quita el sitio a las flechas del teclado.
+            if r.hovered() && moved {
+                lit.store(i, Ordering::Relaxed);
+            }
+        });
+        if let Some(i) = pressed {
+            chosen.store(i, Ordering::Relaxed);
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+    });
+    shown.then_some((None, false))
 }
 
 /// La lista, mientras esté abierta. Devuelve la opción pulsada.
@@ -129,38 +238,43 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
     if !resp.clicked() && !was_open {
         return None;
     }
-    let c = theme::colors();
-    let mut picked = None;
     let room = theme::room(ctx);
     let top = list_top(at, options.len(), over, room);
-    let size = Vec2::new(over.width(), ROW_H * options.len() as f32 + 2.0 * LIST_PAD);
+    let size = list_size(over, options.len());
+    let out_id = id.with("outside");
+    if !was_open {
+        // Si dentro no puede salir sobre el nombre, fuera sí, siempre que quepa en la pantalla.
+        let wanted = Rect::from_min_size(egui::pos2(over.left(), top_over(at, over)), size);
+        let place = (top != wanted.top()).then(|| popup::place(ctx, wanted)).flatten();
+        let new = place.map(|p| Outside { popup: Popup::new(p), lit: Arc::new(AtomicUsize::new(at)), picked: Arc::new(AtomicUsize::new(NONE)) });
+        ctx.data_mut(|d| d.insert_temp(out_id, new));
+    }
+    if let Some(out) = ctx.data(|d| d.get_temp::<Option<Outside>>(out_id)).flatten() {
+        if let Some((picked, close)) = outside(ui, resp, over, at, options, !was_open, &out) {
+            ctx.data_mut(|d| if close { d.remove::<u64>(id) } else { d.insert_temp(id, now) });
+            return picked;
+        }
+        // Windows no la abrió: sigue por dentro.
+        ctx.data_mut(|d| d.insert_temp(out_id, None::<Outside>));
+    }
+    if was_open {
+        let from = ctx.memory(|m| (0..options.len()).find(|i| m.has_focus(id.with(i)))).unwrap_or(at);
+        if let Some(i) = typed(ctx, from, options) {
+            ctx.memory_mut(|m| m.request_focus(id.with(i)));
+        }
+    }
+    let mut picked = None;
     // Solo si la ventana es diminuta se corre algo más.
     let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain_to(room).show(ctx, |ui| {
         // El hueco permitido también recorta: sin esto se comería el borde de la lista.
         ui.set_clip_rect(ctx.screen_rect());
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect(rect, theme::CARD_RADIUS, c.control, Stroke::new(1.0_f32, theme::mix(c.border, c.text_weak, 0.4)));
-        for (i, option) in options.iter().enumerate() {
-            let row = Rect::from_min_size(rect.min + Vec2::new(LIST_PAD, LIST_PAD + ROW_H * i as f32), Vec2::new(rect.width() - 2.0 * LIST_PAD, ROW_H));
-            let r = ui.interact(row, id.with(i), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, i == at, &option.name));
+        ui.painter().rect(rect, theme::CARD_RADIUS, theme::colors().control, Stroke::new(1.0_f32, theme::list_edge()));
+        picked = rows(ui, id, rect, at, None, options, |i, r| {
             if !was_open && i == at {
                 r.request_focus();
             }
-            let fill = if i == at {
-                c.selected
-            } else if r.hovered() || r.has_focus() {
-                c.control_hover
-            } else {
-                Color32::TRANSPARENT
-            };
-            let edge = if i == at { c.accent } else if r.has_focus() { c.teal } else { Color32::TRANSPARENT };
-            ui.painter().rect(row.shrink(1.0), theme::RADIUS, fill, Stroke::new(1.0_f32, edge));
-            option_text(ui.painter(), row, option, c.text);
-            if r.clicked() {
-                picked = Some(i);
-            }
-        }
+        });
     });
     let leave = was_open && (resp.clicked() || area.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
     motion::window(ctx, id, area.response.layer_id, area.response.rect, picked.is_some() || leave);
@@ -309,6 +423,30 @@ mod tests {
             b.click(center + Vec2::new(0.0, rows * ROW_H));
             assert_eq!(b.value, expect);
         }
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_next_option_that_starts_with_it() {
+        let names = ["Más reciente", "Nombre", "Tamaño", "Más antiguo", "Ámbar", "50 %"];
+        let options: Vec<_> = names.iter().enumerate().map(|(i, n)| Choice::new(i, (*n).to_owned())).collect();
+        let ctx = egui::Context::default();
+        let go = |from: usize, key: &str| {
+            let mut to = None;
+            let events = vec![Event::Text(key.into())];
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| to = typed(ctx, from, &options));
+            to
+        };
+        assert_eq!((go(0, "t"), go(0, "m"), go(3, "M")), (Some(2), Some(3), Some(0)));
+        assert_eq!((go(0, "a"), go(4, "5"), go(1, "z"), go(1, " ")), (Some(4), Some(5), None, None));
+        // En la lista de verdad: letra e Intro. Todas empiezan igual, así que pasa a la siguiente.
+        let mut b = Bench::new(2);
+        b.click(b.place.center());
+        b.frame(vec![Event::Text("o".into())], true);
+        assert_eq!((b.value, b.open()), (2, true), "solo señala");
+        let enter = |pressed| Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        b.frame(vec![enter(true)], true);
+        b.frame(vec![enter(false)], true);
+        assert_eq!(b.value, 3);
     }
 
     #[test]

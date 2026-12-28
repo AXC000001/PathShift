@@ -70,7 +70,9 @@ pub fn show<S, R, A: Copy>(
         all.with_max_y((all.bottom() - known.strip - theme::GAP).max(all.top()))
     };
     let out = theme::inside(ui, place, egui::Layout::top_down(egui::Align::Min), |ui| {
-        egui::ScrollArea::vertical().id_salt("choices").auto_shrink([false, true]).max_height(place.height()).show(ui, |ui| left(ui, st))
+        let out = egui::ScrollArea::vertical().id_salt("choices").auto_shrink([false, true]).max_height(place.height()).show(ui, |ui| left(ui, st));
+        theme::fade_edges(ui, &out, place.width(), theme::colors().bg);
+        out
     });
     let result = out.inner;
     let hidden = (out.content_size.y - place.height()).max(0.0);

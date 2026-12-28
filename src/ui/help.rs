@@ -113,7 +113,7 @@ impl Entry {
 }
 
 /// Sin mayúsculas ni acentos, para buscar.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| match c {
@@ -154,7 +154,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut HelpState) {
     theme::card(ui, None, |ui| {
         let hint = t("Busca una pregunta o pega aquí un error", "Search for a question or paste an error here");
         let field = egui::TextEdit::singleline(&mut st.search).hint_text(hint).vertical_align(egui::Align::Center).margin(egui::vec2(12.0, 0.0));
-        ui.add_sized([ui.available_width(), theme::CONTROL_H], field);
+        theme::field(ui, egui::vec2(ui.available_width(), theme::CONTROL_H), field);
     });
     ui.add_space(theme::GAP);
     if !st.search.trim().is_empty() {
@@ -234,7 +234,9 @@ mod tests {
         "Apartar el original", "Poner el enlace ({})", "Comprobar el enlace", "Si falla, todo vuelve a su lugar.", "Borrar el original", "Para siempre, sin Papelera.",
         "Mandar el original a la Papelera", "Al vaciarla recuperas el espacio.", "Dejar el original de respaldo", "Hasta que pulses «Liberar».", "Mover con PathShift", "español",
         // El consejo de siempre antes de copiar.
-        "Cierra la aplicación que usa",
+        "Cierra la aplicación que usa", "Cierra las aplicaciones que usan",
+        // Lo que se pidió, no un fallo.
+        "Cancelada. No se movió nada.", "cancelada",
         // Interfaz: cuentas y un botón apagado.
         "Desactivado: no se pudo abrir", "{bad} con problemas", "1 con problemas",
     ];

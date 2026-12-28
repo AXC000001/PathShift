@@ -736,8 +736,8 @@ fn sample_window(ui: &egui::Ui, rect: egui::Rect) {
 fn fx_text(fx: Fx) -> (&'static str, &'static str, &'static str) {
     match fx {
         Fx::Base => (icon::ARROWS_OUT_LINE_VERTICAL, t("Deslizar y desplegar", "Slide and unfold"), t("Lo elegido, las filas que se abren y los pasos", "The selection, rows that open, and the steps")),
-        Fx::Scroll => (icon::MOUSE_SCROLL, t("Desplazamiento suave", "Smooth scrolling"), t("La rueda del ratón desliza la página sin saltos", "The mouse wheel glides the page without jumps")),
-        Fx::Light => (icon::SUN, t("Luz bajo el ratón", "Light under the mouse"), t("Un brillo tenue en los recuadros grandes", "A faint glow in the big boxes")),
+        Fx::Scroll => (icon::MOUSE_SCROLL, t("Desplazamiento suave", "Smooth scrolling"), t("La rueda del mouse desliza la página sin saltos", "The mouse wheel glides the page without jumps")),
+        Fx::Light => (icon::SUN, t("Luz bajo el mouse", "Light under the mouse"), t("Un brillo tenue en los recuadros grandes", "A faint glow in the big boxes")),
         Fx::Wave => (icon::WAVES, t("Onda al pulsar", "Ripple when pressing"), t("Sale de donde pulsas", "It starts where you press")),
         Fx::Bounce => (icon::BASKETBALL, t("Rebote", "Bounce"), t("Lo que pulsas se hunde un poco y vuelve", "What you press sinks a little and comes back")),
         Fx::Window => (icon::APP_WINDOW, t("Zoom de ventanas", "Window zoom"), t("Las preguntas y las listas crecen al abrirse", "Questions and lists grow as they open")),

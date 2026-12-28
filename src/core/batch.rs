@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use super::journal::{Journal, Operation, Stage};
+use super::copier::Cancel;
 use super::mover::{self, MoveError};
 use super::preflight::{self, is_inside, same_path, with_suffix, Options, Plan};
 use super::i18n::t;
@@ -297,6 +298,8 @@ pub struct Watch {
     pub copied: AtomicU64,
     /// Parar al terminar la carpeta en curso.
     pub stop: AtomicBool,
+    /// Cortar la que se está copiando. Las demás se quedan en su sitio.
+    pub cancel: Cancel,
 }
 
 /// Mueve las carpetas una por una. Si una falla vuelve a su sitio y se sigue con la próxima.
@@ -331,7 +334,8 @@ pub fn run(
         remember(&trips[n..]);
         event(Event::Start(n));
         watch.copied.store(before, Ordering::Relaxed);
-        let done = mover::execute(&trip.source, &trip.dest, kind, opts, &mut lock(journal), &watch.copied, &|stage| {
+        watch.cancel.reset();
+        let done = mover::execute(&trip.source, &trip.dest, kind, opts, &mut lock(journal), &watch.copied, &watch.cancel, &|stage| {
             step(Some(stage));
             Ok(())
         });
@@ -351,7 +355,11 @@ pub fn run(
             (op, released.err().map(|e| e.to_string()))
         });
         before += sizes.get(n).copied().unwrap_or(0);
+        let cancelled = watch.cancel.asked();
         event(Event::Done(n, done));
+        if cancelled {
+            break;
+        }
     }
     remember(&[]);
 }
@@ -569,6 +577,24 @@ mod tests {
         let event = |e| if matches!(e, Event::Start(_)) { watch.stop.store(true, Ordering::Relaxed) };
         run(&trips, &[], LinkKind::Junction, Options::default(), &journal, &watch, None, &|_| {}, &event);
         assert!(safe_fs::is_link(&trips[0].source).unwrap() && !safe_fs::is_link(&trips[1].source).unwrap());
+    }
+
+    #[test]
+    fn cancelling_one_leaves_it_and_the_rest_in_place() {
+        let tmp = TempDir::new();
+        let trips = ["uno", "dos", "tres"].map(|n| Trip { source: make(&tmp, n), dest: tmp.path().join("sitio").join(n), master: false });
+        let (journal, file) = (Mutex::new(Journal::open(tmp.path().join("journal.json")).unwrap()), tmp.path().join(PENDING));
+        let (watch, at, ends) = (Watch::default(), std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let event = |e| match e {
+            Event::Start(n) => at.set(n),
+            Event::Done(n, end) => ends.borrow_mut().push((n, matches!(end, Err(MoveError::Cancelled)))),
+        };
+        // Están en el mismo disco, donde no se copia: se pide al empezar.
+        let step = |s: Option<Stage>| if at.get() == 1 && s == Some(Stage::CreatingParent) { assert!(watch.cancel.ask()) };
+        run(&trips, &[], LinkKind::Junction, Options::default(), &journal, &watch, Some(&file), &step, &event);
+        assert_eq!(ends.into_inner(), [(0, false), (1, true)]);
+        assert_eq!(trips.each_ref().map(|t| safe_fs::is_link(&t.source).unwrap()), [true, false, false]);
+        assert!(take_pending(&file).is_none(), "no se quedó a medias: se quiso así");
     }
 
     #[test]

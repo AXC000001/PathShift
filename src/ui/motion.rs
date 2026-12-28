@@ -114,23 +114,133 @@ fn still_there(ctx: &Context, pass: u64) -> bool {
     ctx.cumulative_pass_nr() <= pass + 1
 }
 
+/// Lo que falta para llegar y a qué velocidad (por `seconds` completos) en el momento `t` (0.0 a 1.0). `gap`: lo que
+/// faltaba al salir; `push`: lo que ya empujaba entonces.
+fn way(t: f32, gap: f32, push: f32, back: f32) -> (f32, f32) {
+    if t >= 1.0 {
+        return (0.0, 0.0);
+    }
+    let u = t - 1.0;
+    let slope = 3.0 * (back + 1.0) * u * u + 2.0 * back * u;
+    (gap * (1.0 - curve(t, back)) + push * t * u * u, push * (1.0 - t) * (1.0 - 3.0 * t) - gap * slope)
+}
+
+/// Lo que hay que empujar para salir a la velocidad `speed` que ya se llevaba: así, si se cambia de idea a medio
+/// camino, se desvía sin tirón. Quieto sale como siempre. Nunca tan rápido que se pase de largo.
+fn push(gap: f32, speed: f32, back: f32) -> f32 {
+    if speed == 0.0 {
+        return 0.0;
+    }
+    let most = (3.0 + back) * gap.abs();
+    let speed = if speed * gap < 0.0 { speed.clamp(-most, most) } else { speed };
+    speed + (3.0 + back) * gap
+}
+
+/// Desde cuándo cuenta un movimiento nuevo: si ya se movía, desde lo último que se vio (`seen`), para no quedarse
+/// quieto un fotograma.
+fn since(ctx: &Context, moving: bool, seen: f64) -> f64 {
+    if moving { seen } else { now(ctx) }
+}
+
+/// De 0.0 a 1.0 cuando `on`, arrancando y frenando suave. Si se arrepiente a medias, frena y da la vuelta.
+pub fn soft(ctx: &Context, id: Id, on: bool, seconds: f32) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Soft {
+        on: bool,
+        gap: f32,
+        /// Con qué velocidad salió, y la de ahora, por segundo.
+        start: f32,
+        speed: f32,
+        at: f64,
+        seconds: f32,
+        shown: f32,
+        seen: f64,
+    }
+    let id = id.with("soft");
+    let end = if on { 1.0 } else { 0.0 };
+    let rest = Soft { on, gap: 0.0, start: 0.0, speed: 0.0, at: f64::MIN, seconds: 0.0, shown: end, seen: now(ctx) };
+    let mut s = ctx.data(|d| d.get_temp::<Soft>(id)).unwrap_or(rest);
+    if s.on != on {
+        let gap = s.shown - end;
+        // Lo que queda más cerca tarda menos.
+        let seconds = seconds * (0.5 + 0.5 * gap.abs());
+        let most = 3.0 * gap.abs();
+        let start = s.speed * seconds;
+        let start = if start * gap < 0.0 { start.clamp(-most, most) } else { start };
+        s = Soft { on, gap, start, at: since(ctx, s.speed != 0.0, s.seen), seconds, ..s };
+    }
+    let t = if seconds <= 0.0 { 1.0 } else { part(ctx, s.at, s.seconds) };
+    if t >= 1.0 {
+        s = rest;
+    } else {
+        let u = 1.0 - t;
+        s.shown = (end + s.gap * (1.0 + 2.0 * t) * u * u + s.start * t * u * u).clamp(0.0, 1.0);
+        s.speed = (s.start * u * (1.0 - 3.0 * t) - 6.0 * s.gap * t * u) / s.seconds;
+    }
+    s.seen = now(ctx);
+    ctx.data_mut(|d| d.insert_temp(id, s));
+    s.shown
+}
+
+/// La parte hecha de un trabajo (0.0 a 1.0), que llega a saltos, avanzando sin ellos. Nunca enseña más de lo
+/// que va: `target` es el tope. Si baja, es otro trabajo y se pone ahí.
+pub fn flow(ctx: &Context, id: Id, target: f32) -> f32 {
+    /// Cuánto tira el muelle. Se queda unas dos décimas por detrás.
+    const RATE: f32 = 10.0;
+    #[derive(Clone, Copy)]
+    struct Flow {
+        shown: f32,
+        speed: f32,
+        at: f64,
+        pass: u64,
+    }
+    let (time, pass) = (now(ctx), ctx.cumulative_pass_nr());
+    let hidden = ctx.input(|i| i.viewport().minimized == Some(true));
+    let known = ctx.data(|d| d.get_temp::<Flow>(id)).filter(|f| still_there(ctx, f.pass) && f.shown <= target);
+    let there = Flow { shown: target, speed: 0.0, at: time, pass };
+    let f = match (known, of(ctx, Fx::Base)) {
+        (Some(f), Some(play)) if !hidden => {
+            let (dt, rate) = ((time - f.at) as f32, RATE / play.pace.max(0.1));
+            let left = target - f.shown;
+            let pull = rate * left - f.speed;
+            let fade = (-rate * dt).exp();
+            let next = (left + pull * dt) * fade;
+            if next < 0.0005 {
+                there
+            } else {
+                ctx.request_repaint();
+                Flow { shown: target - next, speed: (f.speed + rate * pull * dt) * fade, at: time, pass }
+            }
+        }
+        _ => there,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, f));
+    f.shown
+}
+
 /// Un número que va hacia `target`, pasándose un poco si `back`.
 pub fn follow(ctx: &Context, id: Id, target: f32, seconds: f32, back: f32) -> f32 {
     #[derive(Clone, Copy)]
     struct Follow {
-        from: f32,
         to: f32,
+        gap: f32,
+        push: f32,
         at: f64,
         back: f32,
         shown: f32,
+        /// Por segundo.
+        speed: f32,
+        seen: f64,
     }
     let time = now(ctx);
-    let rest = Follow { from: target, to: target, at: f64::MIN, back, shown: target };
+    let rest = Follow { to: target, gap: 0.0, push: 0.0, at: f64::MIN, back, shown: target, speed: 0.0, seen: time };
     let mut f = ctx.data(|d| d.get_temp::<Follow>(id)).unwrap_or(rest);
     if f.to != target {
-        f = Follow { from: f.shown, to: target, at: time, back, shown: f.shown };
+        let gap = f.shown - target;
+        f = Follow { to: target, gap, push: push(gap, f.speed * seconds, back), at: since(ctx, f.speed != 0.0, f.seen), back, ..f };
     }
-    f.shown = f.from + (f.to - f.from) * curve(part(ctx, f.at, seconds), f.back);
+    let (left, speed) = way(part(ctx, f.at, seconds), f.gap, f.push, f.back);
+    (f.shown, f.speed, f.seen) = (f.to + left, speed / seconds.max(1e-3), time);
     ctx.data_mut(|d| d.insert_temp(id, f));
     f.shown
 }
@@ -149,20 +259,32 @@ pub fn glide(ctx: &Context, id: Id, which: impl Hash, target: Rect) -> Rect {
         shown: Rect,
         /// De dónde sale, medido desde `target`.
         off: [Vec2; 2],
+        push: [Vec2; 2],
+        /// Por segundo.
+        speed: [Vec2; 2],
+        seen: f64,
         at: f64,
         back: f32,
         pass: u64,
     }
-    let which = Id::new(which);
-    let rest = Glide { which, shown: target, off: [Vec2::ZERO; 2], at: f64::MIN, back: 0.0, pass: 0 };
+    let (which, seconds) = (Id::new(which), time(ctx, Fx::Base, 0.24));
+    let rest = Glide { which, shown: target, off: [Vec2::ZERO; 2], push: [Vec2::ZERO; 2], speed: [Vec2::ZERO; 2], seen: 0.0, at: f64::MIN, back: 0.0, pass: 0 };
     let known = ctx.data(|d| d.get_temp::<Glide>(id)).filter(|g| still_there(ctx, g.pass));
     let mut g = known.unwrap_or(rest);
     if g.which != which {
-        g = Glide { which, off: [g.shown.min - target.min, g.shown.max - target.max], at: now(ctx), back: back(ctx), ..g };
+        let (off, back) = ([g.shown.min - target.min, g.shown.max - target.max], back(ctx));
+        let of = |n: usize, d: usize| push(off[n][d], g.speed[n][d] * seconds, back);
+        let push = [0, 1].map(|n| Vec2::new(of(n, 0), of(n, 1)));
+        g = Glide { which, off, push, at: since(ctx, g.speed != [Vec2::ZERO; 2], g.seen), back, ..g };
     }
-    let left = 1.0 - curve(part(ctx, g.at, time(ctx, Fx::Base, 0.24)), g.back);
-    g.shown = Rect::from_min_max(target.min + g.off[0] * left, target.max + g.off[1] * left);
-    g.pass = ctx.cumulative_pass_nr();
+    let t = part(ctx, g.at, seconds);
+    let mut left = [Vec2::ZERO; 2];
+    for (n, d) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let (far, speed) = way(t, g.off[n][d], g.push[n][d], g.back);
+        (left[n][d], g.speed[n][d]) = (far, speed / seconds.max(1e-3));
+    }
+    g.shown = Rect::from_min_max(target.min + left[0], target.max + left[1]);
+    (g.pass, g.seen) = (ctx.cumulative_pass_nr(), now(ctx));
     ctx.data_mut(|d| d.insert_temp(id, g));
     g.shown
 }
@@ -534,7 +656,7 @@ impl egui::Widget for Button {
         let button = if self.flat {
             self.inner
         } else {
-            let fill = self.fill.map_or_else(|| theme::mix(c.control, c.control_hover, lit), |f| theme::mix(f, Color32::WHITE, 0.12 * lit));
+            let fill = self.fill.map_or_else(|| theme::mix(c.control, c.control_hover, lit), |f| c.pointed(f, lit));
             self.inner.fill(fill)
         };
         let from = mark(ui);
@@ -680,6 +802,140 @@ fn ghosts(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(id, all));
 }
 
+// ---------------------------------------------------------------- filas que se quitan
+
+/// Una fila tal como se vio la última vez.
+#[derive(Clone)]
+struct Line {
+    key: Id,
+    rect: Rect,
+    shapes: Arc<Vec<egui::epaint::ClippedShape>>,
+}
+
+/// Una que ya no está: su hueco se encoge donde estaba.
+#[derive(Clone)]
+struct Left {
+    line: Line,
+    /// La que tenía encima.
+    after: Option<Id>,
+    at: f64,
+}
+
+#[derive(Clone)]
+struct Lines {
+    epoch: Id,
+    pass: u64,
+    lines: Vec<Line>,
+    left: Vec<Left>,
+}
+
+/// Una lista cuyas filas, al quitarlas, se encogen mientras las demás suben.
+pub struct Leaving {
+    id: Id,
+    /// `None`: sin animaciones.
+    now: Option<Lines>,
+    last: Option<Id>,
+}
+
+/// Empieza a dibujar la lista `id`, que ahora tiene `keys`. `epoch`: si cambia (otro filtro, otro orden),
+/// lo que falta no se quitó, y no se anima.
+pub fn leaving(ctx: &Context, id: impl Hash, epoch: impl Hash, keys: &[Id]) -> Leaving {
+    let (id, epoch) = (Id::new(("leaving", id)), Id::new(epoch));
+    if of(ctx, Fx::Base).is_none() {
+        ctx.data_mut(|d| d.remove::<Lines>(id));
+        return Leaving { id, now: None, last: None };
+    }
+    let before = ctx.data(|d| d.get_temp::<Lines>(id)).filter(|k| k.epoch == epoch && still_there(ctx, k.pass));
+    let mut left = Vec::new();
+    if let Some(before) = before {
+        left = before.left;
+        // Si volvió, ya no se está yendo.
+        left.retain(|l| !keys.contains(&l.line.key));
+        let at = now(ctx);
+        let mut after = None;
+        for line in before.lines {
+            if keys.contains(&line.key) {
+                after = Some(line.key);
+            } else {
+                left.push(Left { line, after, at });
+            }
+        }
+        // Si se va también la de encima, sube al principio.
+        for l in &mut left {
+            l.after = l.after.filter(|a| keys.contains(a));
+        }
+    }
+    Leaving { id, now: Some(Lines { epoch, pass: ctx.cumulative_pass_nr(), lines: Vec::new(), left }), last: None }
+}
+
+/// La lista `id` no se dibuja en este fotograma, pero sigue siendo la misma (p. ej. se está trabajando).
+pub fn keep_lines(ctx: &Context, id: impl Hash) {
+    let (id, pass) = (Id::new(("leaving", id)), ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| {
+        if let Some(mut lines) = d.get_temp::<Lines>(id) {
+            lines.pass = pass;
+            d.insert_temp(id, lines);
+        }
+    });
+}
+
+impl Leaving {
+    /// Dibuja una fila y, antes, lo que quede de las que había encima.
+    pub fn row<R>(&mut self, ui: &mut egui::Ui, key: Id, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        self.shrink(ui);
+        let (from, top) = (mark(ui), ui.cursor().top());
+        let out = add(ui);
+        self.last = Some(key);
+        if let Some(now) = &mut self.now {
+            let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=(ui.cursor().top() - ui.spacing().item_spacing.y).max(top));
+            // De lo que no se ve basta con el alto.
+            let seen = rect.intersects(ui.clip_rect());
+            let shapes = ui.ctx().graphics(|g| g.get(ui.layer_id()).filter(|_| seen).map(|l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
+            now.lines.push(Line { key, rect, shapes: Arc::new(shapes.unwrap_or_default()) });
+        }
+        out
+    }
+
+    /// Las que se están yendo justo aquí.
+    fn shrink(&mut self, ui: &mut egui::Ui) {
+        let Some(now) = &mut self.now else { return };
+        let pace = time(ui.ctx(), Fx::Base, 0.22);
+        let last = self.last;
+        now.left.retain(|l| {
+            if l.after != last {
+                return true;
+            }
+            let gone = curve(part(ui.ctx(), l.at, pace), 0.0);
+            if gone >= 1.0 {
+                return false;
+            }
+            let at = ui.cursor().min;
+            let gap = ui.spacing().item_spacing.y * gone;
+            let height = l.line.rect.height() * (1.0 - gone);
+            let area = Rect::from_min_size(at, Vec2::new(l.line.rect.width(), height));
+            let how = TSTransform::from_translation(at - l.line.rect.min);
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(1.0 - gone);
+            for s in l.line.shapes.iter() {
+                let mut shape = s.shape.clone();
+                shape.transform(how);
+                painter.set_clip_rect((how * s.clip_rect).intersect(area.expand2(Vec2::new(2.0, 0.0))).intersect(ui.clip_rect()));
+                painter.add(shape);
+            }
+            ui.allocate_space(Vec2::new(area.width(), (height - gap).max(0.0)));
+            true
+        });
+    }
+
+    /// Tras la última fila.
+    pub fn end(mut self, ui: &mut egui::Ui) {
+        self.shrink(ui);
+        if let Some(now) = self.now {
+            ui.data_mut(|d| d.insert_temp(self.id, now));
+        }
+    }
+}
+
 // ---------------------------------------------------------------- tamaño de la interfaz
 
 /// El tamaño de antes frente al de ahora, y cuándo cambió. El tamaño cambia de una vez (cada uno
@@ -759,6 +1015,45 @@ pub mod tests {
         assert!(Fx::ALL.iter().all(|fx| of(&ctx, *fx).is_some()));
     }
 
+    /// Dónde sale la fila 3 en cada fotograma, de 0,05 s, tras quitar la 1 y la 2.
+    fn after_removing(ctx: &Context) -> Vec<f32> {
+        let mut out = Vec::new();
+        for n in 0..12 {
+            let keys: Vec<u8> = if n < 2 { vec![0, 1, 2, 3] } else { vec![0, 3] };
+            at(ctx, 1.0 + n as f64 * 0.05, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let mut rows = leaving(ctx, "prueba", 0, &keys.iter().map(Id::new).collect::<Vec<_>>());
+                    for k in &keys {
+                        rows.row(ui, Id::new(k), |ui| {
+                            let r = ui.allocate_space(Vec2::new(100.0, 36.0)).1;
+                            ui.painter().rect_filled(r, 0.0, Color32::WHITE);
+                            if *k == 3 {
+                                out.push(r.top());
+                            }
+                        });
+                    }
+                    rows.end(ui);
+                });
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn a_removed_row_shrinks_and_the_others_go_up() {
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, true);
+        let tops = after_removing(&ctx);
+        assert_eq!((tops[1], tops[2]), (120.0, 120.0), "no salta: {tops:?}");
+        assert!(tops[2..].windows(2).all(|w| w[1] <= w[0]) && tops[3] < 119.0 && tops[3] > 41.0, "{tops:?}");
+        assert_eq!(*tops.last().unwrap(), 40.0, "sin dejar hueco");
+        // Sin animaciones, de una vez.
+        let ctx = Context::default();
+        pretend(&ctx, Preset::Balanced, false);
+        assert_eq!(after_removing(&ctx)[2], 40.0);
+    }
+
     /// Lo que avanza la página en cada fotograma tras un giro de rueda.
     fn wheel_steps(ctx: &Context, frames: usize, more: impl Fn(usize) -> Vec<egui::Event>) -> Vec<f32> {
         (0..frames).map(|n| {
@@ -817,6 +1112,61 @@ pub mod tests {
             assert_eq!(most > 1.001, back > 0.0, "{back}: {most}");
             assert!(most < 1.12);
         }
+    }
+
+    /// Lo que se ve cada centésima de segundo. `target`: a dónde va en cada una.
+    fn trail(preset: Preset, windows: bool, count: usize, mut show: impl FnMut(&Context, usize) -> f32) -> Vec<f32> {
+        let ctx = Context::default();
+        pretend(&ctx, preset, windows);
+        let mut out = Vec::new();
+        for n in 0..count {
+            let mut seen = 0.0;
+            at(&ctx, 1.0 + n as f64 * 0.01, |ctx| seen = show(ctx, n));
+            out.push(seen);
+        }
+        out
+    }
+
+    /// Lo más que cambia la velocidad entre dos pasos, desde `from`.
+    fn jolt(seen: &[f32], from: usize) -> f32 {
+        let steps: Vec<f32> = seen.windows(2).map(|w| w[1] - w[0]).collect();
+        steps[from..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_change_of_mind_turns_without_a_jolt() {
+        let id = Id::new("prueba");
+        // Sale hacia 1.0 y a medio camino vuelve a 0.0.
+        let turn = trail(Preset::Balanced, true, 60, |ctx, n| follow(ctx, id, if (2..8).contains(&n) { 1.0 } else { 0.0 }, 0.24, 0.0));
+        assert!(turn[8] > turn[7], "todavía sigue un poco: {turn:?}");
+        assert!(turn.iter().all(|x| (-1e-3..=1.0).contains(x)) && turn[59] == 0.0, "{turn:?}");
+        assert!(jolt(&turn, 4) < 0.03, "{turn:?}");
+        let open = trail(Preset::Balanced, true, 60, |ctx, n| soft(ctx, id, (2..12).contains(&n), 0.18));
+        assert!(open.iter().all(|x| (0.0..=1.0).contains(x)) && open[59] == 0.0, "{open:?}");
+        // Darse la vuelta de golpe serían 0.17.
+        assert!(jolt(&open, 2) < 0.05, "{open:?}");
+        // Sin arrepentirse, como siempre: suave al salir y al llegar, y acaba justo.
+        let whole = trail(Preset::Balanced, true, 40, |ctx, n| soft(ctx, id, n >= 2, 0.18));
+        assert!((whole[11] - 0.5).abs() < 0.01 && whole[39] == 1.0, "{whole:?}");
+        // Sin animaciones, de una vez.
+        let still = trail(Preset::Balanced, false, 4, |ctx, n| soft(ctx, id, n >= 2, time(ctx, Fx::Base, 0.18)));
+        assert_eq!(still, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_bar_advances_every_frame_and_never_ahead_of_the_work() {
+        let id = Id::new("barra");
+        // La cuenta sube una vez cada décima; al final se queda en el 60 %.
+        let done = |n: usize| (n / 10).min(6) as f32 / 10.0;
+        let seen = trail(Preset::Balanced, true, 200, |ctx, n| flow(ctx, id, done(n)));
+        assert!(seen.iter().enumerate().all(|(n, x)| *x <= done(n)), "{seen:?}");
+        assert!(seen[12..60].windows(2).all(|w| w[1] > w[0] && w[1] - w[0] < 0.03), "{seen:?}");
+        assert_eq!(seen[199], 0.6);
+        // Otro trabajo empieza en su sitio, y sin animaciones va a la par.
+        let again = trail(Preset::Balanced, true, 3, |ctx, n| flow(ctx, id, [0.9, 0.1, 0.1][n]));
+        assert_eq!(again, [0.9, 0.1, 0.1]);
+        let still = trail(Preset::Balanced, false, 60, |ctx, n| flow(ctx, id, done(n)));
+        assert!(still.iter().enumerate().all(|(n, x)| *x == done(n)));
     }
 
     #[test]
