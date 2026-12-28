@@ -49,7 +49,7 @@ cada paso, para poder retomar o revertir si la app se cae.
 |---|---|---|
 | 0 Preflight | Solo lectura: rutas válidas, origen no es enlace, destino no existe, no anidadas, espacio >= tamaño + 10 %, permisos de symlink, nada abierto dentro (`busy`). Si algo ya bloquea, NO se recorre la carpeta | nada |
 | 1 Copiar | origen -> `destino.pathshift-partial` | borrar copia parcial |
-| 2 Verificar copia | nº de archivos + bytes (estricto: hash) | borrar copia |
+| 2 Verificar copia | nº de archivos + bytes, y que el original no haya cambiado | borrar copia |
 | 3 Renombrar copia | `...-partial` -> destino | borrar copia |
 | 4 Apartar original | origen -> `origen.pathshift-bak` (rename atómico) | borrar copia; original intacto |
 | 5 Crear enlace | en ruta de origen -> destino | renombrar `.bak` de vuelta |
@@ -87,6 +87,13 @@ usuario confirme.
 - El rollback mira el estado REAL del disco (no solo la etapa del journal), así
   sirve tanto tras un fallo como tras un apagón. Recuperación = solo revertir
   (no "retomar hacia delante").
+- Al recorrer una carpeta, la raíz va con `preflight::verbatim` (`\\?\`): sin eso Windows quita el punto o espacio final
+  de los nombres («a.» abriría «a»). Al enseñar la ruta, `strip_verbatim`.
+- Tras copiar (al mover y al deshacer) `copier::Seen::changed` mira si un programa guardó algo mientras tanto: si sí, se
+  revierte. Antes quedaba activa la versión vieja y la nueva solo en el respaldo.
+- Para buscar lo abierto, `busy::walk` (cada carpeta DESPUÉS de lo de dentro): mientras se recorre la tenemos abierta
+  nosotros, y con 24 subcarpetas tapaba al programa de verdad.
+- La Papelera no admite nombres acabados en punto o espacio: se dice antes de intentarlo (`safe_fs`).
 - `mover::execute` repite el preflight antes de tocar nada.
 - La copia no conserva ACLs (los archivos heredan permisos del destino); sí
   atributos y fecha de modificación (CopyFileEx).
@@ -333,7 +340,9 @@ usuario confirme.
      Diferida y no inmediata: con `panic = "abort"`, un fallo al crear una inmediata cerraría la app.
    - Campos de texto con `theme::field` (su borde se ve en todos los colores; hay test). Lo que se desplaza se
      desvanece en el borde si hay más (`theme::fade_edges`). Una fila que se quita se encoge, una nueva abre
-     su hueco y, con otro orden o filtro (`epoch`), cada una va a su nuevo sitio (`motion::leaving`).
+     su hueco y, con otro `epoch`, cada una va a su nuevo sitio (`motion::leaving`). En «Mis enlaces»,
+     otro filtro u otro orden (pedido por el usuario) cambia la lista entera como las secciones de Configuración
+     (`theme::page_turn`): llega desde donde se eligió, sin que las filas viajen además.
    - Sin repetir (pedido por el usuario): el espacio libre, solo en «Hacia» si es el mismo disco; el total, solo en
      «Desde»; en «Mis enlaces», un botón en la fila significa que hay algo pendiente (por eso no está «Abrir»).
      En los textos, siempre «mouse». Descartado: menú del botón derecho en las filas, avisos que se van solos,
@@ -349,6 +358,11 @@ usuario confirme.
      Lo que cambia la ventana entera (colores, idioma, sitio del menú o de la tarjeta: `App::places`) se funde con
      cómo se veía antes (`motion::finish` con `turns`; con los mismos colores, lo que no cambia no se toca, o se
      oscurecería a medias). Una página centrada que crece sube poco a poco (`theme::middle`).
+     Al abrir algo, `theme::Trip` calcula al empezar
+     dónde acabará la página y la lleva al mismo paso que lo abierto: si espera a que toque el borde, se queda
+     quieta y arranca de golpe (en las listas con su propio desplazamiento, `keep_in_view`).
+     `motion::turn` va por FUERA de `page_scroll`, o la
+     barrita de desplazamiento no llega con la página.
      A la bandeja, la ventana se encoge hacia su icono y vuelve desde él: es una copia en vivo de Windows
      (`tray::fly`, miniatura de DWM) con la de verdad tapada; la ventana real no se mueve ni cambia su sitio guardado.
    - En una lista abierta, una letra o un número señala la siguiente opción que empieza así (`stepper::typed`).

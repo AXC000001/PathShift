@@ -439,6 +439,13 @@ pub const FAULTS: &[Fault] = &[
         marks: &["no es una copia temporal de PathShift", "is not a PathShift temporary copy"],
     },
     Fault {
+        title: ("Un nombre que la Papelera no admite", "A name the Recycle Bin does not take"),
+        what: ("Dentro del respaldo hay algo cuyo nombre acaba en punto o en espacio, y Windows no sabe mandarlo a la Papelera.", "Inside the backup there is something whose name ends in a dot or a space, and Windows cannot send it to the Recycle Bin."),
+        data: ("El respaldo sigue en su sitio, y la carpeta movida funciona igual.", "The backup is still in its place, and the moved folder works as usual."),
+        todo: ("En el modo experto, activa «Borrar para siempre» y vuelve a pulsar «Liberar espacio». Así no pasa por la Papelera y no se puede recuperar.", "In expert mode, turn on «Delete forever» and press «Free space» again. That way it skips the Recycle Bin and cannot be recovered."),
+        marks: &["la Papelera no admite nombres", "the Recycle Bin does not take names"],
+    },
+    Fault {
         title: ("La Papelera no lo aceptó", "The Recycle Bin did not take it"),
         what: ("Se canceló la pregunta de Windows, o es demasiado grande para la Papelera de ese disco.", "The Windows question was cancelled, or it is too big for that drive's Recycle Bin."),
         data: ("El respaldo sigue en su sitio.", "The backup is still in its place."),

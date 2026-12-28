@@ -8,7 +8,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use walkdir::WalkDir;
 
 use super::i18n::t;
 use super::journal::Stage;
@@ -512,7 +511,7 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
     let mut note_risk = |name: Option<&std::ffi::OsStr>, path: &Path| {
         if let Some(r) = name.and_then(risk_of) {
             if !risks.iter().any(|(seen, _)| *seen == r) {
-                risks.push((r, path.to_path_buf()));
+                risks.push((r, strip_verbatim(path)));
             }
         }
     };
@@ -520,17 +519,18 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
     // Lo que está abierto impide apartar el original: mejor saberlo antes de copiar.
     let mut open = Vec::new();
     let mut readable = |path: &Path| match busy::access(path) {
-        busy::Access::Open if open.len() < busy::MAX_OPEN => {
-            open.push(path.to_path_buf());
+        busy::Access::Open => {
+            busy::note(&mut open, path);
             true
         }
         // Una carpeta que no se puede leer ya la cuenta el recorrido.
         access => access != busy::Access::Denied,
     };
-    readable(source);
+    let whole = verbatim(source);
+    readable(&whole);
 
     // follow_links(false): nunca se entra en enlaces internos.
-    for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
+    for entry in busy::walk(&whole).min_depth(1) {
         if stop.load(Ordering::Relaxed) {
             plan.block("");
             return scan;
@@ -538,14 +538,14 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                unreadable.push(e.path().unwrap_or(source).to_path_buf());
+                unreadable.push(strip_verbatim(e.path().unwrap_or(source)));
                 continue;
             }
         };
         note_risk(Some(entry.file_name()), entry.path());
         let ft = entry.file_type();
         if ft.is_symlink() {
-            links.push(entry.path().to_path_buf());
+            links.push(strip_verbatim(entry.path()));
         } else if ft.is_dir() {
             scan.dirs += 1;
             readable(entry.path());
@@ -555,7 +555,7 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
             let size = entry.metadata().map(|m| m.len());
             scan.bytes += size.as_ref().map_or(0, |n| *n);
             if size.is_err() || !can_read {
-                unreadable.push(entry.path().to_path_buf());
+                unreadable.push(strip_verbatim(entry.path()));
             }
             progress.fetch_add(1, Ordering::Relaxed);
         }
@@ -720,6 +720,24 @@ pub(crate) fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut name = p.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     p.with_file_name(name)
+}
+
+/// Con `\\?\` delante, que es tal cual: sin él Windows no pasa de 260 letras y quita los puntos y espacios
+/// del final de los nombres (abriría «a» en vez de «a.»). Para recorrer una carpeta, se pone en la de arriba.
+pub(crate) fn verbatim(p: &Path) -> PathBuf {
+    let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let Some(Component::Prefix(pre)) = full.components().next() else { return full };
+    let (mut out, rest) = match pre.kind() {
+        Prefix::Disk(_) => (std::ffi::OsString::from(r"\\?\"), full.as_os_str().to_os_string()),
+        // `\\servidor\sitio` pasa a `\\?\UNC\servidor\sitio`.
+        Prefix::UNC(..) => {
+            let rest: Vec<u16> = full.as_os_str().encode_wide().skip(1).collect();
+            (r"\\?\UNC".into(), std::os::windows::ffi::OsStringExt::from_wide(&rest))
+        }
+        _ => return full,
+    };
+    out.push(rest);
+    out.into()
 }
 
 /// Quita los prefijos `\\?\` y `\??\` que Windows añade al leer enlaces.

@@ -45,6 +45,11 @@ impl CreateLinkState {
         self.move_state.is_running()
     }
 
+    /// Algo cambió en el disco fuera de esta página: lo revisado ya no vale.
+    pub fn check_again(&mut self) {
+        self.move_state.check_again();
+    }
+
     /// Al cambiar de idioma: quita los mensajes escritos en el anterior.
     pub fn forget_texts(&mut self) {
         self.move_state.forget_texts();

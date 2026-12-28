@@ -434,7 +434,7 @@ pub fn suggested(text: impl Into<String>) -> motion::Button {
 }
 
 /// Cuánto tarda en abrirse o cerrarse algo.
-pub const OPENING: f32 = 0.18;
+pub const OPENING: f32 = 0.24;
 
 /// Pasa de 0.0 a 1.0 en `seconds` cuando `on`, arrancando y frenando suave. Al instante si
 /// «Deslizar y desplegar» está apagado aquí o en Windows.
@@ -640,16 +640,172 @@ fn unfold_by<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, follow:
         ui.ctx().request_discard("alto de lo desplegado");
     }
     // El hueco que se deja tras cada cosa también crece poco a poco.
-    let gap = ui.spacing().item_spacing.y * (1.0 - part);
-    ui.allocate_space(Vec2::new(all.width(), (height * part - gap).max(0.0)));
+    let gap = ui.spacing().item_spacing.y;
+    let taken = height * part - gap * (1.0 - part);
+    if taken < 0.0 {
+        ui.add_space((height + gap) * part);
+    } else {
+        ui.allocate_space(Vec2::new(all.width(), taken));
+    }
+    let moving = id.with("moving");
     if part < 1.0 {
         ui.ctx().request_repaint();
-        // Que lo que se abre no se quede por debajo de lo que se ve.
-        if open && follow {
-            ui.scroll_to_rect(seen, None);
-        }
+        ui.data_mut(|d| d.insert_temp(moving, true));
+    }
+    // Un fotograma más al llegar: la página va siempre uno por detrás.
+    let moves = part < 1.0 || ui.data_mut(|d| d.remove_temp::<bool>(moving)).is_some();
+    let in_page = part < 1.0 && Moves::note(ui, id, open, follow, (all.top(), height, taken));
+    if moves && open && follow && !in_page {
+        keep_in_view(ui, all.top(), all.top() + height * part, part);
     }
     Some(out)
+}
+
+/// Dónde empieza la página centrada, dónde acaba su sitio y hasta qué pasada algo se está abriendo en ella.
+#[derive(Clone, Copy, Default)]
+struct Opening {
+    top: f32,
+    bottom: f32,
+    pass: u64,
+}
+
+/// Lo que se abre o se cierra dentro de `page_scroll`, según se dibuja: con ello `middle` prevé cómo acaba la página.
+#[derive(Clone, Copy, Default)]
+struct Moves {
+    /// En qué pasada, y si se está dibujando lo de dentro.
+    pass: u64,
+    inside: bool,
+    /// Con qué va al paso la página: lo que se abre o, si no hay, lo que se cierra.
+    lead: Option<(egui::Id, bool)>,
+    /// Lo que se abre: dónde empieza y cuánto medirá.
+    opens: Option<(f32, f32)>,
+    /// Lo que falta por crecer (o encoger, negativo) encima de ello, y en total.
+    above: f32,
+    all: f32,
+    /// Lo de `page_scroll`: dónde empieza, cuánto se ha desplazado y cuánto mide lo de dentro.
+    top: f32,
+    offset: f32,
+    content: f32,
+}
+
+impl Moves {
+    fn id() -> egui::Id {
+        egui::Id::new("page_moves")
+    }
+
+    /// Apunta algo a medio abrir o cerrar. `false`: no está en una página que se desplace.
+    fn note(ui: &egui::Ui, id: egui::Id, open: bool, follow: bool, (top, height, taken): (f32, f32, f32)) -> bool {
+        let left = if open { height - taken } else { -taken - ui.spacing().item_spacing.y };
+        ui.data_mut(|d| {
+            let m = d.get_temp_mut_or_default::<Moves>(Self::id());
+            if !m.inside {
+                return false;
+            }
+            // Recién salido no llega ni al hueco entre filas: aún no se puede medir bien.
+            if taken < 0.0 {
+                return true;
+            }
+            m.all += left;
+            if m.opens.is_none() {
+                if open && follow {
+                    (m.opens, m.lead) = (Some((top, height)), Some((id, open)));
+                } else {
+                    m.above += left;
+                    m.lead = m.lead.or(Some((id, open)));
+                }
+            }
+            true
+        })
+    }
+}
+
+/// El viaje de una página mientras algo se abre o se cierra en ella: se sabe desde el principio dónde acaba, y va
+/// hacia allí al mismo paso. Si no, se queda quieta hasta que lo abierto toca el borde y entonces arranca de golpe.
+#[derive(Clone, Copy)]
+struct Trip {
+    lead: (egui::Id, bool),
+    /// Por dónde iba lo que se abre cuando se empezó.
+    start: f32,
+    top: (f32, f32),
+    offset: (f32, f32),
+    pass: u64,
+    /// El usuario se está desplazando: manda él.
+    free: bool,
+}
+
+impl Trip {
+    fn id() -> egui::Id {
+        egui::Id::new("page_trip")
+    }
+
+    /// Al empezar a dibujar la página, que mide `room` y ahora empieza en `top`; todo lo suyo mide `total`.
+    fn plan(ui: &egui::Ui, top: f32, total: f32, room: egui::Rect) {
+        let ctx = ui.ctx();
+        let pass = ctx.cumulative_pass_nr();
+        let Some(m) = ui.data(|d| d.get_temp::<Moves>(Moves::id())).filter(|m| m.pass + 1 == pass) else { return };
+        let known = Self::now(ui);
+        let Some(lead) = m.lead.filter(|l| known.is_none_or(|k| k.lead != *l)) else { return };
+        let start = ease_in(ctx, lead.0, lead.1, OPENING);
+        let end_top = top.min((room.height() - total - m.all).max(0.0));
+        let rise = top - end_top;
+        let most = (m.content + m.all - (room.bottom() - m.top + rise)).max(0.0);
+        let need = m.opens.map_or(0.0, |(at, height)| {
+            let at = at + m.above - rise;
+            // Lo de arriba (con su cabecera) no se esconde por enseñar lo de abajo.
+            (at + height + GAP - room.bottom()).max(0.0).min(at - CONTROL_H - GAP - (m.top - rise))
+        });
+        let trip = Self { lead, start, top: (top, end_top), offset: (m.offset, (m.offset + need).clamp(0.0, most)), pass, free: false };
+        ui.data_mut(|d| d.insert_temp(Self::id(), trip));
+    }
+
+    /// El viaje en marcha.
+    fn now(ui: &egui::Ui) -> Option<Self> {
+        ui.data(|d| d.get_temp::<Self>(Self::id())).filter(|t| t.pass + 1 >= ui.ctx().cumulative_pass_nr())
+    }
+
+    /// Dónde empieza ahora la página y cuánto se ha desplazado.
+    fn step(ui: &egui::Ui) -> Option<(f32, Option<f32>)> {
+        let mut t = Self::now(ui)?;
+        let (id, open) = t.lead;
+        let end = if open { 1.0 } else { 0.0 };
+        let part = ease_in(ui.ctx(), id, open, OPENING);
+        let done = if part == end { 1.0 } else { ((part - t.start) / (end - t.start)).clamp(0.0, 1.0) };
+        t.free |= ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.pointer.is_decidedly_dragging());
+        // Al llegar ya no se renueva: caduca solo.
+        if done < 1.0 {
+            t.pass = ui.ctx().cumulative_pass_nr();
+        }
+        ui.data_mut(|d| d.insert_temp(Self::id(), t));
+        Some((egui::lerp(t.top.0..=t.top.1, done), (!t.free).then(|| egui::lerp(t.offset.0..=t.offset.1, done))))
+    }
+}
+
+fn opening_id() -> egui::Id {
+    egui::Id::new("page_opening")
+}
+
+/// Que lo que se abre no se quede por debajo de lo que se ve. La página lo sigue paso a paso, sin animación propia:
+/// si no, primero se abría a escondidas y después la página pegaba un tirón para alcanzarlo.
+fn keep_in_view(ui: &egui::Ui, top: f32, bottom: f32, part: f32) {
+    let (view, pass) = (ui.clip_rect(), ui.ctx().cumulative_pass_nr());
+    let page = ui.data_mut(|d| {
+        let page = d.get_temp_mut_or_default::<Opening>(opening_id());
+        page.pass = pass;
+        *page
+    });
+    // Una página centrada sube antes de desplazarse.
+    let rises = if (page.bottom - view.bottom()).abs() < 8.0 { page.top } else { 0.0 };
+    let under = bottom + GAP * part - view.bottom() - rises;
+    // Lo de arriba (con su cabecera) no se esconde por enseñar lo de abajo.
+    let by = under.min(top - CONTROL_H - GAP - view.top() - rises);
+    // Lo pedido en el fotograma anterior aún no se ve en este: no se pide dos veces.
+    let asked = ui.id().with("asked");
+    let before = ui.data(|d| d.get_temp::<(u64, f32)>(asked)).filter(|a| a.0 + 1 == pass).map_or(0.0, |a| a.1);
+    let by = (by - before).max(0.0);
+    ui.data_mut(|d| d.insert_temp(asked, (pass, by)));
+    if by > 0.0 {
+        ui.scroll_with_delta_animation(Vec2::new(0.0, -by), egui::style::ScrollAnimation::none());
+    }
 }
 
 /// Una cabecera con lo que se abre debajo. Al bajar, la cabecera se queda arriba del todo mientras
@@ -1213,10 +1369,17 @@ pub fn centered<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R
 struct Middle {
     key: egui::Id,
     top: f32,
+    /// Lo que mide todo, también lo que no se ve.
+    total: f32,
     /// Cuándo se centró: cada vez empieza quieta.
     since: u64,
     /// Fotogramas que faltan para dar por buena la medida.
     settle: u8,
+}
+
+/// Adónde tiene que ir el desplazamiento de la página en este fotograma, si va de viaje.
+fn scroll_to_id() -> egui::Id {
+    egui::Id::new("page_scroll_to")
 }
 
 /// Alto que quedó escondido en la página (hay que desplazarse para verlo).
@@ -1234,15 +1397,33 @@ pub fn middle<R>(ui: &mut egui::Ui, key: impl std::hash::Hash, add: impl FnOnce(
     let all = ui.available_size();
     let key = egui::Id::new((key, all.x.round() as i32, all.y.round() as i32));
     let known = ui.data(|d| d.get_temp::<Middle>(id)).filter(|m| m.key == key);
-    let mut m = known.unwrap_or(Middle { key, top: 0.0, since: ui.ctx().cumulative_pass_nr(), settle: 4 });
+    let mut m = known.unwrap_or(Middle { key, top: 0.0, total: 0.0, since: ui.ctx().cumulative_pass_nr(), settle: 4 });
     set_hidden(ui, 0.0);
-    // Ya centrada, si crece sube poco a poco.
-    let shown = if m.settle > 0 { m.top } else { motion::follow(ui.ctx(), id.with(m.since), m.top, motion::time(ui.ctx(), Fx::Base, 0.24), 0.0) };
+    let room = ui.available_rect_before_wrap();
+    if m.settle == 0 {
+        Trip::plan(ui, m.top, m.total, room);
+    }
+    let trip = Trip::step(ui).filter(|_| m.settle == 0);
+    // Ya centrada, si crece sube poco a poco; si es que algo se abre, a su paso.
+    let opens = ui.data(|d| d.get_temp::<Opening>(opening_id())).is_some_and(|o| o.pass + 2 >= ui.ctx().cumulative_pass_nr());
+    let seconds = if opens || trip.is_some() { 0.0 } else { motion::time(ui.ctx(), Fx::Base, 0.24) };
+    m.top = trip.map_or(m.top, |t| t.0);
+    let shown = if m.settle > 0 { m.top } else { motion::follow(ui.ctx(), id.with(m.since), m.top, seconds, 0.0) };
+    ui.data_mut(|d| {
+        let page = d.get_temp_mut_or_default::<Opening>(opening_id());
+        (page.top, page.bottom) = (shown, room.bottom());
+        d.insert_temp(scroll_to_id(), trip.and_then(|t| t.1));
+    });
     ui.add_space(shown);
     let out = ui.scope(add);
     let hidden = ui.data(|d| d.get_temp::<f32>(hidden_id())).unwrap_or(0.0);
-    let room = (all.y - out.response.rect.height() - hidden).max(0.0);
-    let top = if m.settle > 0 { room * 0.4 } else { m.top.min(room) };
+    m.total = out.response.rect.height() + hidden;
+    let room = (all.y - m.total).max(0.0);
+    let top = match m.settle {
+        0 if trip.is_some() => m.top,
+        0 => m.top.min(room),
+        _ => room * 0.4,
+    };
     if (top - m.top).abs() > 0.5 {
         if m.settle > 0 {
             ui.ctx().request_discard("sitio de la página");
@@ -1266,14 +1447,52 @@ pub fn page_scroll(ui: &mut egui::Ui, id: impl std::hash::Hash, add: impl FnOnce
     let normal = wide.spacing().scroll;
     let beside = egui::style::ScrollStyle { floating_allocated_width: 0.0, bar_inner_margin: 0.0, bar_outer_margin: 0.0, ..normal };
     wide.spacing_mut().scroll = beside;
-    let out = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, true]).show(&mut wide, |ui| {
+    let to = ui.data_mut(|d| d.remove_temp::<Option<f32>>(scroll_to_id())).flatten();
+    let mut area = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, true]);
+    if let Some(to) = to {
+        area = area.vertical_scroll_offset(to);
+    }
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(Moves::id(), Moves { pass, inside: true, top: all.top(), ..Default::default() }));
+    let mut content = 0.0;
+    let out = egui::ScrollArea::show(area, &mut wide, |ui| {
         ui.spacing_mut().scroll = normal;
         ui.set_max_width(all.width());
         add(ui);
+        content = ui.min_rect().height();
+        // A medio abrir puede faltar aún contenido para llegar tan abajo: se completa con aire.
+        if let Some(to) = to.filter(|to| *to > 0.0) {
+            ui.allocate_space(Vec2::new(0.0, (to + all.height() - content - ui.spacing().item_spacing.y).max(0.0)));
+        }
+    });
+    ui.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Moves>(Moves::id());
+        (m.inside, m.offset, m.content) = (false, out.state.offset.y, content);
     });
     fade_edges(ui, &out, all.width(), colors().bg);
     ui.allocate_space(Vec2::new(all.width(), wide.min_rect().height()));
-    set_hidden(ui, (out.content_size.y - out.inner_rect.height()).max(0.0));
+    // Con el aire de más, lo que se ve puede medir más que lo que hay.
+    set_hidden(ui, content - out.content_size.y.min(out.inner_rect.height()));
+}
+
+/// `page_scroll` (`id`) que cambia entera al elegir otra cosa arriba (`index`): se va por un lado y llega por el otro.
+pub fn page_turn(ui: &mut egui::Ui, name: &str, index: usize, id: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        // Lo que se desliza no pasa por encima de lo de arriba.
+        let top = ui.available_rect_before_wrap().top() - ui.visuals().clip_rect_margin;
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(clip.with_min_y(top.max(clip.top())));
+        // Por fuera del desplazamiento: así su barrita y sus bordes desvanecidos llegan con lo demás.
+        motion::turn(ui, name, index, Vec2::RIGHT, |ui| page_scroll(ui, id, add));
+    });
+}
+
+/// La página que viene se enseña desde arriba.
+pub fn page_to_top(ui: &egui::Ui) {
+    ui.data_mut(|d| {
+        d.remove::<Trip>(Trip::id());
+        d.insert_temp(scroll_to_id(), Some(0.0_f32));
+    });
 }
 
 /// Barra de progreso con los colores de la app.
@@ -1547,6 +1766,55 @@ mod tests {
         }
         assert!(tops.windows(2).all(|w| w[1] <= w[0] + 0.01 && w[0] - w[1] < 60.0), "{tops:?}");
         assert!((tops[0] - 160.0).abs() < 0.5 && (tops[tops.len() - 1] - 40.0).abs() < 0.5, "{tops:?}");
+    }
+
+    /// Por fotograma (180 por segundo): dónde queda la cabecera que se abre en el 6 y el final de lo suyo. `other`: lo
+    /// que mide otra cosa, encima, que se cierra a la vez. Se vuelve a cerrar en el 100.
+    fn opening(before: f32, other: f32, body: f32, after: f32) -> Vec<(f32, f32)> {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for n in 0..200 {
+            let time = 1.0 + f64::from(n) / 180.0;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0));
+            let mut at = (0.0, 0.0);
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                motion::tests::pretend(ctx, crate::core::effects::Preset::Balanced, true);
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| middle(ui, "list", |ui| page_scroll(ui, "rows", |ui| {
+                    unfold(ui, "other", other > 0.0 && n <= 5, |ui| ui.allocate_space(Vec2::new(300.0, other)));
+                    ui.add_space(before);
+                    let head = ui.allocate_space(Vec2::new(300.0, 50.0)).1;
+                    unfold(ui, "g", n > 5 && n < 100, |ui| ui.allocate_space(Vec2::new(300.0, body)));
+                    at = (head.top(), ui.cursor().top());
+                    ui.add_space(after);
+                })));
+            });
+            seen.push(at);
+        }
+        seen
+    }
+
+    #[test]
+    fn what_opens_and_the_page_move_as_one() {
+        // Al fondo con más debajo, centrada que se queda sin sitio, centrada con sitio, la última de todas y dos con
+        // otra que se cierra encima.
+        for (before, other, after) in [(390.0, 0.0, 600.0), (200.0, 0.0, 60.0), (20.0, 0.0, 100.0), (430.0, 0.0, 0.0), (180.0, 200.0, 600.0), (100.0, 250.0, 0.0)] {
+            let all = opening(before, other, 260.0, after);
+            let seen = &all[..99];
+            let steps: Vec<f32> = seen.windows(2).skip(4).map(|w| w[1].0 - w[0].0).collect();
+            let info = format!("{before}, {other}: {steps:.1?}");
+            assert!(steps.iter().all(|s| (-9.5..0.1).contains(s)), "ni tirones ni vuelta atrás. {info}");
+            // Una vez en marcha, cada paso se parece al de antes, y no se para hasta llegar.
+            let (first, last) = (steps.iter().position(|s| *s < -0.05).unwrap(), steps.iter().rposition(|s| *s < -0.05).unwrap());
+            assert!(first < 8, "sale con el clic. {info}");
+            assert!(steps[first..=last].windows(2).all(|w| w[1] < 0.0 && (w[1] - w[0]).abs() < 1.2), "sin parones. {info}");
+            let hidden = seen[4..].iter().map(|s| s.1 - 500.0).fold(0.0, f32::max);
+            assert!(hidden < 20.0, "{info}: no se abre a escondidas: {hidden}");
+            let end = seen[98];
+            assert!(end.0 >= 0.0 && end.1 <= 501.0, "{info}: se ve entero: {end:?}");
+            // Al cerrarse, la cabecera no se va hacia arriba ni da tirones.
+            let steps: Vec<f32> = all[99..].windows(2).map(|w| w[1].0 - w[0].0).collect();
+            assert!(steps.iter().all(|s| (-0.1..9.5).contains(s)), "al cerrarse, {before}, {other}: {steps:.1?}");
+        }
     }
 
     #[test]

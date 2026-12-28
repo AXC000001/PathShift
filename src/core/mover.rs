@@ -339,14 +339,19 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
     }
 
     // Copiar de vuelta y verificar, con el enlace todavía en su sitio.
-    let prepared = copier::copy_tree(dst, restore, copied_bytes, &Cancel::default()).and_then(|copied| {
+    let prepared = copier::copy_tree(dst, restore, copied_bytes, &Cancel::default()).and_then(|(copied, seen)| {
         let found = copier::tally(restore)?;
         if found != copied {
             return Err(io::Error::other(t(
                 "la copia de vuelta no coincide (¿alguna aplicación está escribiendo ahí?)", "the copy back does not match (is some application writing there?)",
             )));
         }
-        fault(Stage::Undoing)
+        fault(Stage::Undoing)?;
+        seen.changed(dst, &Cancel::default())?.map_or(Ok(()), |path| Err(io::Error::other(tr!(
+            "la copia de vuelta no coincide: {} cambió mientras se copiaba. Cierra el programa que usa esa carpeta y vuelve a intentarlo",
+            "the copy back does not match: {} changed while it was being copied. Close the program that uses that folder and try again",
+            path.display()
+        ))))
     });
     if let Err(e) = prepared {
         if present(restore) {
@@ -509,7 +514,7 @@ fn run_steps(
         let bak = with_suffix(&src, BACKUP_SUFFIX);
 
         enter(op, journal, fault, Stage::Copying)?;
-        let copied = copier::copy_tree(&src, &staging, copied_bytes, cancel).map_err(at(Stage::Copying))?;
+        let (copied, seen) = copier::copy_tree(&src, &staging, copied_bytes, cancel).map_err(at(Stage::Copying))?;
 
         enter(op, journal, fault, Stage::Verifying)?;
         let found = copier::tally_unless(&staging, cancel).map_err(at(Stage::Verifying))?;
@@ -524,6 +529,15 @@ fn run_steps(
                     human_bytes(found.bytes)
                 )),
             ));
+        }
+
+        // Lo que un programa guardó mientras se copiaba solo está en el original.
+        if let Some(path) = seen.changed(&src, cancel).map_err(at(Stage::Verifying))? {
+            return Err((Stage::Verifying, io::Error::other(tr!(
+                "la copia no coincide: {} cambió mientras se copiaba. Cierra el programa que usa esa carpeta y vuelve a intentarlo",
+                "the copy does not match: {} changed while it was being copied. Close the program that uses that folder and try again",
+                path.display()
+            ))));
         }
 
         // Hasta aquí, cancelar era solo quitar la copia. Desde aquí se termina o se deshace solo.
@@ -1185,6 +1199,27 @@ mod tests {
         assert!(unregister(&mut f.journal, id).is_err(), "una operación real no se olvida");
         let elsewhere = f.tmp.path().join("otro");
         assert!(register(&mut f.journal, &f.src, &elsewhere, LinkKind::Junction).is_err());
+    }
+
+    #[test]
+    fn what_a_program_saves_while_copying_is_never_left_behind() {
+        let mut f = fixture();
+        let file = f.src.join("config.json");
+        let save = |s: Stage| if s == Stage::Verifying { fs::write(&file, b"lo ultimo que guardo") } else { Ok(()) };
+        let op = op(&f, false);
+        let err = perform(op, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &save).unwrap_err();
+        assert!(matches!(&err, MoveError::Failed { rollback: Ok(()), error, .. } if error.contains("config.json")), "{err}");
+        assert!(!safe_fs::is_link(&f.src).unwrap() && !present(&f.dst), "sigue en su sitio");
+        assert_eq!(fs::read(f.src.join("config.json")).unwrap(), b"lo ultimo que guardo");
+
+        // Al deshacer, lo mismo: el enlace sigue y nada se pierde.
+        let mut f = fixture();
+        let id = moved(&mut f, false);
+        let file = f.src.join("config.json");
+        let save = |s: Stage| if s == Stage::Undoing { fs::write(&file, b"lo ultimo que guardo") } else { Ok(()) };
+        assert!(undo(&mut f.journal, id, &AtomicU64::new(0), &save).is_err());
+        assert!(safe_fs::is_link(&f.src).unwrap());
+        assert_eq!(fs::read(f.src.join("config.json")).unwrap(), b"lo ultimo que guardo");
     }
 
     #[test]

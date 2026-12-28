@@ -11,6 +11,7 @@ use walkdir::WalkDir;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+use super::preflight::{strip_verbatim, verbatim};
 use crate::tr;
 
 /// Lo recién copiado: nadie más lo usa, así que si está ocupado es de paso.
@@ -55,7 +56,7 @@ pub fn rename(from: &Path, to: &Path, patience: Duration) -> io::Result<()> {
 /// Lo que no se puede abrir (de solo lectura o en uso) se salta; un fallo del disco, no.
 pub fn flush_tree(root: &Path) -> io::Result<()> {
     let mut last = None;
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(verbatim(root)).follow_links(false) {
         let entry = entry.map_err(io::Error::from)?;
         if !entry.file_type().is_file() {
             continue;
@@ -69,7 +70,7 @@ pub fn flush_tree(root: &Path) -> io::Result<()> {
 }
 
 fn failed(path: &Path, e: &io::Error) -> io::Error {
-    io::Error::other(tr!("el disco no terminó de guardar {}: {e}", "the drive did not finish saving {}: {e}", path.display()))
+    io::Error::other(tr!("el disco no terminó de guardar {}: {e}", "the drive did not finish saving {}: {e}", strip_verbatim(path).display()))
 }
 
 fn flush(file: &File) -> io::Result<()> {

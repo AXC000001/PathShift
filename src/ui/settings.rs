@@ -514,23 +514,21 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
     }
     // En «Avanzado» sale junto a lo que se acaba de tocar.
     help::notice(ui, "message", st.message.as_ref().filter(|_| st.group != Group::Advanced).map(said), (0.0, 8.0));
-    theme::page_scroll(ui, st.group as u8, |ui| {
-        let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
-            Group::Look => &[look_section, place_section],
-            Group::Effects => &[style_section, sample_section, fx_section],
-            Group::General => &[general_section, closing_section, defaults_section, explorer_section, about_section],
-            Group::Keys => &[page_keys_section, view_keys_section, fixed_keys_section],
-            Group::Help => &[|ui, st| help::show(ui, &mut st.help)],
-            Group::Advanced => &[symlink_section, data_section, expert_section],
-        };
-        motion::turn(ui, "settings", st.group as usize, egui::Vec2::RIGHT, |ui| {
-            for (n, section) in sections.iter().enumerate() {
-                if n > 0 {
-                    ui.add_space(theme::GAP);
-                }
-                section(ui, st);
+    let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
+        Group::Look => &[look_section, place_section],
+        Group::Effects => &[style_section, sample_section, fx_section],
+        Group::General => &[general_section, closing_section, defaults_section, explorer_section, about_section],
+        Group::Keys => &[page_keys_section, view_keys_section, fixed_keys_section],
+        Group::Help => &[|ui, st| help::show(ui, &mut st.help)],
+        Group::Advanced => &[symlink_section, data_section, expert_section],
+    };
+    theme::page_turn(ui, "settings", st.group as usize, st.group as u8, |ui| {
+        for (n, section) in sections.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(theme::GAP);
             }
-        });
+            section(ui, st);
+        }
     });
 }
 
@@ -1418,6 +1416,34 @@ fn data_section(ui: &mut egui::Ui, st: &mut SettingsState) {
 mod tests {
     use super::*;
     use crate::core::safe_fs::test_util::TempDir;
+
+    #[test]
+    fn the_scroll_bar_arrives_with_its_section() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut st = SettingsState::with(None, Settings::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 500.0));
+        // Dónde está la barrita (y su fondo) y el recuadro grande de arriba.
+        let mut look = |time: f64, group: Group| {
+            st.group = group;
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                motion::tests::pretend(ctx, Preset::Balanced, true);
+                egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(30.0)).show(ctx, |ui| show(ui, &mut st));
+            });
+            let rects = || out.shapes.iter().rev().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.rect) } else { None });
+            let bar = rects().find(|r| r.width() < 14.0 && r.height() > 100.0).expect("hay barrita");
+            let card = rects().find(|r| r.width() > 700.0 && r.width() < 990.0 && r.height() > 60.0).expect("hay recuadro");
+            (bar.center().x, card.right())
+        };
+        look(1.0, Group::Look);
+        look(1.01, Group::Look);
+        look(1.02, Group::Effects);
+        let moving = look(1.08, Group::Effects);
+        look(3.0, Group::Effects);
+        let still = look(3.01, Group::Effects);
+        let (bar, card) = (moving.0 - still.0, moving.1 - still.1);
+        assert!(card > 5.0 && (bar - card).abs() < 2.0, "el recuadro se aparta {card} y la barrita {bar}");
+    }
 
     /// La sección «Efectos» en una ventana, con Windows de un modo u otro.
     fn effects_page(st: &mut SettingsState, windows: bool, clicks: &[egui::Pos2]) -> Vec<(String, egui::Pos2)> {

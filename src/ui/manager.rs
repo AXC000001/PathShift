@@ -336,7 +336,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
 
     if let Some(job) = &st.job {
         show_progress(ui, job);
-        motion::keep_lines(ui.ctx(), "links");
+        motion::keep_lines(ui.ctx(), ("links", view(st, *order)));
         return None; // el journal está ocupado mientras tanto
     }
     help::notice(ui, "message", st.message.as_ref().map(|(c, m)| (*c, m.as_str(), *c != green())), (0.0, 8.0));
@@ -353,7 +353,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
                 ui.label(t("Hay otra operación en curso…", "Another operation is in progress…"));
             });
             ui.ctx().request_repaint_after(Duration::from_millis(250));
-            motion::keep_lines(ui.ctx(), "links");
+            motion::keep_lines(ui.ctx(), ("links", view(st, *order)));
             return None;
         }
     };
@@ -365,16 +365,21 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         gone.extend(lost.then(|| r.op.clone()));
         !lost
     });
+    let before = view(st, *order);
     if rows.len() > 1 {
         list_options(ui, st, &rows, order);
     } else {
         // Sin selector a la vista no puede quedar un filtro puesto.
         st.shown = Shown::All;
     }
+    let view = view(st, *order);
+    if view != before {
+        theme::page_to_top(ui);
+    }
     sort_rows(&mut rows, *order);
 
     let (mut forget, mut go) = (None, None);
-    theme::page_scroll(ui, "links", |ui| {
+    theme::page_turn(ui, "links", view, "links", |ui| {
         // Lo que necesita atención, arriba (el orden de cada grupo no cambia).
         let visible: Vec<&Row> = rows.iter().filter(|r| is_shown(r, st.shown, &st.health, st.backup(&r.op))).collect();
         let free: Vec<&Operation> = visible.iter().map(|r| &r.op).filter(|o| st.can_release(o)).collect();
@@ -383,7 +388,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         let ticks = free.len() > 1;
         show_totals(ui, st, rows.iter().map(|r| &r.op), &free, cfg.permanent_delete());
         let lost = if st.shown == Shown::ToFree { &[][..] } else { &gone[..] };
-        let quit = motion::swap(ui, "gone", lost.len(), |ui| if lost.is_empty() { None } else { gone_notice(ui, st, lost) });
+        let quit = motion::swap(ui, ("gone", view), lost.len(), |ui| if lost.is_empty() { None } else { gone_notice(ui, st, lost) });
         if quit.is_some() {
             forget = quit;
         }
@@ -394,7 +399,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
             Shown::ToFree => t("No hay espacio por liberar.", "There is no space to free."),
             _ => t("Ningún enlace con problemas.", "No links with problems."),
         });
-        motion::swap(ui, "none_shown", none, |ui| {
+        motion::swap(ui, ("none_shown", view), none, |ui| {
             if let Some(text) = none {
                 theme::help(ui, text);
             }
@@ -403,7 +408,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
         let (urgent, fine): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.rows.iter().any(|r| needs_attention(r, &st.health)));
         let key = |e: &Entry<&Row>| e.kind.as_ref().map_or_else(|| egui::Id::new(e.rows[0].op.id), egui::Id::new);
         let keys: Vec<_> = urgent.iter().chain(&fine).map(key).collect();
-        let mut lines = motion::leaving(ui.ctx(), "links", (st.shown as u8, *order as u8), &keys, theme::colors().bg);
+        let mut lines = motion::leaving(ui.ctx(), ("links", view), 0, &keys, theme::colors().bg);
         for (entry, key) in urgent.iter().chain(&fine).zip(&keys) {
             let look = Look { ticks, permanent: cfg.permanent_delete(), inside: None };
             let asked = lines.row(ui, *key, |ui| {
@@ -546,6 +551,12 @@ fn moved_totals<'a>(
         }
     }
     out
+}
+
+/// Qué se ve de la lista: cada filtro y cada orden es una página, que llega desde donde se eligió. Las filas no viajan
+/// además a su nuevo sitio: serían dos animaciones a la vez.
+fn view(st: &ManagerState, order: LinksOrder) -> usize {
+    st.shown as usize * 8 + order as usize
 }
 
 /// Lo sacado de cada disco y, a la derecha, el botón que libera todo o lo marcado.
@@ -1757,6 +1768,9 @@ mod tests {
         );
     }
 
+    /// Lo que apunta un selector al elegir: con su flecha o en su lista.
+    type Pick = fn(&egui::Context);
+
     /// La página, para pulsar lo que se lee en ella.
     struct Bench {
         ctx: egui::Context,
@@ -1792,6 +1806,29 @@ mod tests {
                 _ => None,
             });
             texts.collect()
+        }
+
+        /// Lo de cada texto a los `times` segundos de elegir el orden `to`, tras apuntarlo con `pick`.
+        fn sorted(&mut self, to: LinksOrder, pick: Pick, times: &[f64]) -> Vec<Vec<(String, egui::Pos2)>> {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1000.0));
+            let start = self.ctx.input(|i| i.time) + 1.0;
+            let mut frame = |time: f64, mut order: LinksOrder, pick: Option<Pick>| {
+                let out = self.ctx.clone().run(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ctx| {
+                    motion::tests::pretend(ctx, crate::core::effects::Preset::Balanced, true);
+                    if let Some(pick) = pick {
+                        pick(ctx);
+                    }
+                    egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut self.st, Some(&self.journal), &Settings::default(), &mut order));
+                });
+                let texts = out.shapes.iter().rev().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+                    _ => None,
+                });
+                texts.collect::<Vec<_>>()
+            };
+            (0..20).for_each(|n| _ = frame(start + f64::from(n) * 0.05, LinksOrder::Name, None));
+            frame(start + 2.0, to, Some(pick));
+            times.iter().map(|t| frame(start + 2.0 + t, to, None)).collect()
         }
 
         /// Lo que se lee cuando termina de moverse lo que se abre o se cierra.
@@ -1899,6 +1936,33 @@ mod tests {
         assert!(opening.iter().any(|h| *h > shut + 5.0 && *h < open - 5.0), "{opening:?}");
         assert!(closing.iter().filter(|h| **h > shut + 5.0 && **h < open - 5.0).count() >= 2, "{closing:?}");
         assert!(closing.windows(2).all(|w| w[1] <= w[0] + 0.5) && closing.last() == Some(&shut), "{shut} {closing:?}");
+    }
+
+    /// Con la flecha llega de lado y desde la lista, de arriba o de abajo; lo de arriba no se mueve y las filas van juntas.
+    #[test]
+    fn another_order_arrives_from_where_it_was_chosen() {
+        let picks: [(Pick, egui::Vec2); 4] = [
+            (|c| motion::by_arrow(c, egui::Id::new("x"), true), egui::Vec2::RIGHT),
+            (|c| motion::by_arrow(c, egui::Id::new("x"), false), egui::Vec2::LEFT),
+            (|c| motion::by_list(c, true), egui::Vec2::DOWN),
+            (|c| motion::by_list(c, false), egui::Vec2::UP),
+        ];
+        for (pick, from) in picks {
+            let mut b = Bench::new(&[("a", "Alfa"), ("a", "Beta"), ("a", "Gama")]);
+            let seen = b.sorted(LinksOrder::Recent, pick, &[0.05, 0.12, 0.2, 2.0]);
+            let place = |n: usize, text: &str| seen[n].iter().find(|(s, _)| s == text).unwrap_or_else(|| panic!("no sale «{text}»: {:?}", seen[n])).1;
+            assert!(place(3, "Gama").y < place(3, "Alfa").y, "la más reciente, arriba");
+            let mut before = f32::MAX;
+            for n in 0..3 {
+                let far = ["Alfa", "Beta", "Gama"].map(|t| place(n, t) - place(3, t));
+                // La página llega con un 3 % de zoom: eso se separan, y no una fila entera como si viajaran.
+                assert!(far.iter().all(|f| (*f - far[0]).length() < 6.0), "{from:?}: juntas: {far:?}");
+                let way = far[0].dot(from);
+                assert!(way > 0.5 && way < before && (far[0] - way * from).length() < way / 2.0, "{from:?}: {far:?}");
+                before = way;
+                assert!((place(n, "Mostrar") - place(3, "Mostrar")).length() < 0.5, "el selector no se mueve");
+            }
+        }
     }
 
     #[test]

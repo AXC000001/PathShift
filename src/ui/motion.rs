@@ -283,6 +283,10 @@ pub fn follow(ctx: &Context, id: Id, target: f32, seconds: f32, back: f32) -> f3
         let gap = f.shown - target;
         f = Follow { to: target, gap, push: push(gap, f.speed * seconds, back), at: since(ctx, f.speed != 0.0, f.seen), back, ..f };
     }
+    if seconds <= 0.0 {
+        // Ya está ahí: que no lo repita si luego vuelve a tardar.
+        f = rest;
+    }
     let (left, speed) = way(part(ctx, f.at, seconds), f.gap, f.push, f.back);
     (f.shown, f.speed, f.seen) = (f.to + left, speed / seconds.max(1e-3), time);
     ctx.data_mut(|d| d.insert_temp(id, f));

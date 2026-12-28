@@ -28,10 +28,11 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::i18n::t;
 use super::program::Program;
+use super::preflight::{strip_verbatim, verbatim};
 use crate::tr;
 
 /// Con estos hallazgos basta para nombrar a los culpables; el resto no se guarda.
-pub const MAX_OPEN: usize = 24;
+const MAX_OPEN: usize = 24;
 
 /// El proceso «System» de Windows siempre tiene este número.
 const SYSTEM_PID: u32 = 4;
@@ -55,7 +56,8 @@ impl Busy {
 
     /// Qué pasa y qué hacer, en una frase o dos.
     pub fn explain(&self) -> String {
-        let example = self.example.display();
+        let example = strip_verbatim(&self.example);
+        let example = example.display();
         let mut msg = if self.programs.is_empty() {
             tr!(
                 "Un programa tiene abierta esta carpeta (p. ej. {example}), pero Windows no dice cuál.",
@@ -181,16 +183,31 @@ pub fn confirm(mut open: Vec<PathBuf>) -> Option<Busy> {
     Some(busy)
 }
 
+/// Apunta algo que parecía abierto. Si ya hay muchos, antes suelta los que solo lo estaban un
+/// instante: si no, taparían a lo que de verdad estorba.
+pub fn note(open: &mut Vec<PathBuf>, path: &Path) {
+    if open.len() >= MAX_OPEN {
+        open.retain(|p| is_open(p));
+    }
+    if open.len() < MAX_OPEN {
+        open.push(path.to_path_buf());
+    }
+}
+
+/// Todo lo de `root`, sin entrar en enlaces. Cada carpeta sale DESPUÉS de lo que tiene dentro:
+/// mientras se recorre la tenemos abierta nosotros, y parecería en uso.
+pub fn walk(root: &Path) -> WalkDir {
+    WalkDir::new(root).follow_links(false).contents_first(true)
+}
+
 /// Recorre `root` (sin entrar en enlaces) y dice quién la tiene abierta.
 pub fn find(root: &Path) -> Option<Busy> {
-    let open = WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| !e.file_type().is_symlink() && is_open(e.path()))
-        .map(|e| e.into_path())
-        .take(MAX_OPEN)
-        .collect();
+    let mut open = Vec::new();
+    for entry in walk(&verbatim(root)).into_iter().filter_map(Result::ok) {
+        if !entry.file_type().is_symlink() && is_open(entry.path()) {
+            note(&mut open, entry.path());
+        }
+    }
     confirm(open)
 }
 
@@ -327,6 +344,22 @@ mod tests {
     use std::process::{Command, Stdio};
 
     #[test]
+    fn many_subfolders_do_not_hide_the_open_file() {
+        let tmp = TempDir::new();
+        let root = tmp.path().join("app");
+        for n in 0..MAX_OPEN * 2 {
+            fs::create_dir_all(root.join(format!("{n:02}")).join("dentro")).unwrap();
+        }
+        assert!(walk(&root).into_iter().all(|e| !is_open(e.unwrap().path())), "no nos vemos a nosotros mismos");
+        let file = root.join("zz.txt");
+        fs::write(&file, b"x").unwrap();
+        let held = fs::File::open(&file).unwrap();
+        assert_eq!(strip_verbatim(&find(&root).expect("está abierto").example), file);
+        drop(held);
+        assert!(find(&root).is_none());
+    }
+
+    #[test]
     fn free_folder_is_not_busy() {
         let tmp = TempDir::new();
         let (dir, _) = precious_dir(tmp.path());
@@ -341,7 +374,7 @@ mod tests {
         let (dir, file) = precious_dir(tmp.path());
         let open = fs::File::open(&file).unwrap();
         let busy = find(&dir).expect("hay un archivo abierto");
-        assert_eq!(busy.example, file);
+        assert_eq!(strip_verbatim(&busy.example), file);
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy();
         assert!(busy.programs.iter().any(|p| p.name.contains(&*me)), "{busy:?}");
@@ -364,6 +397,11 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
+        // Recién lanzado aún no ha entrado en su carpeta de trabajo.
+        let start = std::time::Instant::now();
+        while !is_open(&dir) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let (busy, inside) = (find(&dir), running_inside(&dir));
         let renamed = fs::rename(&dir, tmp.path().join("otra"));
         child.kill().unwrap();

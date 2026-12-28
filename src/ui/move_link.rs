@@ -597,7 +597,7 @@ impl MoveState {
     }
 
     /// «Volver a revisar»: mira otra vez también qué nombres están libres.
-    fn check_again(&mut self) {
+    pub fn check_again(&mut self) {
         self.notes.clear();
         self.failed = None;
         self.result = None;
@@ -1780,9 +1780,15 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[
     wish
 }
 
-/// Separa la primera frase (título) del resto (explicación).
+/// Separa la primera frase (título) del resto (explicación). Un «(p. ej. …)» no la corta por la mitad:
+/// pasa entero a la explicación.
 fn first_sentence(msg: &str) -> (&str, &str) {
+    let example = [" (p. ej. ", " (e.g. "].iter().filter_map(|e| msg.find(e)).min();
     match msg.split_once(". ") {
+        Some((first, _)) if example.is_some_and(|at| at < first.len()) => {
+            let (title, rest) = msg.split_at(example.unwrap_or_default());
+            (title, rest.trim())
+        }
         Some((first, rest)) => (first, rest.trim()),
         None => (msg.trim_end_matches('.'), ""),
     }
@@ -2653,5 +2659,8 @@ mod tests {
     fn first_sentence_splits_title_and_detail() {
         assert_eq!(first_sentence("Discord está abierto. Ciérralo. Y repite."), ("Discord está abierto", "Ciérralo. Y repite."));
         assert_eq!(first_sentence(r"El origen C:\a.b no existe."), (r"El origen C:\a.b no existe", ""));
+        assert_eq!(first_sentence(r"Contiene 1 enlace (p. ej. C:\a (x86)\b). Se copia."), ("Contiene 1 enlace", r"(p. ej. C:\a (x86)\b). Se copia."));
+        assert_eq!(first_sentence(r"It contains 1 link (e.g. C:\a). It is copied."), ("It contains 1 link", r"(e.g. C:\a). It is copied."));
+        assert_eq!(first_sentence(r"Ciérralo. Mira dentro (p. ej. C:\a)."), ("Ciérralo", r"Mira dentro (p. ej. C:\a)."));
     }
 }

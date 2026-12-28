@@ -20,6 +20,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::i18n::t;
+use super::preflight::{strip_verbatim, verbatim};
 use crate::tr;
 
 /// Sufijo de las copias en curso; solo esas carpetas puede borrar `remove_staging`.
@@ -98,7 +99,7 @@ pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
     if !is_staging || is_link(path)? {
         return Err(SafeFsError::NotStaging(path.to_path_buf()));
     }
-    remove_tree_no_follow(path)?;
+    remove_tree_no_follow(&verbatim(path))?;
     Ok(())
 }
 
@@ -127,7 +128,7 @@ pub fn dispose_owned(path: &Path, permanent: bool) -> Result<(), SafeFsError> {
 /// Borra para siempre un respaldo propio, sin entrar en enlaces internos.
 pub fn delete_owned(path: &Path) -> Result<(), SafeFsError> {
     check_owned_backup(path)?;
-    remove_tree_no_follow(path)?;
+    remove_tree_no_follow(&verbatim(path))?;
     Ok(())
 }
 
@@ -136,6 +137,13 @@ pub fn delete_owned(path: &Path) -> Result<(), SafeFsError> {
 /// Si no cabe en la Papelera, Windows avisa antes de borrarlo de forma definitiva.
 pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
     check_owned_backup(path)?;
+    if let Some(odd) = refused_by_recycle_bin(path) {
+        return Err(SafeFsError::Io(io::Error::other(tr!(
+            "la Papelera no admite nombres que acaban en punto o espacio: {}",
+            "the Recycle Bin does not take names that end in a dot or a space: {}",
+            strip_verbatim(&odd).display()
+        ))));
+    }
     shell_recycle(path)?;
     if fs::symlink_metadata(path).is_ok() {
         return Err(SafeFsError::Io(io::Error::other(t(
@@ -144,6 +152,16 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
         ))));
     }
     Ok(())
+}
+
+/// Lo primero cuyo nombre no admite la Papelera. Windows enseñaría «ya no está ubicado en…», que confunde.
+fn refused_by_recycle_bin(root: &Path) -> Option<PathBuf> {
+    walkdir::WalkDir::new(verbatim(root))
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| matches!(e.file_name().encode_wide().last(), Some(0x20 | 0x2E)))
+        .map(walkdir::DirEntry::into_path)
 }
 
 fn shell_recycle(path: &Path) -> io::Result<()> {
@@ -326,6 +344,20 @@ mod tests {
         dispose_owned(&bak, true).unwrap();
         assert!(fs::symlink_metadata(&bak).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"no me borres");
+    }
+
+    #[test]
+    fn names_the_recycle_bin_refuses_are_said_before_trying() {
+        let tmp = TempDir::new();
+        let bak = tmp.path().join(format!("App{BACKUP_SUFFIX}"));
+        fs::create_dir_all(bak.join("sub")).unwrap();
+        fs::write(bak.join("sub").join("normal.txt"), b"x").unwrap();
+        assert_eq!(refused_by_recycle_bin(&bak), None);
+        fs::write(verbatim(&bak).join("sub").join("raro."), b"x").unwrap();
+        assert!(recycle_owned(&bak).unwrap_err().to_string().contains("raro."));
+        assert!(bak.join("sub").join("normal.txt").exists(), "no se tocó nada");
+        delete_owned(&bak).unwrap();
+        assert!(!bak.exists());
     }
 
     #[test]

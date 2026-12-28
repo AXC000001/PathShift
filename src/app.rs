@@ -204,6 +204,7 @@ impl PathShiftApp {
         if let Some(rx) = &self.revert {
             if let Ok(result) = rx.try_recv() {
                 self.revert = None;
+                self.create_link.check_again();
                 self.revert_msg = Some(match result {
                     Ok(()) => (ui::green(), t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.").into()),
                     Err(e) => (red(), tr!("\u{E4F8} No se pudo revertir: {e}. No se borró nada.", "\u{E4F8} Could not revert: {e}. Nothing was deleted.")),
@@ -225,13 +226,16 @@ impl PathShiftApp {
                 return;
             }
         };
-        // Si hay una operación en marcha el journal está ocupado: no se muestra nada.
+        // Si hay una operación en marcha el journal está ocupado: no se muestra nada. Al revertir,
+        // el aviso se queda como está hasta saber el resultado (si no, se cerraba y se volvía a abrir).
+        let reverting = self.revert.is_some();
         let pending: Vec<Operation> = match journal.try_lock() {
+            _ if reverting => std::mem::take(&mut self.said.pending),
             Ok(j) => j.incomplete().cloned().collect(),
             Err(_) => Vec::new(),
         };
         let show_close_warning = self.close_blocked && self.busy();
-        let open = !pending.is_empty() || self.revert_msg.is_some() || show_close_warning;
+        let open = reverting || !pending.is_empty() || self.revert_msg.is_some() || show_close_warning;
         if open {
             self.said = TopNotice { closing: show_close_warning, pending, message: self.revert_msg.clone() };
         }

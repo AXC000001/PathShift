@@ -1,19 +1,21 @@
 //! Copia de carpetas que nunca entra en enlaces: los recrea como enlaces.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, Metadata};
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use walkdir::WalkDir;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE};
 
-use super::preflight::strip_verbatim;
+use super::preflight::{strip_verbatim, verbatim};
 use crate::tr;
 
 /// Si se puede cancelar una copia, y si ya se pidió. Lo comparten quien copia y quien mira: lo que
@@ -92,7 +94,7 @@ impl std::error::Error for NotCopied {}
 const ACCESS_DENIED: i32 = 5;
 
 fn not_copied(path: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
-    move |error| io::Error::new(error.kind(), NotCopied { path: path.to_path_buf(), error })
+    move |error| io::Error::new(error.kind(), NotCopied { path: strip_verbatim(path), error })
 }
 
 /// El código de error de Windows, también si viene de copiar un archivo.
@@ -101,12 +103,49 @@ pub fn os_code(e: &io::Error) -> Option<i32> {
     inner.map_or(e.raw_os_error(), |n| n.error.raw_os_error())
 }
 
-/// Copia `src` en `dst` (que no debe existir). Devuelve lo copiado, contado en el origen.
+/// Cómo estaba el origen al copiarlo, para saber si un programa lo cambió después.
+#[derive(Debug, Default)]
+pub struct Seen {
+    hasher: RandomState,
+    /// Tamaño y fecha de cada cosa, por su ruta (resumida: puede haber millones).
+    items: HashMap<u64, (u64, u64)>,
+}
+
+impl Seen {
+    fn stamp(meta: &Metadata) -> (u64, u64) {
+        // De una carpeta solo importa que esté: lo de dentro se mira aparte.
+        if meta.is_dir() { (0, 0) } else { (meta.file_size(), meta.last_write_time()) }
+    }
+
+    fn note(&mut self, rel: &Path, meta: &Metadata) {
+        self.items.insert(self.hasher.hash_one(rel.as_os_str()), Self::stamp(meta));
+    }
+
+    /// Lo primero de `root` que es nuevo o distinto de lo que se copió. Lo borrado no cuenta: está en la copia.
+    pub fn changed(&self, root: &Path, cancel: &Cancel) -> io::Result<Option<PathBuf>> {
+        let root = verbatim(root);
+        for entry in WalkDir::new(&root).follow_links(false).min_depth(1) {
+            cancel.check()?;
+            let entry = entry.map_err(io::Error::from)?;
+            let rel = entry.path().strip_prefix(&root).map_err(io::Error::other)?;
+            let before = self.items.get(&self.hasher.hash_one(rel.as_os_str()));
+            // La lista de la carpeta puede ir atrasada: si no cuadra, se mira el archivo.
+            let same = |meta: &Metadata| before == Some(&Self::stamp(meta));
+            if !entry.metadata().is_ok_and(|m| same(&m)) && !same(&fs::symlink_metadata(entry.path())?) {
+                return Ok(Some(strip_verbatim(entry.path())));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Copia `src` en `dst` (que no debe existir). Devuelve lo copiado, contado en el origen, y cómo estaba.
 /// `copied_bytes` avanza a medida que se copia (para la barra de progreso). Con `cancel` se corta, también a
 /// mitad de un archivo grande; lo copiado hasta entonces lo quita quien llama.
-pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<Tally> {
+pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<(Tally, Seen)> {
+    let (src, dst) = (&verbatim(src), &verbatim(dst));
     fs::create_dir(dst)?;
-    let mut tally = Tally::default();
+    let (mut tally, mut seen) = (Tally::default(), Seen::default());
     for entry in WalkDir::new(src).follow_links(false).min_depth(1) {
         cancel.check()?;
         let entry = entry.map_err(io::Error::from)?;
@@ -115,6 +154,8 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
             .strip_prefix(src)
             .map_err(io::Error::other)?;
         let target = dst.join(rel);
+        // Antes de copiarlo: si cambia a la mitad, se nota.
+        seen.note(rel, &fs::symlink_metadata(entry.path()).map_err(not_copied(entry.path()))?);
         let ft = entry.file_type();
         if ft.is_symlink() {
             copy_link(entry.path(), &target).map_err(not_copied(entry.path()))?;
@@ -128,7 +169,7 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
             tally.bytes += n;
         }
     }
-    Ok(tally)
+    Ok((tally, seen))
 }
 
 /// Lo que `CopyFileEx` va contando de un archivo.
@@ -153,7 +194,7 @@ fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) 
         }
         if going.cancel.asked() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
     }
-    let (from, to) = (long(from)?, long(to)?);
+    let (from, to) = (long(from), long(to));
     let mut state = Going { copied_bytes, cancel, done: 0 };
     // SAFETY: rutas acabadas en cero y `state` viven hasta que vuelve la llamada, que no devuelve antes
     // de la última llamada a `going`.
@@ -161,26 +202,9 @@ fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) 
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(state.done) }
 }
 
-/// La ruta para Windows. Las largas necesitan `\\?\` delante para pasar de 260 letras.
-fn long(path: &Path) -> io::Result<Vec<u16>> {
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().collect::<Vec<_>>();
-    let mut out = wide(path.as_os_str());
-    if out.len() >= 240 {
-        let full = std::path::absolute(path)?;
-        let prefix = match full.components().next() {
-            Some(std::path::Component::Prefix(p)) => Some(p.kind()),
-            _ => None,
-        };
-        let all = wide(full.as_os_str());
-        out = match prefix {
-            Some(Prefix::Disk(_)) => wide(r"\\?\".as_ref()).into_iter().chain(all).collect(),
-            // `\\servidor\sitio` pasa a `\\?\UNC\servidor\sitio`.
-            Some(Prefix::UNC(..)) => wide(r"\\?\UNC".as_ref()).into_iter().chain(all.into_iter().skip(1)).collect(),
-            _ => all,
-        };
-    }
-    out.push(0);
-    Ok(out)
+/// La ruta para Windows, acabada en cero.
+fn long(path: &Path) -> Vec<u16> {
+    verbatim(path).as_os_str().encode_wide().chain([0]).collect()
 }
 
 /// Cuenta lo que hay en `root` sin seguir enlaces.
@@ -191,7 +215,7 @@ pub fn tally(root: &Path) -> io::Result<Tally> {
 /// Lo mismo, pero se puede cancelar.
 pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
     let mut tally = Tally::default();
-    for entry in WalkDir::new(root).follow_links(false).min_depth(1) {
+    for entry in WalkDir::new(verbatim(root)).follow_links(false).min_depth(1) {
         cancel.check()?;
         let entry = entry.map_err(io::Error::from)?;
         let ft = entry.file_type();
@@ -276,6 +300,49 @@ mod tests {
     }
 
     #[test]
+    fn names_that_end_in_a_dot_or_a_space_are_not_mixed_up() {
+        let tmp = TempDir::new();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst.pathshift-partial"));
+        fs::create_dir(&src).unwrap();
+        for (name, text) in [("a", "sin punto"), ("a.", "con punto"), ("b ", "con espacio")] {
+            fs::write(verbatim(&src).join(name), text).unwrap();
+        }
+        fs::create_dir(verbatim(&src).join("carpeta.")).unwrap();
+        let (copied, _) = copy_tree(&src, &dst, &AtomicU64::new(0), &Cancel::default()).unwrap();
+        assert_eq!(copied, tally(&dst).unwrap());
+        assert_eq!((copied.files, copied.dirs), (3, 1));
+        assert_eq!(fs::read(verbatim(&dst).join("a.")).unwrap(), b"con punto");
+        assert_eq!(fs::read(verbatim(&dst).join("a")).unwrap(), b"sin punto");
+        crate::core::safe_fs::remove_staging(&dst).unwrap();
+        assert!(!dst.exists());
+        // Para que el resto se pueda limpiar.
+        let owned = tmp.path().join("src.pathshift-bak");
+        fs::rename(&src, &owned).unwrap();
+        crate::core::safe_fs::delete_owned(&owned).unwrap();
+    }
+
+    #[test]
+    fn what_changes_after_being_copied_is_noticed() {
+        let tmp = TempDir::new();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for name in ["uno", "dos", "sub/tres"] {
+            fs::write(src.join(name), b"igual").unwrap();
+        }
+        let (_, seen) = copy_tree(&src, &tmp.path().join("dst"), &AtomicU64::new(0), &Cancel::default()).unwrap();
+        let changed = || seen.changed(&src, &Cancel::default()).unwrap();
+        assert_eq!(changed(), None);
+        fs::create_dir(src.join("nueva")).unwrap();
+        assert_eq!(changed(), Some(src.join("nueva")));
+        fs::rename(src.join("nueva"), tmp.path().join("fuera")).unwrap();
+        // Mismo tamaño, otra fecha.
+        let file = fs::File::options().write(true).open(src.join("sub/tres")).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        drop(file);
+        assert_eq!(changed(), Some(src.join("sub").join("tres")));
+    }
+
+    #[test]
     fn whoever_comes_first_wins() {
         let c = Cancel::default();
         assert!(c.open() && c.close().is_ok() && !c.ask() && !c.asked(), "ya no se puede");
@@ -295,7 +362,7 @@ mod tests {
 
         let dst = tmp.path().join("dst");
         let progress = AtomicU64::new(0);
-        let copied = copy_tree(&src, &dst, &progress, &Cancel::default()).unwrap();
+        let (copied, _) = copy_tree(&src, &dst, &progress, &Cancel::default()).unwrap();
 
         let expected = Tally {
             files: 2,
