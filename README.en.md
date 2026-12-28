@@ -31,7 +31,7 @@ so programs keep working as if nothing had changed.
   «My links» without breaking anything.
 - **When something is in the way**: it says which program has the folder open and lets you close it
   right there, like pressing its X. If a permission is missing, it opens again as administrator with
-  what you already chose. Expert mode can also force it to close, with a warning first. It never closes
+  what you already chose. If the program has no window (or in expert mode) it can also force it to close, with a warning first. It never closes
   Windows programs.
 - On those two pages you choose where from, where to and the link type on the left, and a panel on
   the right always tells you **what is next**: the steps, how it will end up, the progress and the result.
@@ -42,14 +42,27 @@ so programs keep working as if nothing had changed.
 - **Your way**: the menu can sit on the left, top, right or bottom. The card can be dragged
   to either side, it can stay always visible or hidden (Ctrl + B shows it; the key can be changed), and its shortcuts
   and drives can be a list or a grid. Each part scrolls and resizes on its own.
+- **Add quickly**: drag the folders, copy them in File Explorer and paste them with Ctrl + V, or
+  select them all and use «Move with PathShift» in the right-click menu (turn it on in Settings).
+- **Temporary shortcuts**: the last places where you saved something appear in «To» until PathShift
+  closes; press «+» to keep them.
+- **Keyboard and Help**: every key can be changed, and F1 opens an offline Help that explains each
+  error: what happened, how your data is and what to do.
+- **Effects your way**: four styles, or each effect on its own (on or off, strength and speed). If
+  Windows has animations turned off, PathShift does not move either.
+- **No interruptions**: while it copies, the PC does not go to sleep on its own. The screen can turn off.
 - **My links**: lists past operations and the state of each link
-  (OK, broken, drive disconnected). From there you can:
+  (OK, broken, drive disconnected). The ones with the same name, or in the same master folder, are
+  shown together as a group; nothing moves on the drive. From there you can:
   - **Undo**: bring the data back to its original place.
-  - **Free space**: send the original's backup copy to the Recycle Bin.
+  - **Free space**: send the original's backup copy to the Recycle Bin, one by one, for the ones you
+    tick or for all that work. The space comes back when you empty the Recycle Bin.
   - **Repair**: if the destination drive changed letter (e.g. `D:` -> `E:`),
     find it by its volume serial number and recreate the link. If a program replaced
     the link with a new folder (it often happens after an update), it is set aside as
     `*.pathshift-new`, without deleting it, and the link is put back.
+  - **Remove from the list** the links that no longer exist, when their files are gone too. Nothing
+    is deleted, and it is not offered while the drive is disconnected.
   - **Show** only part of the list, and **sort** it.
   - **Clear history** of finished operations that leave nothing on disk.
   - See **how much you moved off each drive**, and open the source or destination

@@ -12,7 +12,7 @@ use egui_phosphor::regular as icon;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage, SetWindowSubclass, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
@@ -46,6 +46,8 @@ struct Shared {
     pressed: Cell<bool>,
     /// Tamaño mínimo del contenido, en píxeles (cambia con el tamaño de la interfaz).
     min: Cell<(i32, i32)>,
+    /// Se pulsó Ctrl + V: si lo copiado son archivos, a egui no le llega nada.
+    paste: Cell<bool>,
 }
 
 pub struct WindowBar {
@@ -68,6 +70,7 @@ impl WindowBar {
             hover: Cell::new(false),
             pressed: Cell::new(false),
             min: Cell::new((0, 0)),
+            paste: Cell::new(false),
         }));
         // SAFETY: ventana de este hilo; `shared` no se libera nunca.
         if unsafe { SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, std::ptr::from_ref(shared) as usize) } == 0 {
@@ -82,6 +85,11 @@ impl WindowBar {
             ctx.load_texture("logo", image, smooth)
         });
         Some(Self { hwnd: id, shared, logo })
+    }
+
+    /// Se pulsó Ctrl + V desde la última vez.
+    pub fn take_paste(&self) -> bool {
+        self.shared.paste.take()
     }
 
     /// Que la ventana no se haga más pequeña que lo que cabe; si ya lo es, crece.
@@ -358,6 +366,14 @@ unsafe extern "system" fn window_proc(
                 PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, 0);
             }
             0
+        }
+        // La primera vez, no al dejarla pulsada. AltGr llega como Ctrl + Alt.
+        WM_KEYDOWN if wparam == usize::from(VK_V) && lparam & (1 << 30) == 0 => {
+            let down = |key: u16| GetKeyState(i32::from(key)) < 0;
+            if down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU) {
+                shared.paste.set(true);
+            }
+            next()
         }
         WM_DPICHANGED => {
             // Al pasar a un monitor con otra escala, winit vuelve a sumar la barra.

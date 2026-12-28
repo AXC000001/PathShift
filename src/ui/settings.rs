@@ -10,9 +10,11 @@ use super::create_link::{label_cell, path_row, pick_folder, symlink_hint};
 use super::dock;
 use super::shortcuts::Lists;
 use super::stepper::{self, Choice};
-use super::{theme, green, red, yellow};
+use super::{help, motion, theme, green, red, yellow};
+use crate::core::effects::{self, Fx, Preset};
 use crate::core::settings::{ColorMode, LinksOrder, Settings, WindowPlace};
-use crate::core::interface::{Combo, Interface, MenuPlace, PanelView};
+use crate::core::keys::{Act, Combo, Keys};
+use crate::core::interface::{Interface, MenuPlace, PanelView};
 use crate::core::{data_dir, shell_menu, update};
 use crate::core::i18n::{self, t, Lang};
 use crate::core::{detector, LinkKind};
@@ -166,15 +168,22 @@ impl SymlinkStatus {
 enum Group {
     #[default]
     Look,
+    Effects,
     General,
+    Keys,
     Advanced,
+    Help,
 }
 
 pub struct SettingsState {
     group: Group,
-    /// Esperando la combinación nueva para los atajos y discos.
-    catching: bool,
-    combo_error: bool,
+    /// De qué se está eligiendo la tecla, y por qué no valió la que se pulsó.
+    catching: Option<Act>,
+    key_error: Option<String>,
+    help: help::HelpState,
+    /// El efecto abierto, y cómo está el recuadro de prueba.
+    fx_open: Option<Fx>,
+    sample: Sample,
     settings: Settings,
     /// Lo último guardado en disco (para guardar solo cuando algo cambia).
     saved: Settings,
@@ -199,6 +208,14 @@ pub struct SettingsState {
     shell_menu: bool,
     shell_error: Option<String>,
     update: Update,
+}
+
+/// El recuadro de prueba de los efectos.
+#[derive(Default)]
+struct Sample {
+    page: usize,
+    big: bool,
+    window: bool,
 }
 
 /// Lo que se pide sobre la carpeta de datos.
@@ -230,8 +247,11 @@ impl SettingsState {
     fn with(path: Option<PathBuf>, settings: Settings) -> Self {
         Self {
             group: Group::default(),
-            catching: false,
-            combo_error: false,
+            catching: None,
+            key_error: None,
+            help: help::HelpState::default(),
+            fx_open: None,
+            sample: Sample::default(),
             saved: settings.clone(),
             settings,
             path,
@@ -332,7 +352,7 @@ impl SettingsState {
     }
 
     pub fn shortcuts(&self) -> Lists {
-        Lists { from: self.settings.shortcuts_from.clone(), to: self.settings.shortcuts_to.clone() }
+        Lists { from: self.settings.shortcuts_from.clone(), to: self.settings.shortcuts_to.clone(), temp: Vec::new() }
     }
 
     /// Lo que se cambia en la tarjeta de atajos y discos. `save`: guardar ya (mientras se
@@ -345,47 +365,69 @@ impl SettingsState {
         }
     }
 
-    /// Teclas de los atajos y discos: cambia la combinación si se está eligiendo y, si no,
-    /// `true` cuando se pulsa la elegida. Va antes que nadie: así no la escribe un campo.
-    pub fn combo_pressed(&mut self, ctx: &egui::Context) -> bool {
-        let (key, editing) = ctx.input_mut(|i| {
-            let wanted = &self.settings.interface.combo;
-            let catching = self.catching;
-            let mut key = None;
+    /// Va antes que nadie, para que no la escriba un campo: cambia la tecla que se esté
+    /// eligiendo y, si no, dice qué hace la que se pulsó.
+    pub fn key_pressed(&mut self, ctx: &egui::Context) -> Option<Act> {
+        let (mut done, mut typed) = (None, None);
+        let editing = ctx.input_mut(|i| {
             // Copiar, cortar y pegar no llegan como teclas.
             let editing = i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
             i.events.retain(|e| {
-                let egui::Event::Key { key: k, pressed: true, repeat, modifiers: m, .. } = e else { return true };
-                let combo = Combo { ctrl: m.ctrl, alt: m.alt, shift: m.shift, key: k.name().to_owned() };
-                if !catching && combo != *wanted {
-                    return true;
+                let egui::Event::Key { key, pressed: true, repeat, modifiers: m, .. } = e else { return true };
+                let combo = Combo::pressed(m.ctrl, m.alt, m.shift, key.name());
+                if self.catching.is_some() {
+                    if !repeat {
+                        typed = Some(combo);
+                    }
+                    return false;
                 }
-                if !repeat {
-                    key = Some(combo);
+                let Some(act) = self.settings.keys.act(&combo) else { return true };
+                // Dejarla pulsada solo sirve para el tamaño.
+                if !repeat || matches!(act, Act::Bigger | Act::Smaller) {
+                    done = Some(act);
                 }
                 false
             });
-            (key, editing)
+            editing
         });
-        if !self.catching {
-            return key.is_some();
+        let Some(act) = self.catching else { return done };
+        match typed {
+            Some(k) if k.key == "Escape" => self.stop_catching(),
+            Some(k) if k.is_free() => match self.settings.keys.set(act, k.clone()) {
+                Ok(()) => {
+                    self.stop_catching();
+                    self.persist_or_warn();
+                }
+                Err(other) => {
+                    let (keys, name) = (k.text(dock::shift()), act_name(other));
+                    self.key_error = Some(tr!("{keys} ya es de «{name}». Elige otra, o cambia antes esa.", "{keys} already belongs to «{name}». Choose another one, or change that one first."));
+                }
+            },
+            Some(_) => self.key_error = Some(not_that_one()),
+            None if editing => self.key_error = Some(not_that_one()),
+            None => {}
         }
-        match key {
-            Some(k) if k.key == "Escape" => (self.catching, self.combo_error) = (false, false),
-            Some(k) if k.is_free() => {
-                self.settings.interface.combo = k;
-                (self.catching, self.combo_error) = (false, false);
-                self.persist_or_warn();
-            }
-            None => self.combo_error |= editing,
-            Some(_) => self.combo_error = true,
-        }
-        false
+        done
+    }
+
+    /// Cómo se escribe la tecla de `act`.
+    pub fn key_text(&self, act: Act) -> String {
+        self.settings.keys.get(act).text(dock::shift())
+    }
+
+    /// Se está esperando a que se pulse una combinación.
+    pub fn is_catching(&self) -> bool {
+        self.catching.is_some()
     }
 
     /// Deja de esperar una combinación, p. ej. al salir de la página.
     pub fn stop_catching(&mut self) {
-        (self.catching, self.combo_error) = (false, false);
+        (self.catching, self.key_error) = (None, None);
+    }
+
+    /// Enseña la Ayuda (F1).
+    pub fn open_help(&mut self) {
+        self.group = Group::Help;
     }
 
     pub fn set_links_order(&mut self, order: LinksOrder) {
@@ -450,12 +492,15 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
     theme::header(
         ui,
         t("Configuración", "Settings"),
-        t("Se guarda sola al cambiar cualquier cosa.", "Saved automatically whenever you change something."),
+        if st.group == Group::Help { t("Preguntas y errores explicados. Funciona sin internet.", "Questions and errors explained. Works offline.") } else { t("Se guarda sola al cambiar cualquier cosa.", "Saved automatically whenever you change something.") },
         |ui| {
             let groups = [
                 Choice::new(Group::Look, t("Interfaz", "Interface")),
+                Choice::new(Group::Effects, t("Efectos", "Effects")),
                 Choice::new(Group::General, t("General", "General")),
+                Choice::new(Group::Keys, t("Teclado", "Keyboard")),
                 Choice::new(Group::Advanced, t("Avanzado", "Advanced")),
+                Choice::new(Group::Help, t("Ayuda", "Help")),
             ];
             if let Some(group) = stepper::show(ui, t("Sección", "Section"), stepper::WIDTH, st.group, &groups) {
                 st.group = group;
@@ -464,18 +509,25 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
             }
         },
     );
-    if st.group != Group::Look || !ui.input(|i| i.focused) {
+    if st.group != Group::Keys || !ui.input(|i| i.focused) {
         st.stop_catching();
     }
     // En «Avanzado» sale junto a lo que se acaba de tocar.
     if let Some((color, msg)) = st.message.as_ref().filter(|_| st.group != Group::Advanced) {
         theme::status(ui, *color, msg);
+        if *color == red() {
+            help::why(ui, msg);
+        }
         ui.add_space(8.0);
     }
     theme::page_scroll(ui, st.group as u8, |ui| {
+        theme::appear(ui, "settings", st.group as u8);
         let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
             Group::Look => &[look_section, place_section],
+            Group::Effects => &[style_section, sample_section, fx_section],
             Group::General => &[general_section, defaults_section, explorer_section, about_section],
+            Group::Keys => &[page_keys_section, view_keys_section, fixed_keys_section],
+            Group::Help => &[|ui, st| help::show(ui, &mut st.help)],
             Group::Advanced => &[symlink_section, data_section, expert_section],
         };
         for (n, section) in sections.iter().enumerate() {
@@ -492,7 +544,7 @@ fn explorer_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     theme::card(ui, Some(t("Explorador de Windows", "File Explorer")), |ui| {
         let mut on = st.shell_menu;
         if ui
-            .checkbox(&mut on, t("«Mover con PathShift» al hacer clic derecho en una carpeta", "«Move with PathShift» when you right-click a folder"))
+            .checkbox(&mut on, t("«Mover con PathShift» al hacer clic derecho en carpetas", "«Move with PathShift» when you right-click folders"))
             .changed()
         {
             let result = if on { shell_menu::turn_on() } else { shell_menu::turn_off() };
@@ -502,13 +554,14 @@ fn explorer_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 .map(|e| tr!("No se pudo cambiar el menú del Explorador: {e}", "The Explorer menu could not be changed: {e}"));
         }
         theme::help(ui, t(
-            "En Windows 11 sale en «Mostrar más opciones». Solo abre PathShift con esa carpeta puesta: no mueve nada. \
+            "En Windows 11 sale en «Mostrar más opciones». Sirve con varias carpetas a la vez. Solo abre PathShift con ellas puestas: no mueve nada. \
              Apágalo antes de borrar PathShift.",
-            "In Windows 11 it is under «Show more options». It only opens PathShift with that folder filled in: nothing is moved. \
+            "In Windows 11 it is under «Show more options». It works with several folders at once. It only opens PathShift with them filled in: nothing is moved. \
              Turn it off before deleting PathShift.",
         ));
         if let Some(e) = &st.shell_error {
             theme::status(ui, red(), e);
+            help::why(ui, e);
         }
     });
 }
@@ -525,7 +578,7 @@ fn about_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     theme::card(ui, Some(&tr!("PathShift {}", "PathShift {}", update::VERSION)), |ui| {
         ui.horizontal(|ui| {
             let asking = matches!(st.update, Update::Asking(_));
-            if ui.add_enabled(!asking, egui::Button::new(t("Buscar actualizaciones", "Check for updates"))).clicked() {
+            if ui.add_enabled(!asking, theme::button(t("Buscar actualizaciones", "Check for updates"))).clicked() {
                 let (tx, rx) = mpsc::channel();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
@@ -534,7 +587,7 @@ fn about_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 });
                 st.update = Update::Asking(rx);
             }
-            if ui.button(t("Ver en GitHub", "View on GitHub")).clicked() {
+            if ui.add(theme::button(t("Ver en GitHub", "View on GitHub"))).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(update::REPO_URL));
             }
             if asking {
@@ -549,7 +602,10 @@ fn about_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 }
             }
             Update::Answer(Ok(None)) => theme::status(ui, green(), t("Tienes la última versión.", "You have the latest version.")),
-            Update::Answer(Err(e)) => theme::status(ui, red(), &tr!("No se pudo buscar: {e}", "The check failed: {e}")),
+            Update::Answer(Err(e)) => {
+                theme::status(ui, red(), &tr!("No se pudo buscar: {e}", "The check failed: {e}"));
+                help::why(ui, e);
+            }
             _ => {}
         }
         theme::help(ui, t(
@@ -566,6 +622,199 @@ fn look_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         split_line(ui);
         scale_rows(ui, st);
     });
+}
+
+/// Estilos ya hechos. Si Windows no quiere animaciones, manda Windows.
+fn style_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    let moves = motion::windows_moves(ui.ctx());
+    // Windows puede cambiarlo con esta página delante.
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    theme::card(ui, Some(t("Estilo", "Style")), |ui| {
+        let now = st.settings.effects.preset();
+        if moves {
+            // En la misma línea: que ajustar a mano no empuje la página bajo el ratón.
+            let on = t("Windows tiene las animaciones encendidas.", "Windows has animations turned on.");
+            let own = t("Personalizado: lo ajustaste a tu gusto.", "Custom: you adjusted it to your liking.");
+            theme::help(ui, &if now.is_none() { format!("{on} {own}") } else { on.to_owned() });
+        } else {
+            theme::status(ui, yellow(), t(
+                "Windows tiene las animaciones apagadas, así que aquí también. Tus ajustes se guardan para cuando las enciendas.",
+                "Windows has animations turned off, so they are off here too. Your settings are kept for when you turn them on.",
+            ));
+        }
+        ui.add_space(4.0);
+        ui.add_enabled_ui(moves, |ui| {
+            let mut new = now;
+            theme::choices(ui, &mut new, &[
+                (Some(Preset::Off), icon::PROHIBIT, t("Apagado", "Off"), t("Todo cambia al instante", "Everything changes at once")),
+                (Some(Preset::Calm), icon::LEAF, t("Tranquilo", "Calm"), t("Corto y sin adornos", "Short and plain")),
+                (Some(Preset::Balanced), icon::SCALES, t("Equilibrado", "Balanced"), t("Como viene de fábrica", "The factory setting")),
+                (Some(Preset::Lively), icon::SPARKLE, t("Vivo", "Lively"), t("Más luz y más rebote", "More light and more bounce")),
+            ], |_| moves);
+            if let Some(preset) = new.filter(|_| new != now) {
+                st.settings.effects = preset.effects();
+                st.persist_or_warn();
+            }
+        });
+    });
+}
+
+/// Un trocito de la app para ver cómo queda.
+fn sample_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    const HEIGHT: f32 = 168.0;
+    let c = theme::colors();
+    let moves = motion::windows_moves(ui.ctx());
+    theme::card(ui, Some(t("Pruébalo aquí", "Try it here")), |ui| {
+        ui.add_enabled_ui(moves, |ui| {
+            ui.horizontal(|ui| {
+                if ui.add(theme::button(t("Otra página", "Another page"))).clicked() {
+                    st.sample.page = 1 - st.sample.page;
+                }
+                let size = if st.sample.big { t("Achicar", "Shrink") } else { t("Agrandar", "Enlarge") };
+                if ui.add(theme::button(size)).clicked() {
+                    st.sample.big = !st.sample.big;
+                }
+                let window = if st.sample.window { t("Cerrar ventana", "Close window") } else { t("Abrir ventana", "Open window") };
+                if ui.add(theme::button(window)).clicked() {
+                    st.sample.window = !st.sample.window;
+                }
+            });
+        });
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
+        let id = ui.id().with("sample");
+        ui.painter().rect(rect, theme::RADIUS, c.bg, egui::Stroke::new(1.0_f32, c.border));
+        ui.painter().add(motion::light(ui, id, rect, theme::RADIUS));
+        let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("sample").max_rect(rect));
+        let ui = &mut inner;
+        ui.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
+
+        let from = motion::mark(ui);
+        motion::turn(ui, "sample", st.sample.page, |ui| sample_page(ui, rect, st.sample.page));
+        let ctx = ui.ctx().clone();
+        let size = motion::follow(&ctx, id.with("size"), if st.sample.big { 1.2 } else { 1.0 }, motion::time(&ctx, Fx::Zoom, 0.2), 0.0);
+        motion::bend(ui, from, motion::scale(rect.center(), size, egui::Vec2::ZERO), Some(ui.clip_rect()));
+
+        let play = motion::of(&ctx, Fx::Window);
+        let bounce = if st.sample.window { motion::of(&ctx, Fx::Bounce).map_or(0.0, |p| 0.9 * p.strength) } else { 0.0 };
+        let open = motion::follow(&ctx, id.with("window"), if st.sample.window { 1.0 } else { 0.0 }, motion::time(&ctx, Fx::Window, 0.24), bounce);
+        if open > 0.0 {
+            let from = motion::mark(ui);
+            ui.scope(|ui| {
+                ui.multiply_opacity(open.min(1.0));
+                sample_window(ui, egui::Rect::from_center_size(rect.center(), egui::vec2(280.0, 104.0)));
+            });
+            motion::bend(ui, from, motion::window_pose(rect.center(), open, play.map_or(0.0, |p| p.strength)), Some(ui.clip_rect()));
+        }
+    });
+}
+
+/// Una página de mentira: título y tres filas.
+fn sample_page(ui: &egui::Ui, rect: egui::Rect, page: usize) {
+    let c = theme::colors();
+    let p = ui.painter();
+    let left = rect.left() + theme::PAD;
+    let (title, glyph) = if page == 0 { (t("Mover carpeta", "Move folder"), icon::FOLDER) } else { (t("Mis enlaces", "My links"), icon::LINK) };
+    p.text(egui::pos2(left, rect.top() + 24.0), egui::Align2::LEFT_CENTER, title, theme::strong_font(theme::SIZE_BODY), c.text);
+    for n in 0..3 {
+        let row = egui::Rect::from_min_size(egui::pos2(left, rect.top() + 44.0 + n as f32 * 38.0), egui::vec2(rect.width() - 2.0 * theme::PAD, 32.0));
+        p.rect(row, theme::RADIUS, c.surface, egui::Stroke::new(1.0_f32, c.border));
+        p.text(row.left_center() + egui::vec2(18.0, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(theme::ICON), c.teal);
+        let part = [0.42, 0.3, 0.36][(n + page) % 3];
+        p.rect_filled(egui::Rect::from_center_size(row.left_center() + egui::vec2(36.0 + row.width() * part / 2.0, 0.0), egui::vec2(row.width() * part, 6.0)), 3.0, c.border);
+    }
+}
+
+fn sample_window(ui: &egui::Ui, rect: egui::Rect) {
+    let c = theme::colors();
+    let p = ui.painter();
+    p.rect(rect, theme::CARD_RADIUS, c.control, egui::Stroke::new(1.0_f32, theme::mix(c.border, c.text_weak, 0.4)));
+    p.text(rect.center_top() + egui::vec2(0.0, 26.0), egui::Align2::CENTER_CENTER, t("Una ventana", "A window"), theme::strong_font(theme::SIZE_BODY), c.text);
+    p.text(rect.center_top() + egui::vec2(0.0, 52.0), egui::Align2::CENTER_CENTER, t("Se abre y se cierra así.", "It opens and closes like this."), egui::FontId::proportional(theme::SIZE_SMALL), c.text_weak);
+    p.rect_filled(egui::Rect::from_center_size(rect.center_bottom() - egui::vec2(0.0, 20.0), egui::vec2(72.0, 14.0)), 7.0, c.accent);
+}
+
+fn fx_text(fx: Fx) -> (&'static str, &'static str, &'static str) {
+    match fx {
+        Fx::Base => (icon::ARROWS_OUT_LINE_VERTICAL, t("Deslizar y desplegar", "Slide and unfold"), t("Lo elegido, las filas que se abren y los pasos", "The selection, rows that open, and the steps")),
+        Fx::Scroll => (icon::MOUSE_SCROLL, t("Desplazamiento suave", "Smooth scrolling"), t("La rueda del ratón desliza la página sin saltos", "The mouse wheel glides the page without jumps")),
+        Fx::Light => (icon::SUN, t("Luz bajo el ratón", "Light under the mouse"), t("Un brillo tenue en los recuadros grandes", "A faint glow in the big boxes")),
+        Fx::Wave => (icon::WAVES, t("Onda al pulsar", "Ripple when pressing"), t("Sale de donde pulsas", "It starts where you press")),
+        Fx::Bounce => (icon::BASKETBALL, t("Rebote", "Bounce"), t("Lo que pulsas se hunde un poco y vuelve", "What you press sinks a little and comes back")),
+        Fx::Window => (icon::APP_WINDOW, t("Zoom de ventanas", "Window zoom"), t("Las preguntas y las listas crecen al abrirse", "Questions and lists grow as they open")),
+        Fx::Page => (icon::CARDS, t("Zoom entre páginas", "Page zoom"), t("La página se acerca al cambiar", "The page zooms in when you switch")),
+        Fx::Zoom => (icon::MAGNIFYING_GLASS_PLUS, t("Zoom de la interfaz", "Interface zoom"), t("Al agrandar o achicar todo", "When you make everything bigger or smaller")),
+    }
+}
+
+/// Todos, cada uno con su interruptor. Al pulsar la fila salen sus deslizadores.
+fn fx_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    let moves = motion::windows_moves(ui.ctx());
+    theme::card(ui, Some(t("Uno por uno", "One by one")), |ui| {
+        ui.add_enabled_ui(moves, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (n, fx) in Fx::ALL.into_iter().enumerate() {
+                if n > 0 {
+                    theme::divider(ui);
+                }
+                fx_row(ui, st, fx);
+            }
+        });
+    });
+}
+
+fn fx_row(ui: &mut egui::Ui, st: &mut SettingsState, fx: Fx) {
+    let c = theme::colors();
+    let (glyph, name, detail) = fx_text(fx);
+    let open = st.fx_open == Some(fx);
+    let mut new = st.settings.effects.get(fx);
+    let color = if new.on { c.teal } else { c.text_weak };
+    let mut save = false;
+    let pressed = theme::fold_row(ui, name, Some(open), name, (color, glyph), |ui| {
+        if theme::switch(ui, new.on, c.teal, name).clicked() {
+            new.on = !new.on;
+            save = true;
+        }
+    }, |ui| {
+        theme::slide(ui, name);
+        theme::slide(ui, egui::RichText::new(detail).size(theme::SIZE_SMALL).color(c.text_weak));
+    });
+    if pressed {
+        st.fx_open = (!open).then_some(fx);
+    }
+    theme::unfold(ui, name, open, |ui| {
+        ui.add_space(12.0);
+        ui.add_enabled_ui(new.on, |ui| {
+            // Aquí «intensidad» no diría qué cambia.
+            let strength = if fx == Fx::Scroll { t("Avance", "Distance") } else { t("Intensidad", "Strength") };
+            save |= fx_slider(ui, strength, &mut new.strength, effects::STRENGTH);
+            save |= fx_slider(ui, t("Velocidad", "Speed"), &mut new.speed, effects::SPEED);
+        });
+    });
+    // Se ve al momento; se guarda al soltar.
+    *st.settings.effects.get_mut(fx) = new;
+    if save {
+        st.persist_or_warn();
+    }
+}
+
+/// Nombre, deslizador y número. Devuelve si toca guardar.
+fn fx_slider(ui: &mut egui::Ui, name: &str, value: &mut u16, (min, max): (u16, u16)) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        label_cell(ui, name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(10.0);
+            ui.allocate_ui_with_layout(egui::vec2(52.0, theme::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("{value} %")).color(theme::colors().text_weak));
+            });
+            ui.spacing_mut().interact_size.y = 20.0;
+            ui.spacing_mut().slider_width = ui.available_width().max(80.0);
+            let resp = ui.add(egui::Slider::new(value, min..=max).step_by(5.0).show_value(false).trailing_fill(true));
+            resp.drag_stopped() || (resp.changed() && !resp.dragged())
+        })
+        .inner
+    })
+    .inner
 }
 
 fn general_section(ui: &mut egui::Ui, st: &mut SettingsState) {
@@ -596,14 +845,13 @@ fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         let looks = [(false, t("Lista", "List")), (true, t("Cuadrícula", "Grid"))];
         set_row(ui, t("Atajos", "Shortcuts"), &mut new.shortcuts_grid, &looks);
         set_row(ui, t("Discos", "Drives"), &mut new.drives_grid, &looks);
-        combo_row(ui, st);
         if new.names || new.panel == PanelView::Always {
             theme::help(ui, t(
                 "En una ventana estrecha, lo que está siempre a la vista se encoge para no quitarle sitio a la página.",
                 "In a narrow window, whatever is always visible shrinks so the page keeps its room.",
             ));
         }
-        let keys = st.settings.interface.combo.text(dock::shift());
+        let keys = st.key_text(Act::Panel);
         theme::help(ui, &tr!(
             "{keys} enseña o guarda los atajos y discos. La tarjeta se mueve arrastrando su título; el borde cambia \
              su ancho, y las líneas entre sus partes, el alto de cada una.",
@@ -611,7 +859,7 @@ fn place_section(ui: &mut egui::Ui, st: &mut SettingsState) {
              its width, and the lines between its parts, the height of each one.",
         ));
         let factory = Interface::default();
-        if ui.add_enabled(new != factory, egui::Button::new(t("Restaurar interfaz", "Restore interface"))).clicked() {
+        if ui.add_enabled(new != factory, theme::button(t("Restaurar interfaz", "Restore interface"))).clicked() {
             new = factory;
         }
     });
@@ -628,28 +876,91 @@ fn set_row<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, value: &mut T, o
     }
 }
 
-/// La combinación de teclas de los atajos y discos: se pulsa y se teclea la nueva.
-fn combo_row(ui: &mut egui::Ui, st: &mut SettingsState) {
-    let label = t("Tecla para verlos", "Key to show them");
+fn not_that_one() -> String {
+    t(
+        "Esa no se puede: usa Ctrl o Alt con una letra o un número, o una tecla F. Ctrl + C, Ctrl + V y las demás de escribir se quedan como están.",
+        "That one will not work: use Ctrl or Alt with a letter or a number, or an F key. Ctrl + C, Ctrl + V and the other typing keys stay as they are.",
+    )
+    .to_owned()
+}
+
+fn act_name(act: Act) -> &'static str {
+    match act {
+        Act::Move => t("Mover carpeta", "Move folder"),
+        Act::LinkOnly => t("Solo enlazar", "Link only"),
+        Act::Links => t("Mis enlaces", "My links"),
+        Act::Find => t("Buscar enlaces", "Find links"),
+        Act::Settings => t("Configuración", "Settings"),
+        Act::Panel => t("Ver atajos y discos", "Show shortcuts and drives"),
+        Act::Bigger => t("Agrandar la interfaz", "Make the interface bigger"),
+        Act::Smaller => t("Achicar la interfaz", "Make the interface smaller"),
+        Act::Normal => t("Tamaño normal", "Normal size"),
+        Act::Help => t("Abrir la Ayuda", "Open Help"),
+    }
+}
+
+/// Las teclas de las páginas.
+fn page_keys_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Ir a una página", "Go to a page")), |ui| {
+        for act in Act::PAGES {
+            key_row(ui, st, act);
+        }
+    });
+}
+
+fn view_keys_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Vista y ayuda", "View and help")), |ui| {
+        for act in Act::VIEW {
+            key_row(ui, st, act);
+        }
+    });
+}
+
+/// Las que no se cambian, y volver a las de fábrica.
+fn fixed_keys_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(t("Siempre iguales", "Always the same")), |ui| {
+        for (name, key) in [
+            (t("Añadir las carpetas copiadas", "Add the copied folders"), "Ctrl + V"),
+            (t("Cancelar o cerrar", "Cancel or close"), "Esc"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.set_min_height(theme::CONTROL_H);
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(stepper::WIDTH, theme::CONTROL_H), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                        ui.label(egui::RichText::new(key).color(theme::colors().text_weak));
+                    });
+                });
+            });
+        }
+        split_line(ui);
+        theme::help(ui, t("Pulsa una combinación de arriba y teclea la nueva. Esc cancela.", "Press a combination above and type the new one. Esc cancels."));
+        let changed = st.settings.keys != Keys::default();
+        if ui.add_enabled(changed, theme::button(t("Restaurar teclas", "Restore keys"))).clicked() {
+            st.settings.keys = Keys::default();
+            st.stop_catching();
+            st.persist_or_warn();
+        }
+    });
+}
+
+/// Qué hace y su combinación: se pulsa y se teclea la nueva.
+fn key_row(ui: &mut egui::Ui, st: &mut SettingsState, act: Act) {
+    let catching = st.catching == Some(act);
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.label(act_name(act));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let text = if st.catching { t("Pulsa las teclas…", "Press the keys…").to_owned() } else { st.settings.interface.combo.text(dock::shift()) };
-            let button = egui::Button::new(text).fill(if st.catching { theme::colors().selected } else { theme::colors().field });
+            let text = if catching { t("Pulsa las teclas…", "Press the keys…").to_owned() } else { st.key_text(act) };
+            let button = theme::button(text).fill(if catching { theme::colors().selected } else { theme::colors().field });
             let resp = ui.add_sized([stepper::WIDTH, theme::CONTROL_H], button);
-            let hint = t("Púlsalo y teclea la combinación nueva.", "Press it and type the new combination.");
-            if resp.on_hover_text(hint).clicked() {
-                (st.catching, st.combo_error) = (!st.catching, false);
+            if resp.on_hover_text(t("Púlsalo y teclea la combinación nueva.", "Press it and type the new combination.")).clicked() {
+                st.stop_catching();
+                st.catching = (!catching).then_some(act);
             }
         });
     });
-    if st.combo_error {
-        theme::status(ui, yellow(), t(
-            "Esa no se puede: usa Ctrl o Alt con una letra, o una tecla F, que no se use ya (como Ctrl + C).",
-            "That one will not work: use Ctrl or Alt with a letter, or an F key, not already in use (like Ctrl + C).",
-        ));
-    } else if st.catching {
-        theme::help(ui, t("Esc cancela.", "Esc cancels."));
+    if let Some(error) = st.key_error.as_ref().filter(|_| catching) {
+        theme::status(ui, yellow(), error);
     }
 }
 
@@ -747,13 +1058,11 @@ fn scale_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
             ctx.set_zoom_factor(theme::from_percent(pct));
         }
     });
-    theme::help(
-        ui,
-        t(
-            "También con Ctrl + y Ctrl − (Ctrl 0 vuelve a Normal). Tu tamaño personalizado se recuerda.",
-            "Also with Ctrl + and Ctrl − (Ctrl 0 goes back to Normal). Your custom size is remembered.",
-        ),
-    );
+    let [more, less, normal] = [Act::Bigger, Act::Smaller, Act::Normal].map(|a| st.key_text(a));
+    theme::help(ui, &tr!(
+        "También con {more} y {less} ({normal} vuelve a Normal). Tu tamaño personalizado se recuerda.",
+        "Also with {more} and {less} ({normal} goes back to Normal). Your custom size is remembered.",
+    ));
 }
 
 /// Idioma de la interfaz. Se aplica al momento y se guarda.
@@ -842,7 +1151,7 @@ fn symlink_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                     st.message = Some((red(), tr!("\u{E4F8} No se pudo abrir la configuración: {e}", "\u{E4F8} Settings could not be opened: {e}")));
                 }
             }
-            if ui.button(t("\u{E094} Volver a comprobar", "\u{E094} Check again")).clicked() {
+            if ui.add(theme::button(t("\u{E094} Volver a comprobar", "\u{E094} Check again"))).clicked() {
                 st.symlinks = SymlinkStatus::check(true);
             }
         });
@@ -915,6 +1224,9 @@ fn expert_section(ui: &mut egui::Ui, st: &mut SettingsState) {
         if let Some((color, msg)) = &st.message {
             ui.add_space(8.0);
             theme::status(ui, *color, msg);
+            if *color == red() {
+                help::why(ui, msg);
+            }
         }
     });
 }
@@ -932,7 +1244,7 @@ fn danger_row(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             let on = toggle.get(&st.settings);
-            if theme::switch(ui, on || st.asking == Some(toggle), name).clicked() {
+            if theme::switch(ui, on || st.asking == Some(toggle), yellow(), name).clicked() {
                 if on {
                     st.set(toggle, false);
                 } else if st.asking == Some(toggle) {
@@ -993,7 +1305,7 @@ fn warning_panel(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
         });
         ui.add_space(8.0);
         theme::centered_row(ui, "buttons", |ui| {
-            cancel = ui.button(if expert { t("Que se quede", "Let her stay") } else { t("Cancelar", "Cancel") }).clicked();
+            cancel = ui.add(theme::button(if expert { t("Que se quede", "Let her stay") } else { t("Cancelar", "Cancel") })).clicked();
             go = ui.add(theme::primary(if expert { t("Despedirla", "Fire her") } else { t("Activar", "Turn on") })).clicked();
         });
     });
@@ -1010,7 +1322,7 @@ fn warning_panel(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
 
 /// Recuadro con un título y cosas cortas, todo centrado.
 fn fact_box(ui: &mut egui::Ui, title: &str, color: egui::Color32, glyph: &str, items: &[&str]) {
-    theme::card_frame(theme::colors().border).show(ui, |ui| {
+    theme::lit_frame(ui, theme::card_frame(theme::colors().border), |ui| {
         ui.set_width(ui.available_width());
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1038,23 +1350,24 @@ fn data_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                 theme::slide(ui, dir.display().to_string());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button(t("Cambiar", "Change")).clicked() {
+                    if ui.add(theme::button(t("Cambiar", "Change"))).clicked() {
                         if let Some(p) = pick_folder(t("Carpeta para los datos de PathShift", "Folder for PathShift's data"), "") {
                             st.data_request = Some(DataRequest::MoveTo(p));
                         }
                     }
-                    if ui.add_enabled(!at_home, egui::Button::new(t("Volver al original", "Back to the original"))).clicked() {
+                    if ui.add_enabled(!at_home, theme::button(t("Volver al original", "Back to the original"))).clicked() {
                         st.data_request = home.map(DataRequest::MoveTo);
                     }
                 });
             }
             Err(e) => {
                 theme::status(ui, red(), &tr!("No se pueden leer los datos: {e}.", "The data cannot be read: {e}."));
+                help::why(ui, e);
                 ui.horizontal(|ui| {
                     if ui.add(theme::suggested(t("Volver a probar", "Try again"))).clicked() {
                         st.data_request = Some(DataRequest::Retry);
                     }
-                    let fresh = ui.button(t("Usar la carpeta original", "Use the original folder")).on_hover_text(t(
+                    let fresh = ui.add(theme::button(t("Usar la carpeta original", "Use the original folder"))).on_hover_text(t(
                         "Empieza con un historial vacío. El de la otra carpeta no se toca.",
                         "Starts with an empty history. The one in the other folder is not touched.",
                     ));
@@ -1071,16 +1384,19 @@ fn data_section(ui: &mut egui::Ui, st: &mut SettingsState) {
             ));
             ui.horizontal(|ui| {
                 let hint = t("Los de ahora se quedan donde están, sin usarse.", "The current ones stay where they are, unused.");
-                if ui.button(t("Usar esos datos", "Use that data")).on_hover_text(hint).clicked() {
+                if ui.add(theme::button(t("Usar esos datos", "Use that data"))).on_hover_text(hint).clicked() {
                     st.data_request = Some(DataRequest::Adopt(dir));
                 }
-                if ui.button(t("Dejarlo como está", "Leave it as it is")).clicked() {
+                if ui.add(theme::button(t("Dejarlo como está", "Leave it as it is"))).clicked() {
                     st.data_found = None;
                 }
             });
         }
         if let Some((color, msg)) = &st.data_message {
             theme::status(ui, *color, msg);
+            if *color == red() {
+                help::why(ui, msg);
+            }
         }
     });
 }
@@ -1088,6 +1404,57 @@ fn data_section(ui: &mut egui::Ui, st: &mut SettingsState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::safe_fs::test_util::TempDir;
+
+    /// La sección «Efectos» en una ventana, con Windows de un modo u otro.
+    fn effects_page(st: &mut SettingsState, windows: bool, clicks: &[egui::Pos2]) -> Vec<(String, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1400.0));
+        let mut texts = Vec::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                motion::tests::pretend(ctx, Preset::Off, windows);
+                egui::CentralPanel::default().show(ctx, |ui| show(ui, st));
+            });
+            texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() / 2.0)),
+                _ => None,
+            }).collect();
+        };
+        frame(vec![]);
+        frame(vec![]);
+        for at in clicks {
+            let button = |pressed| egui::Event::PointerButton { pos: *at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(vec![egui::Event::PointerMoved(*at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            frame(vec![]);
+        }
+        texts
+    }
+
+    #[test]
+    fn effects_can_be_chosen_only_if_windows_moves() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("settings.json");
+        let mut st = SettingsState::with(Some(path.clone()), Settings::default());
+        st.group = Group::Effects;
+        let find = |texts: &[(String, egui::Pos2)], what: &str| texts.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("falta {what}")).1;
+        let texts = effects_page(&mut st, false, &[]);
+        assert!(texts.iter().any(|t| t.0.contains("tiene las animaciones apagadas")));
+        let calm = find(&texts, "Tranquilo");
+        effects_page(&mut st, false, &[calm]);
+        assert_eq!(st.settings.effects.preset(), Some(Preset::Balanced), "con Windows apagado no se toca");
+        let calm = find(&effects_page(&mut st, true, &[]), "Tranquilo");
+        let texts = effects_page(&mut st, true, &[calm]);
+        assert_eq!(Settings::load(&path).effects.preset(), Some(Preset::Calm));
+        // Al pulsar la fila salen sus deslizadores; el efecto no cambia.
+        let texts = effects_page(&mut st, true, &[find(&texts, "Rebote")]);
+        find(&texts, "Intensidad");
+        find(&texts, "Velocidad");
+        assert_eq!(st.settings.effects.preset(), Some(Preset::Calm));
+    }
 
     #[test]
     fn sizes_that_fit_and_the_custom_one() {
@@ -1107,24 +1474,27 @@ mod tests {
         let press = |st: &mut SettingsState, key, ctrl| {
             let modifiers = egui::Modifiers { ctrl, command: ctrl, ..Default::default() };
             let events = [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
-            let mut hit = false;
-            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| hit |= st.combo_pressed(ctx));
+            let mut hit = None;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| hit = hit.or(st.key_pressed(ctx)));
             hit
         };
-        assert!(press(&mut st, egui::Key::B, true));
-        assert!(!press(&mut st, egui::Key::B, false));
-        st.catching = true;
-        assert!(!press(&mut st, egui::Key::J, false));
-        assert!(st.catching && st.combo_error, "una letra suelta no vale");
-        assert!(!press(&mut st, egui::Key::J, true));
-        assert!(!st.catching && !st.combo_error);
-        assert!(press(&mut st, egui::Key::J, true) && !press(&mut st, egui::Key::B, true));
-        st.catching = true;
+        let (panel, links) = (Some(Act::Panel), Some(Act::Links));
+        assert_eq!(press(&mut st, egui::Key::B, true), panel);
+        assert_eq!((press(&mut st, egui::Key::B, false), press(&mut st, egui::Key::Num3, true)), (None, links));
+        st.catching = panel;
+        assert_eq!(press(&mut st, egui::Key::J, false), None);
+        assert!(st.is_catching() && st.key_error.is_some(), "una letra suelta no vale");
+        assert_eq!(press(&mut st, egui::Key::Num3, true), None);
+        assert!(st.is_catching() && st.key_error.as_ref().unwrap().contains("Mis enlaces"), "dice de quién es");
+        assert_eq!(press(&mut st, egui::Key::J, true), None);
+        assert!(!st.is_catching() && st.key_error.is_none());
+        assert_eq!((press(&mut st, egui::Key::J, true), press(&mut st, egui::Key::B, true)), (panel, None));
+        st.catching = panel;
         press(&mut st, egui::Key::Escape, false);
-        assert!(!st.catching && press(&mut st, egui::Key::J, true), "Esc la deja como estaba");
-        st.catching = true;
+        assert!(!st.is_catching() && press(&mut st, egui::Key::J, true) == panel, "Esc la deja como estaba");
+        st.catching = panel;
         st.stop_catching();
-        assert!(press(&mut st, egui::Key::J, true), "fuera de Configuración vuelve a ser la tecla de siempre");
+        assert_eq!(press(&mut st, egui::Key::J, true), panel, "fuera de Configuración vuelve a ser la tecla de siempre");
     }
 
     #[test]

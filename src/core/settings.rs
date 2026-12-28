@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::data_dir;
+use super::effects::Effects;
 use super::i18n::{self, Lang};
 use super::interface::Interface;
+use super::keys::{Act, Keys};
 use super::LinkKind;
 
 /// Orden de «Mis enlaces». Lo que necesita atención va arriba con cualquiera.
@@ -105,6 +107,11 @@ pub struct Settings {
     /// Dónde va el menú y cómo se ven los atajos y los discos.
     #[serde(default)]
     pub interface: Interface,
+    #[serde(default)]
+    pub keys: Keys,
+    /// Efectos de movimiento.
+    #[serde(default)]
+    pub effects: Effects,
     /// Atajos: de dónde se suelen sacar cosas.
     #[serde(default = "appdata")]
     pub shortcuts_from: Vec<Shortcut>,
@@ -147,6 +154,8 @@ impl Default for Settings {
             custom_scale: None,
             links_order: LinksOrder::default(),
             interface: Interface::default(),
+            keys: Keys::default(),
+            effects: Effects::default(),
             shortcuts_from: appdata(),
             shortcuts_to: Vec::new(),
             colors: ColorMode::default(),
@@ -197,6 +206,11 @@ impl Settings {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         s.interface = s.interface.sane();
+        s.keys = s.keys.sane();
+        s.effects = s.effects.sane();
+        if let Some(combo) = s.interface.combo.take().filter(|c| c.is_free()) {
+            let _ = s.keys.set(Act::Panel, combo);
+        }
         s
     }
 
@@ -274,7 +288,10 @@ mod tests {
         let s = Settings::load(&path);
         assert!(s.expert);
         assert_eq!(s.colors, ColorMode::Abyss);
-        assert_eq!(s.interface, Interface { menu: MenuPlace::Right, combo: crate::core::interface::Combo { key: "J".into(), ..Default::default() }, ..Default::default() });
+        assert_eq!(s.interface, Interface { menu: MenuPlace::Right, ..Default::default() });
+        assert_eq!(s.keys.get(Act::Panel).key, "J", "la tecla que se eligió en la beta");
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
     }
 
     #[test]

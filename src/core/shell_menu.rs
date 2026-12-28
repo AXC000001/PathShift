@@ -1,4 +1,5 @@
-//! «Mover con PathShift» en el clic derecho de las carpetas del Explorador.
+//! «Mover con PathShift» en el clic derecho de las carpetas del Explorador. Con varias elegidas,
+//! Windows lo abre una vez por carpeta y `instance` las junta en la misma ventana.
 //!
 //! Solo para el usuario actual (HKCU) y solo si lo activa en Configuración.
 
@@ -23,6 +24,8 @@ pub fn turn_on() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let result = write(KEY, "", t("Mover con PathShift", "Move with PathShift"))
         .and_then(|()| write(KEY, "Icon", &format!("\"{}\"", exe.display())))
+        // Con más de 15 carpetas elegidas, el Explorador esconde lo que no lleva esto.
+        .and_then(|()| write(KEY, "MultiSelectModel", "Player"))
         .and_then(|()| write(COMMAND, "", &command(&exe)));
     if result.is_err() {
         // Mejor nada que una opción que no funciona.

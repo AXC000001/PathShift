@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use walkdir::WalkDir;
 
 use super::i18n::t;
+use super::journal::Stage;
 use super::busy::Busy;
 use super::{busy, count, detector, human_bytes, safe_fs, LinkKind};
 use crate::tr;
@@ -38,6 +39,48 @@ pub struct Scan {
     pub dirs: u64,
 }
 
+/// Cada paso, en el orden en que van.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum StepKind {
+    Folder,
+    /// Copiar o, en el mismo disco, mover.
+    Copy,
+    Check,
+    Aside,
+    Link,
+    CheckLink,
+    /// Qué pasa con el original.
+    Original,
+}
+
+impl StepKind {
+    pub const ALL: [StepKind; 7] = [StepKind::Folder, StepKind::Copy, StepKind::Check, StepKind::Aside, StepKind::Link, StepKind::CheckLink, StepKind::Original];
+
+    /// El que está en marcha en esa etapa del motor. `None` si es de volver atrás: el último
+    /// visto es el que falló.
+    pub fn of(stage: Stage) -> Option<Self> {
+        Some(match stage {
+            Stage::CreatingParent => StepKind::Folder,
+            Stage::Copying | Stage::Moving => StepKind::Copy,
+            Stage::Verifying | Stage::RenamingCopy => StepKind::Check,
+            Stage::SettingAside => StepKind::Aside,
+            Stage::Linking => StepKind::Link,
+            Stage::VerifyingLink => StepKind::CheckLink,
+            Stage::Done => StepKind::Original,
+            _ => return None,
+        })
+    }
+}
+
+/// Un paso de lo que se hará: qué, y dónde o cómo.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub kind: StepKind,
+    pub title: String,
+    pub detail: String,
+}
+
 /// Lo que necesita el ejecutor: rutas ya normalizadas.
 #[derive(Debug, Clone)]
 pub struct MoveSpec {
@@ -50,7 +93,7 @@ pub struct MoveSpec {
 pub struct Plan {
     pub checks: Vec<Check>,
     /// Pasos que se ejecutarían, en orden. Vacío si algo bloquea.
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
     pub scan: Option<Scan>,
     /// Solo presente si no hay bloqueos.
     pub spec: Option<MoveSpec>,
@@ -593,68 +636,31 @@ fn build_steps(
     scan: Option<&Scan>,
     anchor: Option<&Path>,
     opts: Options,
-) -> Vec<String> {
+) -> Vec<Step> {
     let mut steps = Vec::new();
+    let mut step = |kind, title: &str, detail: String| steps.push(Step { kind, title: title.to_owned(), detail });
     if let (Some(parent), Some(anchor)) = (dest.parent(), anchor) {
         if !same_path(parent, anchor) {
-            steps.push(tr!("Crear la carpeta {}", "Create the folder {}", parent.display()));
+            step(StepKind::Folder, t("Crear la carpeta", "Create the folder"), parent.display().to_string());
         }
     }
-    let link_step = tr!(
-        "Crear un {} en {} que apunte a {}", "Create a {} at {} pointing to {}",
-        kind.name(),
-        source.display(),
-        dest.display()
-    );
     if same_volume {
-        steps.push(tr!(
-            "Renombrar {} -> {} (mismo disco: instantáneo, no se copia nada)", "Rename {} -> {} (same drive: instant, nothing is copied)",
-            source.display(),
-            dest.display()
-        ));
-        steps.push(link_step);
-        steps.push(
-            t("Verificar que el enlace funciona; si falla, quitar el enlace y deshacer el renombrado", "Check that the link works; if it fails, remove the link and undo the rename")
-                .into(),
-        );
+        step(StepKind::Copy, t("Mover la carpeta, sin copiar", "Move the folder, without copying"), dest.display().to_string());
     } else {
         let (files, bytes) = scan.map_or((0, 0), |s| (s.files, s.bytes));
-        let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
-        let bak = with_suffix(source, BACKUP_SUFFIX);
-        steps.push(tr!(
-            "Copiar {} ({}) a {}", "Copy {} ({}) to {}",
-            count(files, t("archivo", "file"), t("archivos", "files")),
-            human_bytes(bytes),
-            staging.display()
-        ));
-        steps.push(t("Verificar la copia (número de archivos y bytes)", "Verify the copy (number of files and bytes)").into());
-        steps.push(tr!("Renombrar la copia a {}", "Rename the copy to {}", dest.display()));
-        steps.push(tr!(
-            "Apartar el original: {} -> {}", "Set the original aside: {} -> {}",
-            source.display(),
-            bak.display()
-        ));
-        steps.push(link_step);
-        steps.push(
-            t("Verificar que el enlace funciona; si falla, quitarlo y restaurar el original", "Check that the link works; if it fails, remove it and restore the original").into(),
-        );
-        steps.push(if opts.no_backups && opts.permanent {
-            tr!(
-                "Borrar el original para siempre: {} (libera {}).", "Delete the original forever: {} (frees {}).",
-                bak.display(),
-                human_bytes(bytes)
-            )
-        } else if opts.no_backups {
-            tr!(
-                "Enviar el original a la Papelera: {} (libera {} al vaciarla).", "Send the original to the Recycle Bin: {} (frees {} once emptied).",
-                bak.display(),
-                human_bytes(bytes)
-            )
-        } else { tr!(
-            "El original queda en {} hasta que pulses «Liberar espacio» (liberará {}).", "The original stays at {} until you press «Free space» (it will free {}).",
-            bak.display(),
-            human_bytes(bytes)
-        ) });
+        let title = tr!("Copiar {} ({})", "Copy {} ({})", count(files, t("archivo", "file"), t("archivos", "files")), human_bytes(bytes));
+        step(StepKind::Copy, &title, dest.display().to_string());
+        step(StepKind::Check, t("Comprobar la copia", "Check the copy"), t("Mismos archivos y mismo tamaño.", "Same files and same size.").to_owned());
+        step(StepKind::Aside, t("Apartar el original", "Set the original aside"), with_suffix(source, BACKUP_SUFFIX).display().to_string());
+    }
+    step(StepKind::Link, &tr!("Poner el enlace ({})", "Place the link ({})", kind.name()), source.display().to_string());
+    step(StepKind::CheckLink, t("Comprobar el enlace", "Check the link"), t("Si falla, todo vuelve a su lugar.", "If it fails, everything goes back to its place.").to_owned());
+    if !same_volume {
+        match (opts.no_backups, opts.permanent) {
+            (true, true) => step(StepKind::Original, t("Borrar el original", "Delete the original"), t("Para siempre, sin Papelera.", "Forever, without the Recycle Bin.").to_owned()),
+            (true, false) => step(StepKind::Original, t("Mandar el original a la Papelera", "Send the original to the Recycle Bin"), t("Al vaciarla recuperas el espacio.", "Emptying it gives the space back.").to_owned()),
+            (false, _) => step(StepKind::Original, t("Dejar el original de respaldo", "Keep the original as a backup"), t("Hasta que pulses «Liberar».", "Until you press «Free».").to_owned()),
+        }
     }
     steps
 }
@@ -1089,8 +1095,8 @@ mod tests {
         assert!(warns.iter().any(|c| c.msg.contains("1 enlace interno")));
         assert!(pl.checks.iter().any(|c| c.msg.contains("2 archivos")));
         assert!(warns.iter().any(|c| c.msg.contains("mismo disco")));
-        assert!(pl.steps[0].contains("Crear la carpeta"));
-        assert!(pl.steps.iter().any(|s| s.contains("Renombrar")));
+        assert!(pl.steps[0].title.contains("Crear la carpeta"));
+        assert!(pl.steps.iter().any(|s| s.title.contains("sin copiar")));
         // Solo lectura: nada cambió en disco.
         assert!(src.join("a.txt").exists());
         assert!(fs::symlink_metadata(&dst).is_err());

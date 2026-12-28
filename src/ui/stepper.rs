@@ -4,7 +4,7 @@
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icon;
 
-use super::theme;
+use super::{motion, theme};
 use crate::core::i18n::t;
 
 /// Ancho de los selectores de Configuración (el mismo para todos: así quedan alineados).
@@ -74,15 +74,17 @@ fn arrow(ui: &egui::Ui, id: egui::Id, rect: Rect, forward: bool, name: &str) -> 
     let c = theme::colors();
     let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    let lit = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.12);
+    let lit = theme::ease(ui, id, resp.hovered(), 0.12);
     let rest = theme::mix(c.surface, c.accent, 0.16);
     let edge = if resp.has_focus() { c.teal } else { theme::mix(theme::mix(c.border, c.accent, 0.25), c.accent, lit) };
+    let from = motion::mark(ui);
     let p = ui.painter();
     p.rect(rect, theme::RADIUS, theme::mix(rest, c.accent, lit), Stroke::new(1.0_f32, edge));
     let shift = if forward { 3.0 } else { -3.0 } * lit;
     let glyph = if forward { icon::CARET_RIGHT } else { icon::CARET_LEFT };
     let color = theme::mix(theme::mix(c.accent_hover, c.text, 0.45), Color32::WHITE, lit);
     p.text(rect.center() + Vec2::new(shift, 0.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(theme::ICON), color);
+    motion::touch(ui, &resp, from, rect, theme::RADIUS);
     resp.clicked()
 }
 
@@ -100,6 +102,23 @@ fn option_text<T>(p: &egui::Painter, rect: Rect, option: &Choice<T>, color: Colo
     p.galley(egui::pos2(left + dots, rect.center().y - text.size().y / 2.0), text, color);
 }
 
+/// Dónde empieza la lista. Con la elegida (`at`) justo encima del nombre (`over`) si así cabe en `room`; si
+/// no, debajo de él, o arriba si tampoco. Si sobre el nombre no cabe ni una fila, siempre debajo: que
+/// cada opción salga en el mismo sitio se elija la que se elija. El orden no cambia nunca.
+fn list_top(at: usize, count: usize, over: Rect, room: Rect) -> f32 {
+    const AWAY: f32 = 4.0;
+    let height = ROW_H * count as f32 + 2.0 * LIST_PAD;
+    let with = |at: usize| over.center().y - ROW_H * (at as f32 + 0.5) - LIST_PAD;
+    let some_above = count < 2 || with(1) >= room.top();
+    if some_above && with(at) >= room.top() && with(at) + height <= room.bottom() {
+        with(at)
+    } else if over.bottom() + AWAY + height <= room.bottom() || over.top() - AWAY - height < room.top() {
+        over.bottom() + AWAY
+    } else {
+        over.top() - AWAY - height
+    }
+}
+
 /// La lista, mientras esté abierta. Devuelve la opción pulsada.
 fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: usize, options: &[Choice<T>]) -> Option<usize> {
     let ctx = ui.ctx();
@@ -107,20 +126,18 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
     // Se guarda cuándo se dibujó por última vez: al cambiar de página queda cerrada.
     let now = ctx.cumulative_pass_nr();
     let was_open = ctx.data(|d| d.get_temp::<u64>(id)).is_some_and(|last| now <= last + 1);
-    if resp.clicked() {
-        if was_open {
-            ctx.data_mut(|d| d.remove::<u64>(id));
-            return None;
-        }
-    } else if !was_open {
+    if !resp.clicked() && !was_open {
         return None;
     }
     let c = theme::colors();
     let mut picked = None;
-    let top = over.center().y - ROW_H * (at as f32 + 0.5) - LIST_PAD;
+    let room = theme::room(ctx);
+    let top = list_top(at, options.len(), over, room);
     let size = Vec2::new(over.width(), ROW_H * options.len() as f32 + 2.0 * LIST_PAD);
-    // Encima del nombre; si se sale de la ventana, se corre lo justo.
-    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain(true).show(ctx, |ui| {
+    // Solo si la ventana es diminuta se corre algo más.
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(egui::pos2(over.left(), top)).constrain_to(room).show(ctx, |ui| {
+        // El hueco permitido también recorta: sin esto se comería el borde de la lista.
+        ui.set_clip_rect(ctx.screen_rect());
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect(rect, theme::CARD_RADIUS, c.control, Stroke::new(1.0_f32, theme::mix(c.border, c.text_weak, 0.4)));
         for (i, option) in options.iter().enumerate() {
@@ -145,7 +162,8 @@ fn list<T>(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, over: Rect, at: u
             }
         }
     });
-    let leave = was_open && (area.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+    let leave = was_open && (resp.clicked() || area.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+    motion::window(ctx, id, area.response.layer_id, area.response.rect, picked.is_some() || leave);
     if picked.is_some() || leave {
         ctx.data_mut(|d| d.remove::<u64>(id));
         if !area.response.clicked_elsewhere() {
@@ -215,6 +233,67 @@ mod tests {
             b.click(at);
             assert_eq!(b.value, expect);
         }
+    }
+
+    #[test]
+    fn near_the_edge_the_list_keeps_away_from_the_window_bar() {
+        let ctx = egui::Context::default();
+        let mut place = Rect::NOTHING;
+        let mut frame = |events: Vec<Event>| {
+            let options: Vec<_> = (0..5).map(|i| Choice::new(i, format!("Opción {i}"))).collect();
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0));
+            let out = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                egui::TopBottomPanel::top("barra").exact_height(48.0).show(ctx, |_| {});
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    place = Rect::from_min_size(ui.cursor().min, Vec2::new(WIDTH, theme::CONTROL_H));
+                    show(ui, "Prueba", WIDTH, 4, &options);
+                });
+            });
+            let rows: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Opción") => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center().y)),
+                _ => None,
+            }).collect();
+            (place.center(), rows)
+        };
+        let at = frame(vec![]).0;
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        // Que acabe de abrirse.
+        for _ in 0..40 {
+            frame(vec![]);
+        }
+        // El nombre del propio selector se dibuja antes que la lista.
+        let rows = frame(vec![]).1.split_off(1);
+        assert!(rows.iter().all(|r| r.1 > 60.0), "ninguna bajo la barra: {rows:?}");
+        let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(names, ["Opción 0", "Opción 1", "Opción 2", "Opción 3", "Opción 4"], "el orden no cambia");
+        assert!(rows[0].1 > at.y + theme::CONTROL_H / 2.0, "debajo del nombre, que sigue a la vista: {rows:?}, {at:?}");
+        // Con el nombre a la vista, pulsarlo otra vez la cierra.
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        for _ in 0..40 {
+            frame(vec![]);
+        }
+        assert_eq!(frame(vec![]).1.len(), 1);
+    }
+
+    #[test]
+    fn the_list_opens_over_the_name_only_if_it_fits() {
+        let room = Rect::from_min_max(pos2(0.0, 50.0), pos2(600.0, 800.0));
+        let name = |y: f32| Rect::from_center_size(pos2(100.0, y), Vec2::new(200.0, 40.0));
+        // Con sitio: la elegida, sobre el nombre.
+        assert_eq!(list_top(3, 6, name(400.0), room), 400.0 - 3.5 * ROW_H - LIST_PAD);
+        // Pegado arriba: siempre en el mismo sitio, también con la primera.
+        for at in 0..6 {
+            assert_eq!(list_top(at, 6, name(75.0), room), 99.0);
+        }
+        // Cabe con esta, aunque no cabría con la última.
+        assert_eq!(list_top(1, 6, name(140.0), room), 140.0 - 1.5 * ROW_H - LIST_PAD);
+        assert_eq!(list_top(5, 6, name(140.0), room), 164.0);
+        // Pegado abajo: encima del nombre, sin taparlo.
+        assert!(list_top(0, 6, name(770.0), room) + 6.0 * ROW_H + 2.0 * LIST_PAD < 750.0);
     }
 
     #[test]

@@ -149,8 +149,14 @@ impl Journal {
 
     /// Quita una operación del registro (no toca el disco).
     pub fn remove(&mut self, id: u64) -> io::Result<()> {
-        self.ops.retain(|o| o.id != id);
-        self.save()
+        self.remove_all(&[id])
+    }
+
+    /// Quita varias en una sola escritura: todas o ninguna.
+    pub fn remove_all(&mut self, ids: &[u64]) -> io::Result<()> {
+        let before = self.ops.clone();
+        self.ops.retain(|o| !ids.contains(&o.id));
+        self.save().inspect_err(|_| self.ops = before)
     }
 
     /// Escritura atómica: archivo temporal + renombrar encima.

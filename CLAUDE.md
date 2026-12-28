@@ -251,9 +251,21 @@ usuario confirme.
    - Lo que estorba (`core/program.rs`, `ui/unblock.rs`): se pide cerrar con WM_CLOSE solo a los procesos
      que tienen algo abierto y a su «padre» del mismo .exe, no a todo lo que se llame igual (python,
      java…). Cada proceso se reconoce por número Y hora de arranque, y se comprueba justo antes. Forzar:
-     solo sin niñera y siempre preguntando. Nunca Windows, otra sesión, procesos vitales ni PathShift.
+     siempre preguntando, y solo sin niñera o si el programa no tiene ninguna ventana (`may_force`). Nunca Windows, otra sesión, procesos vitales ni PathShift.
      Al cerrarse algo se revisa solo (`busy::Watcher`). No se cambian permisos ni dueños, ni se saltan
      archivos ilegibles.
+   - «Mis enlaces» en grupos (`ui/link_groups.rs`, aprobado con un boceto): SOLO los que se llaman
+     exactamente igual o comparten maestra, nunca por parecido, y solo a la vista. Casillas
+     (`theme::ticked_row`) únicamente en los que funcionan y tienen respaldo; un solo botón, «Liberar
+     todo» o «Liberar seleccionados». Las acciones de varios van en un solo trabajo (`each`): si uno
+     falla, los demás siguen. Los que ya no existen (`health::is_gone`; ante la duda, no) salen en un
+     aviso y solo se quitan del registro, comprobándolo otra vez.
+   - Comodidad: `core/awake.rs` (la PC no se suspende sola; se pide y se suelta en el MISMO hilo que
+     copia). Ctrl + V (`App::paste`): si lo copiado son archivos, egui no avisa, así que la tecla se ve
+     en `window_bar`; escribiendo en un campo, un texto se pega ahí. Clic derecho con varias: Windows
+     abre un PathShift por carpeta; cada uno deja su línea en `open-request.json` (`core/instance.rs`,
+     con el archivo bloqueado) y las de más de 30 s no valen. Atajos temporales (`Lists.temp`, los
+     guarda `MoveState` y nunca van a los ajustes): sitios elegidos o usados, 4 como mucho.
    - Administrador (`core/elevate.rs`): solo si es la misma cuenta (si no, serían otros datos). La lista
      pasa por `pending.json` (`batch::hand_over`) y la ventana nueva espera al candado (`--take-over`).
    - Se revisa solo, un momento después de cada cambio (`keep_checked`); cambiar algo cancela lo que se
@@ -270,12 +282,44 @@ usuario confirme.
      arrastrando la línea de debajo (`taller`, `Interface::panel_zones`; doble
      clic: el de su contenido). Todo flota SOBRE la página, sin empujarla, y solo se abre una cosa a la vez
      (`Attention`). «Ver atajos y discos»: al pasar el ratón, siempre u oculto; la tecla (Ctrl + B, se
-     puede cambiar: `SettingsState::combo_pressed`, `Combo::is_free`) los enseña. Atajos y discos, cada uno en lista o cuadrícula (a elegir): en las
+     puede cambiar) los enseña. Atajos y discos, cada uno en lista o cuadrícula (a elegir): en las
      dos se renombra, se quita, se desplaza y se cambia el alto. Cerrada, la cuadrícula apila cada
      fila de casillas en el mismo alto. Sin chinchetas
      (decidido): siempre a la vista o no, solo desde Configuración. Lo que está siempre a la
      vista se encoge si la página se queda sin sitio (`fit`).
-   - Configuración en tres grupos: Interfaz, General y Avanzado, elegidos con el selector
+   - Teclado (`core/keys.rs`): todas las teclas se cambian en Configuración, Teclado, menos Ctrl + V y Esc;
+     dos cosas nunca comparten tecla (`Keys::set` dice de quién es). Se leen en `SettingsState::key_pressed`,
+     antes que cualquier campo. `Interface::combo` solo existe para leer ajustes de la beta.
+   - Ayuda (`ui/help.rs`, textos en `ui/help_texts.rs`): cada error con Qué pasó / Tus datos / Qué hacer, y
+     «¿Por qué?» (`help::why`) debajo de cada error, que se abre AHÍ, sin cambiar de página. Un test lee el
+     código: un texto nuevo del motor falla hasta explicarlo o ponerlo en `NOT_ERRORS`.
+   - «Liberar» en «Listo» NO cambia de página (pedido por el usuario): `ManagerState::freeing`.
+   - «Ver detalles» se abre en el mismo recuadro (opción A de una demo): cifras, discos y pasos
+     (`preflight::Step`). Nada de ventana aparte. Su cabecera se queda arriba al bajar (`theme::pinned`,
+     pedido por el usuario), igual que la de los grupos de la Ayuda.
+   - Lo que flota (listas, ventanas de confirmar) se queda dentro de `theme::room`: nunca pegado al borde
+     ni encima de la barra de la ventana.
+   - Efectos (aprobados por el usuario con demos): ocho, cada uno con encendido, intensidad y velocidad
+     (`core/effects.rs`, estilos en `Preset`; de fábrica, Equilibrado). Todo lo que se mueve pasa por
+     `ui/motion.rs` (`of`, `time`) o por `theme::ease`, `ease_in`, `unfold`, `appear`. Regla base: si Windows
+     tiene las animaciones apagadas no se mueve NADA y lo elegido se conserva; se lee en cada fotograma.
+     Límites acordados: lo pulsado cuenta al instante (solo se mueve el dibujo: `motion::bend`), solo se
+     redibuja mientras algo se mueve, la luz va en recuadros grandes y no en filas, y sin rebote en errores ni
+     barras de avance. Botones con `theme::button`, nunca `egui::Button` ni `ui.button`: si no, no llevan
+     efectos. Recuadros con `theme::card` o `lit_frame`. Lo elegido en un grupo se marca con `motion::glide`.
+     Zoom de la interfaz: el tamaño cambia de una vez y solo se anima el dibujo (`finish`), porque cada tamaño
+     rehace las letras.
+   - Rueda del ratón (`motion::wheel`, desde `raw_input_hook`; pedido por el usuario): sustituye los saltos por
+     un muelle que no se pasa, en píxeles enteros, para TODO lo que se desplaza. Obedece las líneas por giro
+     de Windows; al pulsar algo se para. No mirar el disco al dibujar: en «Mis enlaces» lo guarda `Seen`.
+   - Listas de los selectores (`stepper::list_top`, elegido por el usuario con una demo): la elegida se abre
+     sobre el nombre; si así no cabe en `theme::room`, la lista sale debajo. El orden no cambia nunca.
+   - `motion.rs`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
+   - Pasos (`move_link::step_list`): los mismos en «Ver detalles» y mientras se mueve, con palomitas según
+     `preflight::StepKind`; si falla, el que falló queda en rojo. Las palomitas salen siempre; apagar los efectos
+     solo quita su movimiento. Nunca se frena el trabajo para que se vean.
+   - `theme::switch` en ámbar solo para lo peligroso; lo demás, turquesa.
+   - Configuración en seis grupos: Interfaz, Efectos, General, Teclado, Avanzado y Ayuda, elegidos con el selector
      de flechas en el encabezado (pedido por el usuario). «Restaurar interfaz» solo
      toca `Settings.interface`.
    - Discos (`ui/drives.rs`). Color de un

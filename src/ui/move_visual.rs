@@ -160,7 +160,7 @@ fn kind_help(resps: Vec<egui::Response>) {
 }
 
 fn framed(ui: &mut egui::Ui, edge: Color32, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
-    let frame = theme::card_frame(edge).show(ui, |ui| {
+    let frame = theme::lit_frame(ui, theme::card_frame(edge), |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         add(ui);
@@ -227,8 +227,8 @@ impl Head<'_> {
             ui.label(RichText::new(self.glyph).size(theme::ICON_HUGE).color(theme::colors().teal));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let text = format!("{} {}", icon::PLUS, t("Agregar", "Add"));
-                let tip = t("Añadir más carpetas. Puedes marcar varias a la vez.", "Add more folders. You can select several at once.");
-                let add = self.add && ui.add(egui::Button::new(text).min_size(egui::vec2(0.0, theme::ROW_H))).on_hover_text(tip).clicked();
+                let tip = t("Añadir más carpetas. Puedes marcar varias a la vez, arrastrarlas aquí o copiarlas en el Explorador y pegarlas con Ctrl + V.", "Add more folders. You can select several at once, drag them here, or copy them in File Explorer and paste them with Ctrl + V.");
+                let add = self.add && ui.add(theme::button(text).min_size(egui::vec2(0.0, theme::ROW_H))).on_hover_text(tip).clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     match self.name {
@@ -250,7 +250,7 @@ pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let browse = ui
-                .add_sized([40.0, theme::CONTROL_H], egui::Button::new(RichText::new(icon::FOLDER_OPEN).size(theme::ICON)))
+                .add_sized([40.0, theme::CONTROL_H], theme::button(RichText::new(icon::FOLDER_OPEN).size(theme::ICON)))
                 .on_hover_text(t("Examinar…", "Browse…"))
                 .clicked();
             theme::path_field(ui, value, hint, ui.available_width());

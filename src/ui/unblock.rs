@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
-use super::theme;
+use super::{motion, theme};
 use crate::core::busy::Watcher;
 use crate::core::elevate;
 use crate::core::i18n::t;
@@ -157,6 +157,7 @@ impl Unblock {
         }
         if let Some(why) = &self.refused {
             theme::help(ui, why);
+            super::help::why(ui, why);
         }
         want
     }
@@ -168,15 +169,25 @@ fn can_be_admin() -> bool {
     *POSSIBLE.get_or_init(elevate::possible)
 }
 
+/// ¿Se ofrece cerrarlo de golpe? Con niñera solo si no tiene ventana: no hay otra forma de
+/// cerrarlo desde aquí. Si la tiene, puede haber algo sin guardar.
+fn may_force(step: Option<&Step>, expert: bool) -> bool {
+    match step {
+        // No tendría permiso.
+        Some(Step::Asked(Asked::Denied, _)) => false,
+        Some(Step::Asked(Asked::NoWindow, _)) => true,
+        _ => expert,
+    }
+}
+
 /// Un botón a todo el ancho del recuadro.
-fn big(ui: &egui::Ui, text: String) -> egui::Button<'static> {
+fn big(ui: &egui::Ui, text: String) -> motion::Button {
     theme::suggested(text).wrap().min_size(egui::vec2(ui.available_width(), theme::CONTROL_H))
 }
 
 fn program_buttons(ui: &mut egui::Ui, program: Program, step: Option<&Step>, expert: bool) -> Option<Want> {
     // Sin el «(chrome.exe)» del final, que ya se lee arriba.
     let name = program.name.rsplit_once(" (").map_or(program.name.as_str(), |n| n.0).to_owned();
-    let mut force = expert;
     match step {
         Some(Step::Doubt) => {
             theme::status(ui, super::red(), &tr!("Se perderá lo que no hayas guardado en {name}.", "Anything you have not saved in {name} will be lost."));
@@ -185,7 +196,7 @@ fn program_buttons(ui: &mut egui::Ui, program: Program, step: Option<&Step>, exp
                 if ui.add(theme::danger(t("Cerrar de golpe", "Force it"))).clicked() {
                     want = Some(Want::Force(program.clone()));
                 }
-                if ui.button(t("No, dejarlo", "No, leave it")).clicked() {
+                if ui.add(theme::button(t("No, dejarlo", "No, leave it"))).clicked() {
                     want = Some(Want::Leave(program.clone()));
                 }
             });
@@ -204,20 +215,36 @@ fn program_buttons(ui: &mut egui::Ui, program: Program, step: Option<&Step>, exp
         ),
         Some(Step::Asked(Asked::NoWindow, _)) => theme::help(
             ui,
-            &tr!("{name} no tiene ninguna ventana. Ciérralo desde su icono, junto al reloj.", "{name} has no window. Close it from its icon, next to the clock."),
+            &tr!("{name} no tiene ninguna ventana. Ciérralo desde su icono, junto al reloj, o fuérzalo.", "{name} has no window. Close it from its icon, next to the clock, or force it."),
         ),
         Some(Step::Asked(Asked::Denied, _)) => {
-            force = false;
             theme::help(ui, &tr!("{name} se abrió como administrador. Ciérralo tú, o abre PathShift igual.", "{name} was opened as administrator. Close it yourself, or open PathShift the same way."));
         }
-        Some(Step::Failed(e)) => theme::help(ui, &tr!("No se pudo cerrar {name}: {e}", "{name} could not be closed: {e}")),
+        Some(Step::Failed(e)) => {
+            let text = tr!("No se pudo cerrar {name}: {e}", "{name} could not be closed: {e}");
+            theme::help(ui, &text);
+            super::help::why(ui, &text);
+        }
         None => {}
     }
     if ui.add(big(ui, tr!("Cerrar {name}", "Close {name}"))).on_hover_text(t("Como pulsar su X: te dejará guardar.", "Like pressing its X: it will let you save.")).clicked() {
         return Some(Want::Close(program));
     }
-    if force && ui.add(theme::quiet(t("Forzar cierre", "Force close"))).clicked() {
+    if may_force(step, expert) && ui.add(theme::quiet(t("Forzar cierre", "Force close"))).clicked() {
         return Some(Want::Doubt(program));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_the_nanny_only_what_has_no_window_is_forced() {
+        let asked = |a| Some(Step::Asked(a, Instant::now()));
+        for (step, nanny, expert) in [(None, false, true), (asked(Asked::Sent), false, true), (asked(Asked::NoWindow), true, true), (asked(Asked::Denied), false, false)] {
+            assert_eq!((may_force(step.as_ref(), false), may_force(step.as_ref(), true)), (nanny, expert));
+        }
+    }
 }

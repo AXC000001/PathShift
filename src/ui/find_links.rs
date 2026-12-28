@@ -64,7 +64,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(job) = &st.job {
-                if ui.button(t("Cancelar", "Cancel")).clicked() {
+                if ui.add(theme::button(t("Cancelar", "Cancel"))).clicked() {
                     job.cancel.store(true, Ordering::Relaxed);
                 }
                 return;
@@ -81,7 +81,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut FindState, journal: &SharedJournal) -> b
             let root = PathBuf::from(preflight::clean_path(&st.root));
             let can_search = root.is_absolute() && root.is_dir();
             let label = t("Buscar", "Search");
-            let button = if selected > 0 { egui::Button::new(label) } else { theme::primary(label) };
+            let button = if selected > 0 { theme::button(label) } else { theme::primary(label) };
             if ui
                 .add_enabled(can_search, button)
                 .on_disabled_hover_text(t("Elige una carpeta que exista.", "Choose a folder that exists."))
@@ -132,6 +132,9 @@ fn show_status(ui: &mut egui::Ui, st: &FindState) {
     }
     if let Some((color, msg)) = &st.message {
         theme::status(ui, *color, msg);
+        if *color != super::green() {
+            super::help::why(ui, msg);
+        }
         return;
     }
     let (color, glyph, title, detail) = match &st.result {

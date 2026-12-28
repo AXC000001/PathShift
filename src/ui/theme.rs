@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, Rounding, Stroke, TextStyle, Vec2};
 
+use super::motion;
 use crate::core::detector;
+use crate::core::effects::Fx;
 use crate::core::settings::ColorMode;
 
 // ---------------------------------------------------------------- colores
@@ -369,39 +371,59 @@ fn style(s: &mut egui::Style) {
 
 // ---------------------------------------------------------------- piezas
 
+/// Un botón normal. Todos salen de aquí: llevan los efectos.
+pub fn button(text: impl Into<egui::WidgetText>) -> motion::Button {
+    motion::Button::new(text)
+}
+
 /// El botón importante de la pantalla (solo uno a la vista).
-pub fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(Color32::WHITE))
+pub fn primary(text: &str) -> motion::Button {
+    button(RichText::new(text).color(Color32::WHITE))
         .fill(colors().accent)
         .stroke(Stroke::new(1.0_f32, colors().accent))
         .min_size(Vec2::new(0.0, CONTROL_H))
 }
 
 /// Un texto que se puede pulsar, sin forma de botón («Ver detalles», «Cambiar»).
-pub fn quiet(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(SIZE_SMALL).color(colors().text_weak)).frame(false)
+pub fn quiet(text: impl Into<String>) -> motion::Button {
+    button(RichText::new(text).size(SIZE_SMALL).color(colors().text_weak)).flat()
 }
 
 /// Un botón que propone el siguiente paso de una fila (p. ej. «Reparar»).
-pub fn suggested(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(text.into()).fill(colors().selected).stroke(Stroke::new(1.0_f32, colors().accent))
+pub fn suggested(text: impl Into<String>) -> motion::Button {
+    button(text.into()).fill(colors().selected).stroke(Stroke::new(1.0_f32, colors().accent))
 }
 
 /// Cuánto tarda en abrirse o cerrarse algo.
 pub const OPENING: f32 = 0.18;
 
-/// Pasa de 0.0 a 1.0 en `seconds` cuando `on`. Al instante si en Windows se quitaron las
-/// animaciones (Accesibilidad > Efectos visuales).
+/// Pasa de 0.0 a 1.0 en `seconds` cuando `on`, arrancando y frenando suave. Al instante si
+/// «Deslizar y desplegar» está apagado aquí o en Windows.
 pub fn ease(ui: &egui::Ui, id: egui::Id, on: bool, seconds: f32) -> f32 {
-    static MOTION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let motion = *MOTION.get_or_init(|| {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
-        let mut on: i32 = 1;
-        // SAFETY: Windows escribe un BOOL (32 bits) en `on`, que vive toda la llamada.
-        let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-        read == 0 || on != 0
-    });
-    ui.ctx().animate_bool_with_time(id, on, if motion { seconds } else { 0.0 })
+    ease_in(ui.ctx(), id, on, seconds)
+}
+
+/// Como `ease`, para lo que flota y no tiene `Ui`.
+pub fn ease_in(ctx: &egui::Context, id: egui::Id, on: bool, seconds: f32) -> f32 {
+    let t = ctx.animate_bool_with_time(id, on, motion::time(ctx, Fx::Base, seconds));
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Lo que se va a dibujar en `ui` aparece poco a poco cuando cambia `what` (otra página, otro
+/// momento). La primera vez, no.
+pub fn appear(ui: &mut egui::Ui, id: impl std::hash::Hash, what: impl std::hash::Hash) {
+    const SECONDS: f64 = 0.14;
+    let id = egui::Id::new(("appear", id));
+    let (now, what) = (ui.input(|i| i.time), egui::Id::new(what));
+    let (seen, since) = ui.data(|d| d.get_temp::<(egui::Id, f64)>(id)).unwrap_or((what, f64::MIN));
+    let since = if seen == what { since } else { now };
+    ui.data_mut(|d| d.insert_temp(id, (what, since)));
+    let Some(play) = motion::of(ui.ctx(), Fx::Base) else { return };
+    let part = ((now - since) / SECONDS) as f32 / play.pace;
+    if part < 1.0 {
+        ui.multiply_opacity(egui::lerp((1.0 - 0.8 * play.strength).max(0.0)..=1.0, part.max(0.0)));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Fila con icono a la izquierda, textos en medio y `right` al final.
@@ -421,6 +443,19 @@ pub fn row(
 /// Aire a los lados de una fila que se abre: su fondo llega más allá de lo que lleva dentro.
 const FOLD_PAD: f32 = 10.0;
 
+/// La casilla de una fila que se puede elegir. `on`: `None` si solo lo está una parte.
+pub struct Tick {
+    pub on: Option<bool>,
+    pub name: String,
+}
+
+/// Lo que se pulsó en una fila.
+#[derive(Default)]
+pub struct Pressed {
+    pub row: bool,
+    pub tick: bool,
+}
+
 /// Fila que se abre al pulsar en cualquier parte de ella (menos en sus botones): cambia de tono
 /// bajo el ratón y destella al pulsarla. `open`: `None` si ahora no se puede abrir. Devuelve si
 /// se pulsó; lo que sale debajo, con `unfold`.
@@ -433,25 +468,73 @@ pub fn fold_row(
     right: impl FnOnce(&mut egui::Ui),
     texts: impl FnOnce(&mut egui::Ui),
 ) -> bool {
+    ticked_row(ui, id, open, name, None, icon, right, texts).row
+}
+
+/// Como `fold_row`, con una casilla delante. `tick`: `None` si en la lista no hay casillas, y
+/// `Some(None)` si esta fila no la lleva pero las demás sí (se deja su hueco).
+#[allow(clippy::too_many_arguments)]
+pub fn ticked_row(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    open: Option<bool>,
+    name: &str,
+    tick: Option<Option<Tick>>,
+    icon: (Color32, &str),
+    right: impl FnOnce(&mut egui::Ui),
+    texts: impl FnOnce(&mut egui::Ui),
+) -> Pressed {
     // Se registra antes que los botones de la fila: así ellos quedan encima.
     let key = ui.id().with(("fold", id));
     let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(CONTROL_H);
     let area = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height)).expand2(Vec2::new(0.0, 7.0));
-    let mut pressed = false;
+    let mut pressed = Pressed::default();
     if let Some(open) = open {
         let resp = ui.interact(area, key, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, ui.is_enabled(), open, name));
         fold_back(ui, area, &resp, open);
-        pressed = resp.clicked();
+        pressed.row = resp.clicked();
     }
+    let ticked = &mut pressed.tick;
+    let left = |ui: &mut egui::Ui| {
+        if let Some(tick) = tick {
+            let size = Vec2::splat(ICON_BIG);
+            match tick {
+                Some(tick) => {
+                    let mut on = tick.on == Some(true);
+                    let resp = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().interact_size = size;
+                            let marked = tick.on != Some(false);
+                            let w = &mut ui.visuals_mut().widgets;
+                            for look in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                                look.rounding = Rounding::same(4.0);
+                                look.bg_fill = colors().field;
+                                look.bg_stroke = Stroke::new(1.5_f32, if marked { colors().accent } else { colors().text_weak });
+                                if marked {
+                                    look.bg_fill = colors().accent;
+                                    look.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+                                }
+                            }
+                            ui.add_sized(size, egui::Checkbox::without_text(&mut on).indeterminate(tick.on.is_none()))
+                        })
+                        .inner;
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &tick.name));
+                    *ticked = resp.clicked();
+                }
+                None => _ = ui.allocate_space(size),
+            }
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new(icon.1).size(ICON_BIG).color(icon.0));
+    };
     let drawn = egui::Frame::none().inner_margin(egui::Margin::symmetric(FOLD_PAD, 0.0)).show(ui, |ui| {
         // Un texto que se puede seleccionar se quedaría con el clic.
         ui.style_mut().interaction.selectable_labels = false;
-        row(ui, key, icon, |ui| {
+        row_with(ui, key, left, |ui| {
             if let Some(open) = open {
-                let caret = if open { egui_phosphor::regular::CARET_UP } else { egui_phosphor::regular::CARET_DOWN };
                 let color = if open || ui.rect_contains_pointer(area) { colors().text } else { colors().text_weak };
-                ui.label(RichText::new(caret).size(ICON).color(color));
+                caret(ui, key.with("caret"), open, color);
                 ui.add_space(4.0);
             }
             right(ui);
@@ -459,6 +542,16 @@ pub fn fold_row(
     });
     ui.data_mut(|d| d.insert_temp(key, drawn.response.rect.height()));
     pressed
+}
+
+/// Flecha de lo que se abre: gira al abrirse.
+fn caret(ui: &mut egui::Ui, id: egui::Id, open: bool, color: Color32) {
+    let turn = std::f32::consts::PI * ease(ui, id, open, OPENING);
+    let galley = ui.painter().layout_no_wrap(egui_phosphor::regular::CARET_DOWN.to_owned(), FontId::proportional(ICON), color);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    // Se gira desde su esquina: se coloca para que el centro no se mueva.
+    let at = rect.center() - egui::emath::Rot2::from_angle(turn) * (galley.size() / 2.0);
+    ui.painter().add(egui::epaint::TextShape::new(at, galley, color).with_angle(turn));
 }
 
 /// Fondo de `fold_row`.
@@ -490,9 +583,15 @@ pub fn unfold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: i
     let seen = all.with_max_y(all.top() + known * part);
     let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(all));
     inner.set_clip_rect(ui.clip_rect().intersect(seen.expand2(Vec2::new(1.0, 0.0))));
+    let faint = motion::of(ui.ctx(), Fx::Base).map_or(0.0, |p| (0.6 * p.strength).min(1.0));
+    inner.multiply_opacity(egui::lerp(1.0 - faint..=1.0, part));
     let out = add(&mut inner);
     let height = inner.min_rect().height();
     ui.data_mut(|d| d.insert_temp(id, height));
+    if part >= 1.0 && (height - known).abs() > 0.5 {
+        // Sin animación no habría otro fotograma que lo enseñara entero.
+        ui.ctx().request_discard("alto de lo desplegado");
+    }
     // El hueco que se deja tras cada cosa también crece poco a poco.
     let gap = ui.spacing().item_spacing.y * (1.0 - part);
     ui.allocate_space(Vec2::new(all.width(), (height * part - gap).max(0.0)));
@@ -504,6 +603,37 @@ pub fn unfold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: i
         }
     }
     Some(out)
+}
+
+/// Una cabecera con lo que se abre debajo. Al bajar, la cabecera se queda arriba del todo mientras
+/// se vea algo de lo suyo, para poder cerrarlo sin volver a subir. `pad`: aire sobre ella cuando
+/// está fija. `head` devuelve si se pulsó.
+pub fn pinned(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, pad: f32, head: impl FnOnce(&mut egui::Ui) -> bool, body: impl FnOnce(&mut egui::Ui)) -> bool {
+    let id = ui.id().with(("pinned", id));
+    let height = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(CONTROL_H);
+    let (_, home) = ui.allocate_space(Vec2::new(ui.available_width(), height));
+    unfold(ui, id, open, body);
+    let view = ui.clip_rect();
+    let top = (view.top() + pad).min(ui.min_rect().bottom() - height).max(home.top());
+    let at = egui::Rect::from_min_size(egui::pos2(home.left(), top), home.size());
+    if top > home.top() {
+        // Tapa lo que pasa por detrás.
+        ui.painter().rect_filled(egui::Rect::from_x_y_ranges(at.x_range().expand(1.0), view.top()..=at.bottom() + pad), 0.0, colors().surface);
+    }
+    // Se dibuja lo último: queda encima, también para el ratón.
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(at).layout(egui::Layout::top_down(egui::Align::Min)));
+    let pressed = head(&mut child);
+    let now = child.min_rect().height();
+    if (now - height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("alto de la cabecera");
+    }
+    pressed
+}
+
+/// Donde puede salir lo que flota: debajo de la barra de la ventana y sin tocar los bordes.
+pub fn room(ctx: &egui::Context) -> egui::Rect {
+    ctx.available_rect().shrink(8.0)
 }
 
 /// Como `row`, con cualquier cosa a la izquierda. `right` se dibuja de derecha a
@@ -660,31 +790,44 @@ pub fn choices<T: PartialEq + Copy>(
     let mut out = Vec::new();
     let draw = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(GAP_X);
-        for ((v, icon, name, _), detail) in options.iter().zip(details) {
+        let group = ui.id().with(("choices", options.first().map(|o| o.2)));
+        let fade = |c: Color32, usable: bool| if usable { c } else { c.gamma_multiply(0.5) };
+        let mut chosen = None;
+        for (n, (v, _, name, _)) in options.iter().enumerate() {
             let (on, usable) = (*value == *v, enabled(*v));
             let sense = if usable { egui::Sense::click() } else { egui::Sense::hover() };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, usable, on, *name));
-            let (fill, edge) = if on {
-                (colors().selected, colors().accent)
-            } else if usable && resp.hovered() {
-                (colors().control_hover, colors().text_weak)
-            } else {
-                (colors().control, colors().border)
-            };
+            let lit = motion::lit(ui.ctx(), resp.id, usable && !on && resp.hovered());
+            let edge = mix(colors().border, colors().text_weak, lit);
             let edge = if resp.has_focus() { colors().teal } else { edge };
-            let fade = |c: Color32| if usable { c } else { c.gamma_multiply(0.5) };
+            let from = motion::mark(ui);
+            ui.painter().rect(rect, Rounding::same(RADIUS), fade(mix(colors().control, colors().control_hover, lit), usable), Stroke::new(1.0_f32, fade(edge, usable)));
+            motion::sink(ui, &resp, from, rect);
+            if on {
+                chosen = Some((n, rect, usable, if resp.has_focus() { colors().teal } else { colors().accent }));
+            }
+            out.push(resp);
+        }
+        // La marca de la elegida se desliza de una a otra, por detrás de los textos.
+        if let Some((n, rect, usable, edge)) = chosen {
+            let mark = motion::glide(ui.ctx(), group, n, rect);
+            ui.painter().rect(mark, Rounding::same(RADIUS), fade(colors().selected, usable), Stroke::new(1.0_f32, fade(edge, usable)));
+        }
+        for (((v, icon, name, _), detail), resp) in options.iter().zip(details).zip(&out) {
+            let (on, usable, rect) = (*value == *v, enabled(*v), resp.rect);
+            let fade = |c: Color32| fade(c, usable);
+            let from = motion::mark(ui);
             let p = ui.painter();
-            p.rect(rect, Rounding::same(RADIUS), fade(fill), Stroke::new(1.0_f32, fade(edge)));
             let at = rect.min + Vec2::new(TEXT_X, 11.0);
             p.text(rect.min + Vec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, icon, body(ICON_BIG), fade(colors().teal));
             p.text(at, egui::Align2::LEFT_TOP, name, body(SIZE_BODY), fade(colors().text));
             let weak = if on { colors().text } else { colors().text_weak };
             p.galley(at + Vec2::new(0.0, 23.0), detail, fade(weak));
-            if resp.clicked() {
-                *value = *v;
-            }
-            out.push(resp);
+            motion::touch(ui, resp, from, rect, RADIUS);
+        }
+        if let Some((o, _)) = options.iter().zip(&out).find(|(_, r)| r.clicked()) {
+            *value = o.0;
         }
     };
     if in_row {
@@ -705,20 +848,19 @@ pub fn big_choice(ui: &mut egui::Ui, on: bool, color: Color32, texts: (&str, &st
     let detail = ui.painter().layout(detail.to_owned(), font(SIZE_SMALL), weak, width - 2.0 * PAD);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 84.0 + detail.size().y), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
-    let (fill, edge) = if on {
-        (mix(c.surface, color, 0.2), color)
-    } else if resp.hovered() {
-        (c.control_hover, c.text_weak)
-    } else {
-        (c.control, c.border)
-    };
+    let lit = motion::lit(ui.ctx(), resp.id, resp.hovered());
+    let picked = ease(ui, resp.id.with("on"), on, OPENING);
+    let fill = mix(mix(c.control, c.control_hover, lit), mix(c.surface, color, 0.2), picked);
+    let edge = mix(mix(c.border, c.text_weak, lit), color, picked);
     let edge = if resp.has_focus() { c.teal } else { edge };
+    let from = motion::mark(ui);
     let p = ui.painter();
     p.rect(rect, Rounding::same(RADIUS), fill, Stroke::new(1.0_f32, edge));
     let at = |dy: f32| rect.center_top() + Vec2::new(0.0, dy);
     p.text(at(27.0), egui::Align2::CENTER_CENTER, icon, font(ICON_BIG), if on { c.text } else { c.text_weak });
     p.text(at(56.0), egui::Align2::CENTER_CENTER, name, strong_font(SIZE_BODY), c.text);
     p.galley(at(70.0) - Vec2::new(detail.size().x / 2.0, 0.0), detail, weak);
+    motion::touch(ui, &resp, from, rect, RADIUS);
     resp
 }
 
@@ -728,16 +870,18 @@ pub fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Interruptor. Solo dibuja `on`: quien lo usa decide qué pasa al pulsarlo.
-pub fn switch(ui: &mut egui::Ui, on: bool, name: &str) -> egui::Response {
+/// Interruptor. Solo dibuja `on`: quien lo usa decide qué pasa al pulsarlo. `color`: encendido (ámbar,
+/// solo para lo peligroso).
+pub fn switch(ui: &mut egui::Ui, on: bool, color: Color32, name: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
     let c = colors();
-    let t = ui.ctx().animate_bool(resp.id, on);
+    let t = ease(ui, resp.id, on, 0.1);
+    let slid = motion::spring(ui.ctx(), resp.id.with("knob"), f32::from(u8::from(on)), 0.2);
     let edge = if resp.has_focus() { c.teal } else if resp.hovered() { c.text_weak } else { c.border };
     let p = ui.painter();
-    p.rect(rect, Rounding::same(12.0), mix(c.field, c.warn, t), Stroke::new(1.0_f32, edge));
-    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    p.rect(rect, Rounding::same(12.0), mix(c.field, color, t), Stroke::new(1.0_f32, edge));
+    let x = rect.left() + 12.0 + (rect.width() - 24.0) * slid;
     p.circle_filled(egui::pos2(x, rect.center().y), 7.5, mix(c.text_weak, c.surface, t));
     resp
 }
@@ -766,8 +910,8 @@ pub fn centered_row(ui: &mut egui::Ui, id: impl std::hash::Hash, add: impl FnOnc
 }
 
 /// Un botón que borra algo o es peligroso.
-pub fn danger(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(colors().error))
+pub fn danger(text: impl Into<String>) -> motion::Button {
+    button(RichText::new(text.into()).color(colors().error))
 }
 
 
@@ -803,16 +947,28 @@ pub fn meter_in(ui: &egui::Ui, rect: egui::Rect, parts: &[(f32, Color32)]) {
 
 /// Tarjeta: recuadro con título opcional para agrupar.
 pub fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    card_frame(colors().border)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(title) = title {
-                ui.label(RichText::new(title).font(strong_font(SIZE_BODY)).color(colors().text));
-                ui.add_space(4.0);
-            }
-            add(ui)
-        })
-        .inner
+    lit_frame(ui, card_frame(colors().border), |ui| {
+        ui.set_width(ui.available_width());
+        if let Some(title) = title {
+            ui.label(RichText::new(title).font(strong_font(SIZE_BODY)).color(colors().text));
+            ui.add_space(4.0);
+        }
+        add(ui)
+    })
+    .inner
+}
+
+/// Un recuadro grande con la luz que sigue al ratón, por detrás de lo que lleva dentro.
+pub fn lit_frame<R>(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let id = ui.next_auto_id();
+    let round = frame.rounding.nw;
+    let mut open = frame.begin(ui);
+    let behind = open.content_ui.painter().add(egui::Shape::Noop);
+    let inner = add(&mut open.content_ui);
+    let painter = open.content_ui.painter().clone();
+    let response = open.end(ui);
+    painter.set(behind, motion::light(ui, id, response.rect, round));
+    egui::InnerResponse::new(inner, response)
 }
 
 /// Marco de tarjeta con un borde de color (p. ej. rojo para lo peligroso).
@@ -1000,6 +1156,48 @@ mod tests {
         };
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn a_pinned_header_stays_on_top_and_still_closes() {
+        let ctx = egui::Context::default();
+        let (mut open, mut time) = (true, 0.0);
+        let mut frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+            time += 0.1;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(300.0, 200.0));
+            let mut seen = egui::Rect::NOTHING;
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::ScrollArea::vertical();
+                    let area = if let Some(y) = offset { area.vertical_scroll_offset(y) } else { area };
+                    area.show(ui, |ui| {
+                        ui.add_space(100.0);
+                        let head = |ui: &mut egui::Ui| {
+                            let resp = ui.button("Cabecera");
+                            seen = resp.rect;
+                            resp.clicked()
+                        };
+                        if pinned(ui, "x", open, 0.0, head, |ui| _ = ui.allocate_space(Vec2::new(50.0, 1000.0))) {
+                            open = !open;
+                        }
+                        ui.add_space(500.0);
+                    });
+                });
+            });
+            (seen, open)
+        };
+        (0..5).for_each(|_| _ = frame(vec![], None));
+        assert!(frame(vec![], None).0.top() > 100.0, "sin bajar, en su sitio");
+        frame(vec![], Some(600.0));
+        let stuck = frame(vec![], Some(600.0)).0;
+        frame(vec![], Some(1200.0));
+        assert!(frame(vec![], Some(1200.0)).0.bottom() < 0.0, "pasado su contenido, se va con él");
+        frame(vec![], Some(600.0));
+        assert!((0.0..20.0).contains(&stuck.top()), "al bajar, arriba: {stuck}");
+        let button = |pressed| egui::Event::PointerButton { pos: stuck.center(), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(stuck.center())], None);
+        frame(vec![button(true)], None);
+        assert!(!frame(vec![button(false)], None).1, "se cierra desde ahí");
     }
 
     #[test]

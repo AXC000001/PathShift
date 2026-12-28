@@ -11,7 +11,7 @@ use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
 use super::busy;
 use super::batch;
 use super::preflight::{is_inside, same_path, strip_verbatim, with_suffix};
-use super::safe_fs::REPLACED_SUFFIX;
+use super::safe_fs::{BACKUP_SUFFIX, OLD_SUFFIX, REPLACED_SUFFIX, STAGING_SUFFIX};
 use super::i18n::t;
 use super::safe_fs;
 use crate::tr;
@@ -86,6 +86,35 @@ pub fn check(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Health 
         drive_present,
         found: if drive_present { renamed_master(op).into_iter().chain(relocated(op, volumes)).collect() } else { relocated(op, volumes) },
     }
+}
+
+/// ¿Ya no queda nada que cuidar? Ni el enlace ni los datos están, tampoco un respaldo, y los
+/// discos son los de siempre. Ante la duda (disco desconectado, sin permiso…) es que no.
+pub fn is_gone(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> bool {
+    let absent = |p: &Path| fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let connected = |p: &Path| volume::drive_root(p).is_some_and(|r| r.exists());
+    // Puede haber otro disco con la misma letra.
+    let same_disk = op.dest_volume.as_ref().is_none_or(|v| volume::volume_of(&op.dest).is_some_and(|now| now.serial == v.serial));
+    let copies = [with_suffix(&op.source, BACKUP_SUFFIX), with_suffix(&op.source, STAGING_SUFFIX), with_suffix(&op.dest, OLD_SUFFIX)];
+    op.stage == Stage::Done
+        && connected(&op.source)
+        && connected(&op.dest)
+        && same_disk
+        && absent(&op.source)
+        && absent(&op.dest)
+        && copies.iter().all(|p| absent(p))
+        && set_aside(&op.source).is_empty()
+        && renamed_master(op).is_none()
+        && relocated(op, volumes).is_empty()
+}
+
+/// Quita del registro los enlaces que ya no existen; no toca el disco. Lo comprueba otra vez:
+/// los que hayan vuelto se quedan. Devuelve cuántos quitó.
+pub fn forget_gone(journal: &mut Journal, ids: &[u64]) -> io::Result<usize> {
+    let volumes = volume::mounted();
+    let gone: Vec<u64> = journal.ops().iter().filter(|o| ids.contains(&o.id) && is_gone(o, &volumes)).map(|o| o.id).collect();
+    journal.remove_all(&gone)?;
+    Ok(gone.len())
 }
 
 /// Si alguien renombró a mano la carpeta maestra, los datos están en una de sus vecinas.
@@ -525,5 +554,46 @@ mod tests {
         let nowhere = s.tmp.path().join("no-existe");
         assert!(repair(&mut s.journal, 7, &nowhere).is_err());
         assert_eq!(check(&s.op, &[]), Health::Ok, "el enlace bueno sigue igual");
+    }
+
+    /// Ante cualquier duda, el enlace se queda en la lista.
+    #[test]
+    fn only_what_left_nothing_is_gone() {
+        use crate::core::safe_fs::test_util::remove_empty;
+        let tmp = TempDir::new();
+        let (source, dest) = (tmp.path().join("enlace"), tmp.path().join("datos"));
+        let op = Operation {
+            id: 1,
+            source: source.clone(),
+            dest: dest.clone(),
+            kind: crate::core::LinkKind::Junction,
+            same_volume: false,
+            stage: Stage::Done,
+            created_dirs: vec![],
+            error: None,
+            bytes: 0,
+            space_released: false,
+            dest_volume: volume::volume_of(&dest),
+            registered: false,
+            in_master: false,
+        };
+        assert!(is_gone(&op, &[]));
+        for left in [&source, &dest, &with_suffix(&source, BACKUP_SUFFIX), &with_suffix(&source, STAGING_SUFFIX), &with_suffix(&dest, OLD_SUFFIX), &with_suffix(&source, REPLACED_SUFFIX)] {
+            fs::create_dir(left).unwrap();
+            assert!(!is_gone(&op, &[]), "{}", left.display());
+            remove_empty(left);
+        }
+        // El disco no está, o hay otro con su letra.
+        assert!(!is_gone(&Operation { dest: r"B:\datos".into(), dest_volume: None, ..op.clone() }, &[]));
+        let other = op.dest_volume.clone().map(|v| VolumeId { serial: v.serial.wrapping_add(1), ..v });
+        assert!(other.is_some() && !is_gone(&Operation { dest_volume: other, ..op.clone() }, &[]));
+        // Y si vuelve justo antes de quitarlo, tampoco se quita.
+        let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
+        journal.put(&op).unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert_eq!(forget_gone(&mut journal, &[1]).unwrap(), 0);
+        remove_empty(&dest);
+        assert_eq!(forget_gone(&mut journal, &[1]).unwrap(), 1);
+        assert!(journal.ops().is_empty());
     }
 }

@@ -47,6 +47,8 @@ pub struct Row {
 /// Los sitios que se ofrecen al abrir una fila.
 pub struct Places<'a> {
     pub shortcuts: &'a [Shortcut],
+    /// Los temporales de «Hacia».
+    pub temp: &'a [Shortcut],
     pub disks: &'a [Disk],
     /// Lista o cuadrícula: lo elegido para los atajos.
     pub grid: bool,
@@ -247,7 +249,7 @@ fn offers(ui: &mut egui::Ui, st: &mut ListUi, items: &[Item], known: &Known, com
             None if one => continue,
             None => (
                 tr!("{} carpetas se llaman «{name}»", "{} folders are called «{name}»", who.len()),
-                t("Pueden ir en una sola carpeta. Cada una conserva su enlace.", "They can go in a single folder. Each one keeps its link.").to_owned(),
+                t("Pueden ir juntas. Cada una conserva su enlace.", "They can go together. Each one keeps its link.").to_owned(),
                 t("Juntar", "Put together"),
                 batch::new_master(items, &name),
             ),
@@ -262,7 +264,7 @@ fn offers(ui: &mut egui::Ui, st: &mut ListUi, items: &[Item], known: &Known, com
                 ("offer", &low),
                 (c.accent_hover, icon::FOLDERS),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let normal = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 12.0);
                     let no = if one { t("Dejarla suelta", "Leave it loose") } else { t("Dejarlas sueltas", "Leave them loose") };
                     if ui.add(theme::suggested(yes)).clicked() {
                         answer = Some(true);
@@ -270,6 +272,7 @@ fn offers(ui: &mut egui::Ui, st: &mut ListUi, items: &[Item], known: &Known, com
                     if ui.add(theme::quiet(no)).clicked() {
                         answer = Some(false);
                     }
+                    ui.spacing_mut().item_spacing.x = normal;
                 },
                 |ui| {
                     theme::slide(ui, RichText::new(&title).color(c.text));
@@ -347,7 +350,7 @@ impl View<'_> {
                 |ui| {
                     if self.editable {
                         let tip = t("Mete otra carpeta aquí. También puedes soltarla encima desde el Explorador.", "Puts another folder in here. You can also drop it on top from File Explorer.");
-                        add = ui.button(format!("{}  {}", icon::PLUS, t("Agregar", "Add"))).on_hover_text(tip).clicked();
+                        add = ui.add(theme::button(format!("{}  {}", icon::PLUS, t("Agregar", "Add")))).on_hover_text(tip).clicked();
                     }
                     let sizes: Vec<u64> = rows.iter().filter_map(|r| r.size).collect();
                     if sizes.len() == who.len() {
@@ -405,10 +408,10 @@ impl View<'_> {
 
     fn master_options(&mut self, ui: &mut egui::Ui, m: &Master, name: &str, home: &Path) {
         let c = theme::colors();
-        ui.add_space(8.0);
+        ui.add_space(14.0);
         egui::Frame::none().fill(c.control).stroke(Stroke::new(1.0_f32, c.border)).rounding(theme::RADIUS).inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t("Nombre", "Name")).size(theme::SIZE_SMALL).color(c.text_weak));
                 // Mientras no se escriba, se enseña el que tendrá.
@@ -422,14 +425,14 @@ impl View<'_> {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.button(t("Guardarla en otro sitio…", "Keep it somewhere else…")).clicked() {
+                if ui.add(theme::button(t("Guardarla en otro sitio…", "Keep it somewhere else…"))).clicked() {
                     let near = home.parent().unwrap_or(home).display().to_string();
                     if let Some(dir) = pick_folder(t("¿Dónde va la carpeta maestra?", "Where does the master folder go?"), &near) {
                         let folder = (!same_path(&dir, self.places.common)).then_some(dir);
                         self.edits.push(Edit::Master(Master { folder, ..m.clone() }));
                     }
                 }
-                if ui.button(t("Dejarlas sueltas", "Leave them loose")).clicked() {
+                if ui.add(theme::button(t("Dejarlas sueltas", "Leave them loose"))).clicked() {
                     self.edits.push(Edit::Loosen(m.id));
                 }
             });
@@ -619,7 +622,7 @@ fn picker(ui: &mut egui::Ui, item: &mut Item, target: &Path, size: Option<u64>, 
     chosen
 }
 
-/// Los atajos del usuario o, si no tiene, los discos.
+/// Los atajos del usuario o, si no tiene, los discos. Detrás, los temporales.
 fn offered(item: &Item, size: Option<u64>, places: &Places) -> Vec<Place> {
     let drives: Vec<Shortcut>;
     let (list, glyph) = if places.shortcuts.is_empty() {
@@ -629,7 +632,7 @@ fn offered(item: &Item, size: Option<u64>, places: &Places) -> Vec<Place> {
         (places.shortcuts, icon::STAR)
     };
     let from = drive_label(&item.source);
-    let place = |s: &Shortcut| {
+    let place = |(s, glyph): (&Shortcut, &'static str)| {
         let letter = drive_label(&s.path);
         let disk = places.disks.iter().find(|d| places.space && d.letter == letter);
         // En el mismo disco no se copia nada.
@@ -642,7 +645,8 @@ fn offered(item: &Item, size: Option<u64>, places: &Places) -> Vec<Place> {
         let chosen = item.master.is_none() && item.folder.as_ref().is_some_and(|f| same_path(f, &s.path));
         Place { glyph, name: s.name.clone(), path: s.path.clone(), note, usable: !full, chosen }
     };
-    list.iter().map(place).collect()
+    let temp = places.temp.iter().filter(|s| !list.iter().any(|l| same_path(&l.path, &s.path)));
+    list.iter().map(|s| (s, glyph)).chain(temp.map(|s| (s, icon::CLOCK))).map(place).collect()
 }
 
 /// Fondo, borde y color de los textos de un sitio.
@@ -699,7 +703,7 @@ mod tests {
         let shortcuts = [r"D:\Apps", r"F:\Fotos", r"C:\Otro"].map(|p| Shortcut::new(p.into()));
         let mut item = Item::new(r"C:\X\Juego");
         item.folder = Some(r"d:\apps".into());
-        let places = |shortcuts, space| Places { shortcuts, disks: &disks, grid: false, common: Path::new(r"D:\"), space, known: None };
+        let places = |shortcuts, space| Places { shortcuts, temp: &[], disks: &disks, grid: false, common: Path::new(r"D:\"), space, known: None };
         let seen = |p: &Places, size| offered(&item, size, p).iter().map(|p| (p.name.clone(), p.usable, p.chosen)).collect::<Vec<_>>();
         let row = |name: &str, usable, chosen| (name.to_owned(), usable, chosen);
         assert_eq!(seen(&places(&shortcuts, true), Some(1_000)), [row("Apps", true, true), row("Fotos", false, false), row("Otro", true, false)]);
@@ -708,5 +712,9 @@ mod tests {
         assert!(seen(&places(&shortcuts, false), Some(1_000)).iter().all(|p| p.1));
         // Sin atajos, los discos.
         assert_eq!(seen(&places(&[], true), None).len(), 3);
+        // Los temporales, detrás y sin repetir.
+        let temp = [r"d:\apps", r"E:\Nuevo"].map(|p| Shortcut::new(p.into()));
+        let all = seen(&Places { temp: &temp, ..places(&shortcuts, true) }, None);
+        assert_eq!((all.len(), all[3].0.as_str()), (4, "Nuevo"));
     }
 }

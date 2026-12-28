@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::move_link::{self, MoveState};
+use super::manager::Freeing;
+use super::move_link::{self, MoveState, ToLinks};
 use super::guide::{self, Now};
 use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
 use super::move_visual::{self, name_of, Head, Trip};
 use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
-use super::{theme, green, red, yellow};
+use super::{help, theme, green, red, yellow};
 use egui_phosphor::regular as icon;
 use crate::app::SharedJournal;
 use crate::core::batch::{self, Item};
@@ -43,6 +44,7 @@ impl CreateLinkState {
     pub fn forget_texts(&mut self) {
         self.move_state.forget_texts();
         self.link_only.failed = None;
+        self.link_only.loose = None;
     }
 
     /// Carpetas soltadas sobre la ventana o llegadas del Explorador: se añaden a lo que se
@@ -88,14 +90,28 @@ impl CreateLinkState {
         self.link_only.use_shortcut(side, path);
     }
 
+    /// Cómo va lo que se pidió liberar en «Listo». Devuelve si todavía se habla de eso.
+    pub fn set_freeing(&mut self, freeing: Option<Freeing>) -> bool {
+        self.move_state.set_freeing(freeing)
+    }
+
+    /// Los sitios recién usados, como atajos de «Hacia» hasta cerrar PathShift.
+    pub fn temp_shortcuts(&mut self, own: &[Shortcut]) -> Vec<Shortcut> {
+        self.move_state.temp_shortcuts(own)
+    }
+
+    pub fn set_temp_shortcuts(&mut self, temp: Vec<Shortcut>) {
+        self.move_state.set_temp_shortcuts(temp);
+    }
+
     /// Aplica el tipo de enlace por defecto (al abrir o al cambiarlo en Configuración).
     pub fn set_default_kind(&mut self, kind: LinkKind) {
         self.move_state.set_kind(kind);
     }
 }
 
-/// Página «Mover carpeta». `true`: se pidió ver «Mis enlaces».
-pub fn show_move(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&SharedJournal>, cfg: &Settings, disks: &[Disk]) -> bool {
+/// Página «Mover carpeta». Devuelve si se pidió algo de «Mis enlaces».
+pub fn show_move(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&SharedJournal>, cfg: &Settings, disks: &[Disk]) -> Option<ToLinks> {
     theme::middle(ui, "move", |ui| {
         let title = if st.move_state.many() { t("Mover carpetas", "Move folders") } else { t("Mover una carpeta", "Move a folder") };
         theme::header(ui, title, "", |_| {});
@@ -146,7 +162,7 @@ pub(super) fn path_row(
         // todos los «Examinar» quedan alineados.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let browse = ui
-                .add_sized([BUTTON_W, theme::CONTROL_H], egui::Button::new(t("Examinar", "Browse")))
+                .add_sized([BUTTON_W, theme::CONTROL_H], theme::button(t("Examinar", "Browse")))
                 .clicked();
             let field_w = ui.available_width().max(150.0);
             theme::path_field(ui, value, hint, field_w);
@@ -296,6 +312,23 @@ pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
     }
 }
 
+/// «nota.txt no es una carpeta», o cuántos si son varios.
+pub(super) fn not_folders(paths: &[&PathBuf]) -> Option<String> {
+    let name = |p: &PathBuf| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+    match paths {
+        [] => None,
+        [one] => Some(tr!("{} no es una carpeta", "{} is not a folder", name(one))),
+        [first, rest @ ..] => Some(tr!("{} y {} más no son carpetas", "{} and {} more are not folders", name(first), rest.len())),
+    }
+}
+
+/// Lo que no se añadió por no ser una carpeta.
+fn loose_line(ui: &mut egui::Ui, st: &LinkOnlyState) {
+    if let Some(title) = &st.loose {
+        guide::line(ui, (yellow(), icon::WARNING), title, t("Aquí se enlazan carpetas enteras.", "Whole folders are linked here."));
+    }
+}
+
 // ---------- Modo «Solo enlazar» ----------
 
 #[derive(Default)]
@@ -307,6 +340,8 @@ struct LinkOnlyState {
     kind: LinkKind,
     /// Por qué no se pudo crear, y con qué enlace y carpeta se intentó.
     failed: Option<(String, [String; 2])>,
+    /// Lo que se añadió sin ser carpeta.
+    loose: Option<String>,
     /// Último enlace creado: su ruta "ya existe", pero no hay que avisar por eso.
     created_link: Option<PathBuf>,
     /// Con dos carpetas o más: la lista y dónde se crean los enlaces.
@@ -329,6 +364,7 @@ impl LinkOnlyState {
             *self = Self { kind: self.kind, ..Default::default() };
         }
         self.failed = None;
+        self.loose = not_folders(&paths.iter().filter(|p| !p.is_dir()).collect::<Vec<_>>());
         let many = self.many();
         let mut all = std::mem::take(&mut self.list);
         let typed = PathBuf::from(preflight::clean_path(&self.target_path));
@@ -497,7 +533,7 @@ fn link_many_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, di
     let rows: Vec<Row> = (0..st.list.len()).map(|n| Row { size: None, mark: mark(n) }).collect();
     let finished = !st.ends.is_empty();
     let trip = if finished && st.ends.iter().all(Result::is_ok) { Trip::Done } else { Trip::Idle };
-    let places = Places { shortcuts: &cfg.shortcuts_from, disks, grid: cfg.interface.shortcuts_grid, common: &place, space: false, known: None };
+    let places = Places { shortcuts: &cfg.shortcuts_from, temp: &[], disks, grid: cfg.interface.shortcuts_grid, common: &place, space: false, known: None };
     let (mut browse, mut add) = (false, false);
     let (list, list_ui, typed) = (&mut st.list, &mut st.list_ui, &mut st.place);
     let (top, bottom) = move_visual::pair(
@@ -571,10 +607,12 @@ fn link_many_body(ui: &mut egui::Ui, st: &LinkOnlyState, aims: &[PathBuf]) {
     if failed > 0 {
         let text = links(failed, t("sin crear", "not created"), t("sin crear", "not created"));
         guide::line(ui, (red(), icon::WARNING_CIRCLE), &text, t("En la lista dice por qué.", "The list says why."));
+        help::why_all(ui, st.ends.iter().filter_map(|e| e.as_ref().err()).map(String::as_str));
     }
     if !st.ends.is_empty() {
         return;
     }
+    loose_line(ui, st);
     if aims.is_empty() {
         guide::line(ui, (c.accent_hover, icon::LINK), t("Elige dónde estarán los enlaces", "Choose where the links will be"), "");
     } else {
@@ -668,9 +706,11 @@ fn link_only_body(ui: &mut egui::Ui, st: &LinkOnlyState) {
         let detail = tr!("{} lleva a {}. No se movió ningún dato.", "{} leads to {}. No data was moved.", st.link_path.trim(), st.target_path.trim());
         return guide::line(ui, (green(), icon::CHECK_CIRCLE), t("Enlace creado", "Link created"), &detail);
     }
+    loose_line(ui, st);
     let [link, target] = st.filled();
     if let Some(why) = st.failure() {
         guide::line(ui, (red(), icon::WARNING_CIRCLE), why, "");
+        help::why(ui, why);
     } else if st.taken() {
         guide::line(
             ui,
@@ -708,7 +748,7 @@ fn link_path_hint(ui: &mut egui::Ui, link_path: &mut String) {
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(yellow(), t("\u{E4E0} Esa ruta ya existe. El enlace se crea en una ruta NUEVA.", "\u{E4E0} That path already exists. The link is created at a NEW path."));
         if let Some(free) = free_sibling(&path) {
-            if ui.button(tr!("Usar {}", "Use {}", free.display())).clicked() {
+            if ui.add(theme::button(tr!("Usar {}", "Use {}", free.display()))).clicked() {
                 *link_path = free.display().to_string();
             }
         }

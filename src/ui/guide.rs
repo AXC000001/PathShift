@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
 
-use super::theme;
+use super::{motion, theme};
 use crate::core::i18n::t;
 
 /// Ancho del recuadro de la derecha.
@@ -89,8 +89,10 @@ pub fn show<S, R, A: Copy>(
         let height = natural.max(out.content_size.y).min(all.height());
         let rect = Rect::from_min_size(pos2(all.right() - SIDE_W, all.top()), vec2(SIDE_W, height));
         ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.border));
+        ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
         let inner = rect.shrink(theme::PAD);
         new.content = theme::scroll_in(ui, inner.with_max_y(inner.bottom() - buttons), ("guide", now.title), |ui| {
+            theme::appear(ui, "guide", now.title);
             told(ui);
             ui.label(RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
             body(ui, st, &result);
@@ -113,6 +115,7 @@ pub fn show<S, R, A: Copy>(
         new.strip = row + content;
         let rect = all.with_min_y(all.bottom() - new.strip);
         ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.accent));
+        ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
         let inner = rect.shrink2(vec2(theme::PAD, STRIP_PAD));
         if open {
             let at = inner.with_max_y(inner.top() + content - theme::GAP);
@@ -129,7 +132,7 @@ pub fn show<S, R, A: Copy>(
                 }
             }
             let (glyph, tip) = if open { (icon::CARET_DOWN, t("Ver menos", "Show less")) } else { (icon::CARET_UP, t("Ver más", "Show more")) };
-            let caret = egui::Button::new(RichText::new(glyph).size(theme::ICON)).min_size(egui::Vec2::splat(theme::CONTROL_H));
+            let caret = theme::button(RichText::new(glyph).size(theme::ICON)).min_size(egui::Vec2::splat(theme::CONTROL_H));
             if ui.add(caret).on_hover_text(tip).clicked() {
                 new.open = Some(!open);
             }
@@ -163,7 +166,7 @@ fn told(ui: &mut egui::Ui) {
 }
 
 fn button<A>(ui: &mut egui::Ui, b: &Button<A>) -> bool {
-    let shape = if b.primary { theme::primary(&b.text) } else { egui::Button::new(&*b.text).min_size(vec2(0.0, theme::CONTROL_H)) };
+    let shape = if b.primary { theme::primary(&b.text) } else { theme::button(&*b.text).min_size(vec2(0.0, theme::CONTROL_H)) };
     let resp = ui.add_enabled(b.enabled, shape);
     if b.tip.is_empty() {
         return resp.clicked();

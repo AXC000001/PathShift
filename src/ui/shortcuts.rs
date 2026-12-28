@@ -45,6 +45,8 @@ pub enum Side {
 pub struct Lists {
     pub from: Vec<Shortcut>,
     pub to: Vec<Shortcut>,
+    /// Van detrás de los de «Hacia» y se olvidan al cerrar PathShift, salvo que se guarden.
+    pub temp: Vec<Shortcut>,
 }
 
 impl Lists {
@@ -52,6 +54,28 @@ impl Lists {
         match side {
             Side::From => &mut self.from,
             Side::To => &mut self.to,
+        }
+    }
+
+    /// Cuántos se ven en el grupo, con los temporales.
+    fn count(&mut self, side: Side) -> usize {
+        self.of(side).len() + if side == Side::To { self.temp.len() } else { 0 }
+    }
+
+    /// El que ocupa ese sitio y si es temporal.
+    fn at(&mut self, side: Side, index: usize) -> (&Shortcut, bool) {
+        let own = self.of(side).len();
+        if index < own { (&self.of(side)[index], false) } else { (&self.temp[index - own], true) }
+    }
+
+    fn take(&mut self, side: Side, index: usize) -> Option<Shortcut> {
+        let own = self.of(side).len();
+        if index >= self.count(side) {
+            None
+        } else if index < own {
+            Some(self.of(side).remove(index))
+        } else {
+            Some(self.temp.remove(index - own))
         }
     }
 
@@ -63,12 +87,10 @@ impl Lists {
         }
     }
 
-    /// Suelta el atajo `from.1` del grupo `from.0` delante de `to.1` del grupo `to.0`.
+    /// Suelta el atajo `from.1` del grupo `from.0` delante de `to.1` del grupo `to.0`. Si era
+    /// temporal, se queda.
     fn relocate(&mut self, from: (Side, usize), to: (Side, usize)) {
-        if from.1 >= self.of(from.0).len() {
-            return;
-        }
-        let shortcut = self.of(from.0).remove(from.1);
+        let Some(shortcut) = self.take(from.0, from.1) else { return };
         // Al quitarlo, los de detrás suben un puesto.
         let shift = usize::from(from.0 == to.0 && from.1 < to.1);
         let list = self.of(to.0);
@@ -108,7 +130,7 @@ impl ShortcutsUi {
 
     /// Lo que ocupan todos los atajos de un grupo, sin su título.
     pub fn height(&self, lists: &mut Lists, side: Side, look: Look, width: f32) -> f32 {
-        let count = lists.of(side).len();
+        let count = lists.count(side);
         let cols = if look == Look::Icons { columns(width) } else { 1 };
         let writing = look == Look::Icons && self.renaming.as_ref().is_some_and(|r| r.0 == side);
         let rows = if count == 0 { ROW_H } else { count.div_ceil(cols) as f32 * Self::row_height(look) };
@@ -136,12 +158,13 @@ impl ShortcutsUi {
         let mut used = None;
         let width = ui.available_width();
         let top = ui.cursor().top();
-        let count = lists.of(side).len();
+        let (count, own) = (lists.count(side), lists.of(side).len());
         if let Look::Badges(row_h) = look {
-            for (i, s) in lists.of(side).iter().enumerate() {
+            for i in 0..count {
+                let (s, temp) = lists.at(side, i);
                 let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
                 let resp = grab(ui, rect, side, i, s);
-                badge(ui, (rect.center(), row_h - 3.0), side, &s.name, resp.hovered() || resp.has_focus());
+                badge(ui, (rect.center(), row_h - 3.0), side, &s.name, resp.hovered() || resp.has_focus(), temp);
                 if resp.clicked() {
                     used = Some((side, s.path.clone()));
                 }
@@ -154,7 +177,7 @@ impl ShortcutsUi {
             let font = egui::FontId::proportional(theme::SIZE_SMALL);
             ui.painter().text(rect.left_center() + egui::vec2(4.0, 0.0), egui::Align2::LEFT_CENTER, text, font, theme::colors().text_weak);
         }
-        let mut remove = None;
+        let (mut remove, mut keep) = (None, None);
         let cols = if look == Look::Icons { columns(width) } else { 1 };
         let cell = if look == Look::Icons { egui::vec2(width / cols as f32, CELL.y) } else { egui::vec2(width, ROW_H) };
         let (_, all) = ui.allocate_space(egui::vec2(width, count.div_ceil(cols) as f32 * cell.y));
@@ -165,17 +188,21 @@ impl ShortcutsUi {
                 self.rename(ui, lists, place(i));
                 continue;
             }
-            let s = &lists.of(side)[i];
+            let s = lists.at(side, i);
             match if look == Look::Icons { tile(ui, place(i), side, i, s) } else { row(ui, place(i), side, i, s, flip) } {
-                Some(Click::Use) => used = Some((side, lists.of(side)[i].path.clone())),
-                Some(Click::Rename) => self.renaming = Some((side, i, lists.of(side)[i].name.clone())),
+                Some(Click::Use) => used = Some((side, s.0.path.clone())),
+                Some(Click::Rename) => self.renaming = Some((side, i, s.0.name.clone())),
+                Some(Click::Keep) => keep = Some(i),
                 Some(Click::Remove) => remove = Some(i),
                 None => {}
             }
         }
         if let Some(i) = remove {
-            lists.of(side).remove(i);
+            lists.take(side, i);
             self.renaming = None;
+        }
+        if let Some(i) = keep {
+            lists.relocate((side, i), (side, own));
         }
         // En cuadrícula el nombre no cabe: se escribe debajo.
         if look == Look::Icons && self.renaming.as_ref().is_some_and(|r| r.0 == side) {
@@ -192,7 +219,7 @@ impl ShortcutsUi {
         } else {
             from_top.round() as usize
         }
-        .min(count);
+        .min(own);
         let Some(dropped) = zone(ui, area, side) else { return used };
         let mark = Stroke::new(2.0_f32, theme::colors().accent_hover);
         if look == Look::Icons {
@@ -232,6 +259,8 @@ enum Click {
     Use,
     Rename,
     Remove,
+    /// Guardar uno temporal.
+    Keep,
 }
 
 /// Un atajo que se pulsa o se arrastra, con su ayuda. El dibujo es cosa de cada forma.
@@ -245,7 +274,7 @@ fn grab(ui: &egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut) -> eg
 }
 
 /// Al dejar el ratón quieto: la carpeta entera, a un lado para no tapar los demás atajos.
-fn with_help(ui: &egui::Ui, resp: &egui::Response, s: &Shortcut) {
+fn with_help(ui: &egui::Ui, resp: &egui::Response, s: &Shortcut, temp: bool) {
     const WIDTH: f32 = 240.0;
     const WAIT: f32 = 0.5;
     if !resp.hovered() || ui.input(|i| i.pointer.any_down()) {
@@ -263,6 +292,9 @@ fn with_help(ui: &egui::Ui, resp: &egui::Response, s: &Shortcut) {
         ui.label(&s.name);
         theme::help(ui, &s.path.display().to_string());
         theme::help(ui, t("Púlsalo o arrástralo a un campo.", "Press it or drag it onto a field."));
+        if temp {
+            theme::help(ui, t("Es temporal: se quita al cerrar PathShift. Con + se queda.", "It is temporary: it goes away when PathShift closes. Press + to keep it."));
+        }
     });
 }
 
@@ -272,18 +304,34 @@ fn letters(name: &str) -> String {
 }
 
 /// Cuadrito con las letras, verde si es de «Desde» y azul si es de «Hacia».
-fn badge(ui: &egui::Ui, (center, room): (egui::Pos2, f32), side: Side, name: &str, lit: bool) {
+fn badge(ui: &egui::Ui, (center, room): (egui::Pos2, f32), side: Side, name: &str, lit: bool, temp: bool) {
     let c = theme::colors();
     let color = if side == Side::From { c.teal } else { c.accent_hover };
     let rect = Rect::from_center_size(center, egui::vec2(28.0, room.min(24.0)));
-    let edge = if lit { color } else { egui::Color32::TRANSPARENT };
-    ui.painter().rect(rect, theme::RADIUS - 2.0, theme::mix(c.surface, color, 0.2), Stroke::new(1.0_f32, edge));
-    ui.painter().text(center, egui::Align2::CENTER_CENTER, letters(name), egui::FontId::proportional(theme::SIZE_SMALL), theme::mix(color, c.text, 0.5));
+    // Uno temporal, solo con el borde.
+    let edge = if lit { color } else if temp { theme::mix(c.surface, color, 0.4) } else { egui::Color32::TRANSPARENT };
+    let fill = if temp { c.surface } else { theme::mix(c.surface, color, 0.2) };
+    let text = if temp { c.text_weak } else { theme::mix(color, c.text, 0.5) };
+    ui.painter().rect(rect, theme::RADIUS - 2.0, fill, Stroke::new(1.0_f32, edge));
+    ui.painter().text(center, egui::Align2::CENTER_CENTER, letters(name), egui::FontId::proportional(theme::SIZE_SMALL), text);
 }
 
-/// «Cambiar el nombre» y «Quitar», cada uno en su hueco.
-fn edit_buttons(ui: &mut egui::Ui, rename: Rect, remove: Rect) -> Option<Click> {
+/// «Cambiar el nombre» y «Quitar», cada uno en su hueco, si el ratón está encima (`lit`). Uno
+/// temporal lleva siempre a la vista el «+» para guardarlo, en el hueco del final.
+fn edit_buttons(ui: &mut egui::Ui, rename: Rect, remove: Rect, lit: bool, temp: bool) -> Option<Click> {
     let mut click = None;
+    if temp {
+        if lit && icon_button(ui, rename, icon::X, t("Quitar de aquí (la carpeta no se toca)", "Remove from here (the folder is not touched)")) {
+            click = Some(Click::Remove);
+        }
+        if icon_button(ui, remove, icon::PLUS, t("Guardar como atajo", "Keep as a shortcut")) {
+            click = Some(Click::Keep);
+        }
+        return click;
+    }
+    if !lit {
+        return None;
+    }
     if icon_button(ui, rename, icon::PENCIL_SIMPLE, t("Cambiar el nombre", "Rename")) {
         click = Some(Click::Rename);
     }
@@ -293,7 +341,7 @@ fn edit_buttons(ui: &mut egui::Ui, rename: Rect, remove: Rect) -> Option<Click> 
     click
 }
 
-fn row(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut, flip: bool) -> Option<Click> {
+fn row(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, (s, temp): (&Shortcut, bool), flip: bool) -> Option<Click> {
     let c = theme::colors();
     let resp = grab(ui, rect, side, index, s);
     let lit = ui.rect_contains_pointer(rect) && !dragging(ui.ctx());
@@ -307,21 +355,21 @@ fn row(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut, fl
     } else {
         (rect.left() + 18.0, rect.with_min_x(rect.left() + 40.0))
     };
-    badge(ui, (egui::pos2(letters_x, rect.center().y), ROW_H), side, &s.name, false);
-    let end = if lit { slot(rest, 1).left() } else { rest.right() } - 4.0;
+    badge(ui, (egui::pos2(letters_x, rect.center().y), ROW_H), side, &s.name, false, temp);
+    let end = if lit { slot(rest, 1).left() } else if temp { slot(rest, 0).left() } else { rest.right() } - 4.0;
     let name = rest.with_max_x(end);
     theme::inside(ui, name, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        theme::slide_quiet(ui, RichText::new(&s.name).size(theme::SIZE_SMALL).color(c.text));
+        theme::slide_quiet(ui, RichText::new(&s.name).size(theme::SIZE_SMALL).color(if temp { c.text_weak } else { c.text }));
     });
 
-    let click = if lit { edit_buttons(ui, slot(rest, 1), slot(rest, 0)) } else { None };
+    let click = edit_buttons(ui, slot(rest, 1), slot(rest, 0), lit, temp);
     let used = resp.clicked();
-    with_help(ui, &resp, s);
+    with_help(ui, &resp, s, temp);
     click.or(used.then_some(Click::Use))
 }
 
 /// Un atajo de la cuadrícula: carpeta grande y nombre debajo.
-fn tile(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut) -> Option<Click> {
+fn tile(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, (s, temp): (&Shortcut, bool)) -> Option<Click> {
     let c = theme::colors();
     let resp = grab(ui, rect, side, index, s);
     let lit = ui.rect_contains_pointer(rect) && !dragging(ui.ctx());
@@ -330,15 +378,16 @@ fn tile(ui: &mut egui::Ui, rect: Rect, side: Side, index: usize, s: &Shortcut) -
         ui.painter().rect(rect.shrink(1.0), theme::RADIUS, c.control_hover, Stroke::new(1.0_f32, edge));
     }
     let (glyph, color) = if side == Side::From { (icon::FOLDER, c.teal) } else { (icon::FOLDER_SIMPLE_PLUS, c.accent_hover) };
+    let color = if temp { theme::mix(c.surface, color, 0.5) } else { color };
     ui.painter().text(rect.center_top() + egui::vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(theme::ICON_BIG), color);
     let name = Rect::from_min_max(egui::pos2(rect.left() + 4.0, rect.top() + 38.0), rect.max - egui::vec2(4.0, 4.0));
     theme::inside(ui, name, egui::Layout::top_down(egui::Align::Center), |ui| {
-        theme::slide_quiet(ui, RichText::new(&s.name).size(theme::SIZE_SMALL).color(c.text));
+        theme::slide_quiet(ui, RichText::new(&s.name).size(theme::SIZE_SMALL).color(if temp { c.text_weak } else { c.text }));
     });
     let corner = |x: f32| Rect::from_center_size(egui::pos2(x, rect.top() + 14.0), egui::Vec2::splat(20.0));
-    let click = if lit { edit_buttons(ui, corner(rect.left() + 13.0), corner(rect.right() - 13.0)) } else { None };
+    let click = edit_buttons(ui, corner(rect.left() + 13.0), corner(rect.right() - 13.0), lit, temp);
     let used = resp.clicked();
-    with_help(ui, &resp, s);
+    with_help(ui, &resp, s, temp);
     click.or(used.then_some(Click::Use))
 }
 
@@ -401,7 +450,7 @@ mod tests {
 
     fn lists(from: &[&str], to: &[&str]) -> Lists {
         let make = |names: &[&str]| names.iter().map(|n| Shortcut::new(Path::new(r"C:\").join(n))).collect();
-        Lists { from: make(from), to: make(to) }
+        Lists { from: make(from), to: make(to), temp: vec![] }
     }
 
     #[test]
@@ -417,6 +466,18 @@ mod tests {
         assert_eq!(l, lists(&["a", "c"], &["b"]));
         l.relocate((Side::To, 5), (Side::From, 0));
         assert_eq!(l, lists(&["a", "c"], &["b"]));
+    }
+
+    #[test]
+    fn a_temporary_one_is_kept_by_moving_it() {
+        let with = |temp: &[&str]| Lists { temp: lists(temp, &[]).from, ..lists(&["a"], &["b"]) };
+        let mut l = with(&["c", "d"]);
+        assert_eq!((l.count(Side::From), l.count(Side::To)), (1, 3));
+        assert!(!l.at(Side::To, 0).1 && l.at(Side::To, 1).1);
+        l.relocate((Side::To, 2), (Side::To, 0));
+        assert_eq!(l, Lists { temp: lists(&["c"], &[]).from, ..lists(&["a"], &["d", "b"]) });
+        l.relocate((Side::To, 2), (Side::From, 0));
+        assert_eq!(l, lists(&["c", "a"], &["d", "b"]));
     }
 
     #[test]

@@ -29,8 +29,8 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
   puedes juntar las que quieras. Cada una conserva su enlace, y a la maestra se le cambia el nombre
   desde «Mis enlaces» sin romper nada.
 - **Si algo estorba**: dice qué programa tiene abierta la carpeta y te deja cerrarlo ahí mismo, como
-  con su X. Si falta un permiso, se vuelve a abrir como administrador con lo que ya elegiste. En modo
-  experto también puede forzar el cierre, avisando antes. Nunca cierra programas de Windows.
+  con su X. Si falta un permiso, se vuelve a abrir como administrador con lo que ya elegiste. Si el
+  programa no tiene ventana (o en modo experto) también puede forzar el cierre, avisando antes. Nunca cierra programas de Windows.
 - En esas dos páginas, a la izquierda se elige de dónde, hacia dónde y con qué tipo de enlace, y a
   la derecha un recuadro dice siempre **qué sigue**: los pasos, cómo quedará, el avance y el resultado.
 - **Atajos y discos**, en una tarjeta que se abre al pasar el mouse. Los atajos guardan las
@@ -40,14 +40,27 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
   arrastra a cualquier lado, puede quedar siempre a la vista u oculta (Ctrl + B la enseña; la tecla se puede cambiar), y
   sus atajos y discos se ven en lista o en cuadrícula. Cada parte se desplaza y se agranda por
   su cuenta.
+- **Agregar rápido**: arrastra las carpetas, cópialas en el Explorador y pégalas con Ctrl + V, o
+  elígelas todas y usa «Mover con PathShift» en el clic derecho (se activa en Configuración).
+- **Atajos temporales**: los últimos sitios donde guardaste algo salen en «Hacia» hasta cerrar
+  PathShift; con «+» se quedan.
+- **Sin interrupciones**: mientras copia, la PC no se suspende sola. La pantalla sí se puede apagar.
+- **Teclado y Ayuda**: todas las teclas se pueden cambiar, y F1 abre una Ayuda sin conexión que
+  explica cada error: qué pasó, cómo están tus datos y qué hacer.
+- **Efectos a tu gusto**: cuatro estilos, o cada efecto por separado (encendido, intensidad y
+  velocidad). Si Windows tiene las animaciones apagadas, PathShift tampoco se mueve.
 - **Mis enlaces**: lista las operaciones hechas y el estado de cada enlace
-  (correcto, roto, disco desconectado). Permite:
+  (correcto, roto, disco desconectado). Los que se llaman igual, o están en una misma carpeta
+  maestra, salen juntos en un grupo; en el disco no se mueve nada. Permite:
   - **Deshacer**: devuelve los datos a su sitio original.
-  - **Liberar espacio**: envía a la Papelera la copia de respaldo del original.
+  - **Liberar espacio**: envía a la Papelera la copia de respaldo del original, de uno en uno, de
+    los que marques o de todos los que funcionan. El espacio vuelve al vaciar la Papelera.
   - **Reparar**: si el disco destino cambió de letra (por ejemplo `D:` -> `E:`),
     lo encuentra por su número de serie y rehace el enlace. Si un programa cambió el
     enlace por una carpeta nueva (suele pasar al actualizarse), la aparta como
     `*.pathshift-new`, sin borrarla, y vuelve a poner el enlace.
+  - **Quitar de la lista** los enlaces que ya no existen, cuando tampoco están sus archivos. No
+    borra nada, y no se ofrece si el disco está desconectado.
   - **Mostrar** solo una parte de la lista y **ordenarla**.
   - **Limpiar historial** de operaciones terminadas que ya no dejan nada en disco.
   - Ver **cuánto has sacado de cada disco** y abrir el origen o el destino en el

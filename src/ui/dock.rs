@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 
 use super::drives::{self, Disks};
 use super::shortcuts::{self, Lists, Look, ShortcutsUi, Side};
-use super::theme;
+use super::{motion, theme};
 use super::window_bar::{self, WindowBar};
 use crate::core::i18n::t;
 use crate::core::interface::{Interface, MenuPlace, PanelView, Zones, PANEL_MAX, PANEL_MIN};
@@ -33,6 +33,8 @@ pub struct Item<'a> {
     pub icon: &'a str,
     pub name: &'a str,
     pub badge: usize,
+    /// Su combinación de teclas.
+    pub keys: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,7 +342,7 @@ impl Dock {
         self.tabs_full = full.iter().sum::<f32>() + GAP * (items.len() - 1) as f32;
         let fits = self.tabs_full <= right - room.left();
         let open = fits && (i.names || self.attention.open == Some(Zone::Menu));
-        let part = ui.ctx().animate_bool_with_time(Id::new("tabs_open"), open, ANIMATION);
+        let part = theme::ease_in(ui.ctx(), Id::new("tabs_open"), open, ANIMATION);
         let widths: Vec<f32> = full
             .iter()
             .enumerate()
@@ -368,15 +370,16 @@ impl Dock {
         }
         self.tabs = rects.iter().copied().reduce(Rect::union).unwrap_or(Rect::NOTHING);
         let mut page = None;
+        if let Some(rect) = rects.get(selected) {
+            nav_mark(ui, "tabs", selected, *rect);
+        }
         for (n, (it, rect)) in items.iter().zip(rects).enumerate() {
             let shown = if n == selected { 1.0 } else { part };
             let resp = nav(ui, rect, Id::new(("page", n)), it, n == selected, shown);
             if resp.clicked() {
                 page = Some(n);
             }
-            if !fits {
-                resp.on_hover_text(it.name);
-            }
+            resp.on_hover_text(if fits { it.keys.clone() } else { format!("{} ({})", it.name, it.keys) });
         }
         page
     }
@@ -420,7 +423,7 @@ impl Dock {
             return 0.0;
         }
         let open = f.names || self.attention.open == Some(Zone::Menu);
-        let part = ctx.animate_bool_with_time(Id::new("menu_open"), open, ANIMATION);
+        let part = theme::ease_in(ctx, Id::new("menu_open"), open, ANIMATION);
         let width = egui::lerp(MENU_SHUT..=MENU_OPEN, part);
         let right = i.menu == MenuPlace::Right;
         let rect = beside(self.body, right, 0.0, width);
@@ -431,9 +434,14 @@ impl Dock {
                 let top = rect.top() + PAD + n as f32 * (theme::CONTROL_H + GAP);
                 Rect::from_min_size(pos2(rect.left() + PAD, top), vec2(width - 2.0 * PAD, theme::CONTROL_H))
             };
+            nav_mark(ui, "menu", selected, row(selected));
             for (n, it) in items.iter().enumerate() {
-                if nav(ui, row(n), Id::new(("page", n)), it, n == selected, part).clicked() {
+                let resp = nav(ui, row(n), Id::new(("page", n)), it, n == selected, part);
+                if resp.clicked() {
                     out.page = Some(n);
+                }
+                if resp.hovered() && part >= 1.0 {
+                    key_tag(ctx, if right { rect.left() } else { rect.right() }, right, row(n).center().y, &it.keys);
                 }
             }
         });
@@ -444,7 +452,7 @@ impl Dock {
     fn card(&mut self, ctx: &egui::Context, i: &mut Interface, lists: &mut Lists, forecast: &[SpaceForecast], menu: f32, f: Fit, out: &mut Outcome) {
         const HEAD: f32 = theme::ROW_H;
         let open = f.card_open || self.pinned || self.moving.is_some() || self.attention.open == Some(Zone::Card);
-        let part = ctx.animate_bool_with_time(Id::new("card_open"), open, ANIMATION);
+        let part = theme::ease_in(ctx, Id::new("card_open"), open, ANIMATION);
         let disks = self.disks.list().to_vec();
         let room = (self.body.height() - 2.0 * PAD).max(0.0);
         let extra = HEAD + 2.0 * PAD + GAP;
@@ -706,8 +714,25 @@ fn widen(ui: &mut egui::Ui, rect: Rect, right_edge: bool, width: f32) -> (f32, b
     (new.clamp(PANEL_MIN, PANEL_MAX), resp.drag_stopped())
 }
 
+/// La tecla de una página, junto al menú: un recuadro debajo taparía la siguiente.
+fn key_tag(ctx: &egui::Context, x: f32, left: bool, y: f32, keys: &str) {
+    let c = theme::colors();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("key_tag")));
+    let text = p.layout_no_wrap(keys.to_owned(), egui::FontId::proportional(theme::SIZE_SMALL), c.text);
+    let size = text.size() + vec2(2.0 * PAD, PAD);
+    let at = pos2(if left { x - PAD - size.x } else { x + PAD }, y - size.y / 2.0);
+    p.rect(Rect::from_min_size(at, size), theme::RADIUS, c.control, Stroke::new(1.0_f32, c.border));
+    p.galley(at + vec2(PAD, PAD / 2.0), text, c.text);
+}
+
 fn clicked_outside(ctx: &egui::Context, rect: Rect) -> bool {
     ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)))
+}
+
+/// La marca de la página abierta, por detrás de los nombres: se desliza de una a otra.
+fn nav_mark(ui: &egui::Ui, menu: &str, selected: usize, rect: Rect) {
+    let rect = motion::glide(ui.ctx(), Id::new(("nav", menu)), selected, rect);
+    ui.painter().rect_filled(rect.shrink(0.75), theme::RADIUS, theme::colors().selected);
 }
 
 /// Una página del menú. `shown`: cuánto se ve el nombre (0.0 = solo el icono).
@@ -715,17 +740,12 @@ fn nav(ui: &egui::Ui, rect: Rect, id: Id, item: &Item, selected: bool, shown: f3
     let c = theme::colors();
     let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, item.name));
-    let bg = if selected {
-        c.selected
-    } else if resp.hovered() {
-        c.control
-    } else {
-        Color32::TRANSPARENT
-    };
-    let color = if selected || resp.hovered() { c.text } else { c.text_weak };
+    let lit = motion::lit(ui.ctx(), id, !selected && resp.hovered());
+    let color = if selected { c.text } else { theme::mix(c.text_weak, c.text, lit) };
+    let from = motion::mark(ui);
     let stroke = if resp.has_focus() { Stroke::new(1.5_f32, c.teal) } else { Stroke::NONE };
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    p.rect(rect.shrink(0.75), theme::RADIUS, bg, stroke);
+    p.rect(rect.shrink(0.75), theme::RADIUS, c.control.gamma_multiply(lit), stroke);
     let at = rect.left_center() + vec2(theme::CONTROL_H / 2.0, 0.0);
     p.text(at, egui::Align2::CENTER_CENTER, item.icon, egui::FontId::proportional(theme::ICON), color);
     let font = egui::FontId::proportional(theme::SIZE_BODY);
@@ -740,6 +760,7 @@ fn nav(ui: &egui::Ui, rect: Rect, id: Id, item: &Item, selected: bool, shown: f3
             p.circle(at + vec2(9.0, -9.0), 4.0, c.warn, Stroke::new(1.5_f32, if selected { c.selected } else { c.surface }));
         }
     }
+    motion::touch(ui, &resp, from, rect.shrink(0.75), theme::RADIUS);
     resp
 }
 
@@ -849,7 +870,7 @@ mod tests {
         fn new(i: Interface) -> Self {
             let ctx = egui::Context::default();
             theme::apply(&ctx);
-            let lists = Lists { from: vec![Shortcut::new(r"C:\aa".into())], to: vec![Shortcut::new(r"C:\bb".into())] };
+            let lists = Lists { from: vec![Shortcut::new(r"C:\aa".into())], to: vec![Shortcut::new(r"C:\bb".into())], temp: vec![] };
             let disks = Disks::fixed(vec![Disk { letter: "C:".into(), free: 1 << 30, total: 1 << 31 }]);
             let mut b = Self { ctx, dock: Dock { disks, ..Dock::new(&i) }, i, lists, time: 0.0, got: None, used: None, page: None };
             b.wait(5);
@@ -866,7 +887,7 @@ mod tests {
             };
             let ctx = self.ctx.clone();
             let _ = ctx.run(input, |ctx| {
-                let items = ["Uno", "Dos", "Tres"].map(|name| Item { icon: "x", name, badge: 1 });
+                let items = ["Uno", "Dos", "Tres"].map(|name| Item { icon: "x", name, badge: 1, keys: String::new() });
                 let first = self.dock.bars(ctx, None, None, &items, 0, &self.i);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     self.got = self.got.take().or(shortcuts::drop_on(ui, FIELD, Side::From));

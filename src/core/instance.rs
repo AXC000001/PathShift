@@ -4,10 +4,12 @@
 //! el suyo entero). La segunda le deja su carpeta a la primera y se cierra.
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 const LOCK: &str = "pathshift.lock";
 const REQUEST: &str = "open-request.json";
@@ -30,11 +32,7 @@ pub fn acquire(dir: &Path) -> Instance {
     let lock = fs::create_dir_all(dir)
         .and_then(|()| OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join(LOCK)));
     match lock {
-        Ok(file) => {
-            // Una petición que nadie recogió ya no vale.
-            let _ = clear(dir);
-            Instance::First(Some(file))
-        }
+        Ok(file) => Instance::First(Some(file)),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Instance::AlreadyOpen,
         Err(_) => Instance::First(None),
     }
@@ -51,25 +49,61 @@ pub fn take_over(dir: &Path) -> Instance {
     }
 }
 
-/// Pide a la ventana abierta que se ponga delante y, si hay carpeta, que la use.
-pub fn ask_open(dir: &Path, folder: Option<&Path>) -> io::Result<()> {
-    fs::write(dir.join(REQUEST), serde_json::to_vec(&folder).map_err(io::Error::other)?)
+/// Lo que pide otra ventana antes de cerrarse. Una por línea: con varias carpetas elegidas en
+/// el Explorador, Windows abre PathShift una vez por cada una, casi a la vez.
+#[derive(Serialize, Deserialize)]
+struct Request {
+    /// Cuándo se pidió, en segundos.
+    at: u64,
+    folder: Option<PathBuf>,
 }
 
-/// Recoge la petición de otra ventana, si la hay.
-pub fn take_request(dir: &Path) -> Option<Option<PathBuf>> {
-    // Vacío o a medio escribir: todavía nada.
-    let request = serde_json::from_slice(&fs::read(dir.join(REQUEST)).ok()?).ok()?;
-    clear(dir).ok()?;
-    Some(request)
+/// Una petición que nadie recogió en este tiempo ya no vale.
+const FRESH: u64 = 30;
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn clear(dir: &Path) -> io::Result<()> {
-    match OpenOptions::new().write(true).open(dir.join(REQUEST)) {
-        Ok(f) => f.set_len(0),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+/// El archivo de peticiones, solo para nosotros: espera a que otro PathShift lo suelte.
+fn requests(dir: &Path) -> io::Result<File> {
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        match OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(dir.join(REQUEST)) {
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) && Instant::now() < limit => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
     }
+}
+
+/// Pide a la ventana abierta que se ponga delante y, si hay carpeta, que la añada.
+pub fn ask_open(dir: &Path, folder: Option<&Path>) -> io::Result<()> {
+    ask_at(dir, folder, now())
+}
+
+fn ask_at(dir: &Path, folder: Option<&Path>, at: u64) -> io::Result<()> {
+    let mut line = serde_json::to_vec(&Request { at, folder: folder.map(Path::to_path_buf) }).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let mut file = requests(dir)?;
+    file.seek(SeekFrom::End(0))?;
+    file.write_all(&line)
+}
+
+/// Recoge lo que pidieron otras ventanas: las carpetas, o ninguna si solo hay que ponerse
+/// delante. `None`: nadie pidió nada.
+pub fn take_requests(dir: &Path) -> Option<Vec<PathBuf>> {
+    if fs::metadata(dir.join(REQUEST)).map_or(0, |m| m.len()) == 0 {
+        return None;
+    }
+    let mut file = requests(dir).ok()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    file.set_len(0).ok()?;
+    let oldest = now().saturating_sub(FRESH);
+    let asked: Vec<Request> = text.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).filter(|r: &Request| r.at >= oldest).collect();
+    (!asked.is_empty()).then(|| asked.into_iter().filter_map(|r| r.folder).collect())
 }
 
 #[cfg(test)]
@@ -102,15 +136,39 @@ mod tests {
     #[test]
     fn requests_are_taken_once() {
         let tmp = TempDir::new();
-        assert_eq!(take_request(tmp.path()), None);
+        assert_eq!(take_requests(tmp.path()), None);
+        ask_open(tmp.path(), None).unwrap();
+        assert_eq!(take_requests(tmp.path()), Some(vec![]));
+        assert_eq!(take_requests(tmp.path()), None);
+        // Una que nadie recogió no aparece al abrir PathShift otro día.
+        ask_at(tmp.path(), Some(Path::new(r"C:\Vieja")), now() - FRESH - 1).unwrap();
         ask_open(tmp.path(), Some(Path::new(r"C:\Año\Discord"))).unwrap();
-        assert_eq!(take_request(tmp.path()), Some(Some(PathBuf::from(r"C:\Año\Discord"))));
-        assert_eq!(take_request(tmp.path()), None);
-        ask_open(tmp.path(), None).unwrap();
-        assert_eq!(take_request(tmp.path()), Some(None));
-        // Al abrir de nuevo, lo que quedó sin recoger se descarta.
-        ask_open(tmp.path(), None).unwrap();
+        // La primera ventana puede estar abriéndose todavía.
         let _lock = acquire(tmp.path());
-        assert_eq!(take_request(tmp.path()), None);
+        assert_eq!(take_requests(tmp.path()), Some(vec![PathBuf::from(r"C:\Año\Discord")]));
+        ask_at(tmp.path(), None, 0).unwrap();
+        assert_eq!(take_requests(tmp.path()), None);
+    }
+
+    /// Como al elegir muchas en el Explorador: llegan a la vez y no se pierde ninguna.
+    #[test]
+    fn many_windows_can_ask_at_once() {
+        let tmp = TempDir::new();
+        let dir = tmp.path();
+        let mut got = std::thread::scope(|s| {
+            let asking: Vec<_> = (0..40).map(|n| s.spawn(move || ask_open(dir, Some(Path::new(&format!(r"C:\{n}")))).unwrap())).collect();
+            let mut got = Vec::new();
+            while !asking.iter().all(|t| t.is_finished()) {
+                got.extend(take_requests(dir).into_iter().flatten());
+                // La app mira cada 300 ms.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            got
+        });
+        got.extend(take_requests(dir).into_iter().flatten());
+        got.sort();
+        let mut all: Vec<_> = (0..40).map(|n| PathBuf::from(format!(r"C:\{n}"))).collect();
+        all.sort();
+        assert_eq!(got, all);
     }
 }

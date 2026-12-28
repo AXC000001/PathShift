@@ -213,6 +213,11 @@ pub(crate) mod test_util {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    /// Quita una carpeta vacía, como si la hubieran borrado desde fuera.
+    pub fn remove_empty(dir: &std::path::Path) {
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).
     pub struct TempDir(PathBuf);
 

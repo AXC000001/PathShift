@@ -2,9 +2,13 @@ pub mod create_link;
 mod find_links;
 mod folder_list;
 mod guide;
+pub mod help;
+mod help_texts;
+mod link_groups;
 pub mod settings;
 pub mod manager;
 pub mod shortcuts;
+pub mod motion;
 mod move_link;
 mod move_visual;
 pub mod dock;
@@ -14,6 +18,8 @@ pub mod taskbar;
 pub mod theme;
 mod unblock;
 pub mod window_bar;
+
+pub use move_link::ToLinks;
 
 use eframe::egui::Color32;
 
