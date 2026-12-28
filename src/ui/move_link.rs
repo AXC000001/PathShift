@@ -1,42 +1,66 @@
-//! Modo «Mover y enlazar»: simular (preflight), confirmar y ejecutar.
+//! Página «Mover carpeta»: qué mover y adónde, la revisión (preflight) que se hace sola, la
+//! pregunta y el movimiento. Con dos o más carpetas, «Desde» pasa a ser una lista.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
-use super::create_link::{pick_folder, symlink_hint};
+use super::create_link::{pick_folder, pick_folders, symlink_hint};
+use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
 use super::guide::{self, Now};
-use super::move_visual::{self, Change, DestPreview, Trip};
-use super::shortcuts::Side;
+use super::move_visual::{self, free_on, name_of, Change, DestPreview, Head};
+use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
-use super::{theme, green, red, yellow};
+use super::unblock::{Unblock, Want};
+use super::{green, red, theme, yellow};
 
-use crate::app::{lock, SharedJournal};
+use crate::app::SharedJournal;
+use crate::core::batch::{self, Event, Finished, Item, Known, Master, Trip, Watch};
+use crate::core::i18n::t;
 use crate::core::journal::{Operation, Stage};
-use crate::core::mover::{self, MoveError};
+use crate::core::mover::MoveError;
 use crate::core::preflight::{self, with_suffix, Level, Plan, SpaceForecast, BACKUP_SUFFIX};
 use crate::core::settings::Settings;
-use crate::core::volume::Disk;
-use crate::core::i18n::t;
+use crate::core::volume::{self, Disk};
 use crate::core::{count, detector, human_bytes, LinkKind};
 use crate::tr;
 
+/// Se revisa cuando se deja de cambiar cosas durante este rato.
+const PAUSE: Duration = Duration::from_millis(600);
+
 #[derive(Default)]
 pub struct MoveState {
+    /// Con una sola carpeta: qué y adónde.
     source: String,
     dest: String,
+    /// Con dos o más: la lista y dónde van las que no tienen otro sitio.
+    list: Vec<Item>,
+    place: String,
+    list_ui: ListUi,
+    aims: Aims,
+    /// Lo que ya está movido.
+    known: Known,
+    /// Lo que mide cada carpeta, de la última revisión.
+    sizes: HashMap<PathBuf, u64>,
     kind: LinkKind,
-    simulation: Option<SimJob>,
-    /// Última simulación y los datos con los que se hizo.
-    result: Option<(Inputs, Plan)>,
-    confirm: Option<Confirm>,
+    /// Lo que se va a revisar en cuanto se deje de cambiar.
+    waiting: Option<(Inputs, Instant)>,
+    checking: Option<CheckJob>,
+    result: Option<Checked>,
+    /// Se está preguntando si se mueve.
+    asking: bool,
     run: Option<RunJob>,
-    /// Lo que pasó al mover, o al soltar algo que no era una carpeta.
+    /// Cómo acabó cada una de la lista.
+    ended: Option<Ended>,
+    /// Lo que pasó al mover una, o al soltar algo que no era una carpeta.
     notes: Vec<Note>,
+    /// Con esto falló: no se vuelve a revisar solo, para que se lea por qué.
+    failed: Option<Inputs>,
     /// Última «Nueva ubicación» propuesta con la carpeta por defecto. Mientras
     /// el usuario no la cambie a mano, se actualiza al cambiar el origen.
     suggested: Option<String>,
@@ -44,10 +68,23 @@ pub struct MoveState {
     chosen_root: Option<PathBuf>,
     /// Carpeta que se acaba de mover (mientras siga en el campo).
     moved: Option<String>,
-    /// Lo último que se movió, [de, a]: la siguiente carpeta va a su lado, no dentro.
-    last_trip: Option<[String; 2]>,
+    /// Lo último que se movió: la siguiente carpeta va a su lado, no dentro.
+    last_trip: Option<LastTrip>,
+    /// Cerrar lo que estorba o abrir como administrador.
+    unblock: Unblock,
     /// Destino que se enseña en su recuadro.
     preview: DestPreview,
+    /// Dónde se apunta lo que falta por mover.
+    pending: Option<PathBuf>,
+    /// Lo que hay viene de una lista que se quedó a medias al cerrarse PathShift.
+    restored: bool,
+}
+
+/// Lo escrito en los dos campos y la carpeta donde quedó.
+struct LastTrip {
+    source: String,
+    dest: String,
+    root: PathBuf,
 }
 
 /// Cómo es una noticia: de eso sale su color y su icono.
@@ -82,25 +119,36 @@ impl Note {
 /// En qué momento está la página.
 enum Phase<'a> {
     Moving(&'a RunJob),
-    Simulating(&'a SimJob),
+    /// `None`: a punto de empezar.
+    Checking(Option<&'a CheckJob>),
+    Asking(&'a Checked),
     /// Ya es un enlace.
     Moved,
-    Planned(&'a Plan),
+    /// Terminó la lista.
+    Ended(&'a Ended),
+    Planned(&'a Checked),
     Failed,
     Choosing,
 }
 
 impl MoveState {
+    /// Hay una lista (dos carpetas o más).
+    pub fn many(&self) -> bool {
+        !self.list.is_empty()
+    }
+
     fn phase(&self) -> Phase<'_> {
         if let Some(job) = &self.run {
             Phase::Moving(job)
-        } else if let Some(job) = &self.simulation {
-            Phase::Simulating(job)
+        } else if let Some(ended) = &self.ended {
+            Phase::Ended(ended)
         } else if self.just_moved() {
             Phase::Moved
-        } else if let Some((_, plan)) = &self.result {
-            Phase::Planned(plan)
-        } else if self.notes.iter().any(|n| n.tone == Tone::Bad) {
+        } else if self.checking.is_some() || self.waiting.is_some() {
+            Phase::Checking(self.checking.as_ref())
+        } else if let Some(checked) = &self.result {
+            if self.asking { Phase::Asking(checked) } else { Phase::Planned(checked) }
+        } else if self.failed.is_some() {
             Phase::Failed
         } else {
             Phase::Choosing
@@ -109,78 +157,244 @@ impl MoveState {
 
     /// Recoge el resultado aunque se esté viendo otra página.
     pub fn poll(&mut self) {
-        poll_run(self);
+        self.poll_run();
     }
 
     pub fn progress(&self) -> Option<Progress> {
-        self.run.as_ref().map(|job| Progress::of(job.copied.load(Ordering::Relaxed), job.total))
+        self.run.as_ref().map(|job| Progress::of(job.watch.copied.load(Ordering::Relaxed), job.total()))
     }
 
     pub fn is_running(&self) -> bool {
         self.run.is_some()
     }
 
-    /// Al cambiar de idioma: quita mensajes y el plan ya escritos en el anterior.
+    /// Al cambiar de idioma: quita mensajes y el plan ya escritos en el anterior (se vuelve
+    /// a revisar solo).
     pub fn forget_texts(&mut self) {
         self.notes.clear();
-        if self.simulation.is_none() && self.run.is_none() && self.confirm.is_none() {
-            self.result = None;
+        self.result = None;
+        self.checking = None;
+        self.asking = false;
+    }
+
+    /// Deja apuntado lo elegido para la ventana que se va a abrir, o lo quita.
+    fn hand_over(&self, inputs: &Inputs, all: bool) -> std::io::Result<()> {
+        let missing = || std::io::Error::other(t("no hay carpeta de datos", "there is no data folder"));
+        let file = self.pending.as_deref().ok_or_else(missing)?;
+        batch::hand_over(file, inputs.kind, if all { &inputs.trips } else { &[] })
+    }
+
+    /// Dónde apuntar lo que falta por mover. Si la última vez se quedó algo, se recupera.
+    pub fn remember_in(&mut self, file: Option<PathBuf>) {
+        self.pending = file;
+        if self.is_running() || self.many() || !self.source.is_empty() {
+            return;
+        }
+        let Some(batch::Left { kind, trips, handed }) = self.pending.as_deref().and_then(batch::take_pending) else { return };
+        self.kind = kind;
+        self.restored = !handed;
+        if let [one] = &trips[..] {
+            (self.source, self.dest) = (one.source.display().to_string(), one.dest.display().to_string());
+            return;
+        }
+        // Dónde se eligió guardar: una maestra está dentro de ese sitio.
+        fn base(trip: &Trip) -> Option<&Path> {
+            trip.dest.parent().and_then(|p| if trip.master { p.parent() } else { Some(p) })
+        }
+        let place = base(&trips[0]).map(Path::to_path_buf).unwrap_or_default();
+        self.place = place.display().to_string();
+        for trip in &trips {
+            let folder = base(trip).filter(|p| *p != place).map(Path::to_path_buf);
+            let mut item = Item { name: name_of(&trip.dest), ..Item::new(&trip.source) };
+            match trip.dest.parent().filter(|_| trip.master) {
+                None => item.folder = folder,
+                Some(home) => {
+                    let same = |m: &&Master| m.path(&place) == home;
+                    let old = batch::masters(&self.list).into_iter().find(same).cloned();
+                    item.master = Some(old.unwrap_or_else(|| Master { folder, ..batch::existing_master(&self.list, home) }));
+                }
+            }
+            self.list.push(item);
         }
     }
 
-    /// Carpeta soltada sobre la ventana: pasa a ser la «Carpeta a mover».
-    pub fn drop_source(&mut self, path: &Path) {
+    /// La carpeta maestra que se ve en ese punto, para soltar algo dentro.
+    pub fn master_at(&self, at: egui::Pos2) -> Option<(egui::Rect, String)> {
+        self.list_ui.zone(at).filter(|_| self.many()).map(|(rect, m)| (*rect, m.name.clone()))
+    }
+
+    /// Carpetas soltadas desde el Explorador: encima de una maestra, van dentro.
+    pub fn drop_sources(&mut self, paths: &[PathBuf], at: Option<egui::Pos2>) {
+        let id = at.filter(|_| self.many()).and_then(|at| self.list_ui.zone(at)).map(|z| z.1.id);
+        self.add_sources(paths);
+        // Con sus datos de ahora: los de la zona llevan el nombre ya resuelto.
+        let master = batch::masters(&self.list).into_iter().find(|m| Some(m.id) == id).cloned();
+        if let Some(master) = master {
+            let dirs: Vec<PathBuf> = paths.iter().filter(|p| p.is_dir()).cloned().collect();
+            folder_list::add_to_master(&mut self.list, &dirs, &master);
+            self.list_ui.open_master(master.id);
+        }
+    }
+
+    /// Añade carpetas a lo que se va a mover. Con dos o más se forma la lista.
+    pub fn add_sources(&mut self, paths: &[PathBuf]) {
         if self.is_running() {
             return;
         }
+        self.next_round();
         self.notes.clear();
-        if path.is_dir() {
-            self.source = path.display().to_string();
-        } else {
+        let (dirs, other): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.is_dir());
+        if let Some(first) = other.first() {
             self.notes.push(Note::new(
                 Tone::Care,
-                tr!("{} no es una carpeta", "{} is not a folder", path.display()),
-                t("Suelta una carpeta para moverla.", "Drop a folder to move it."),
+                tr!("{} no es una carpeta", "{} is not a folder", first.display()),
+                t("Suelta carpetas para moverlas.", "Drop folders to move them."),
             ));
         }
-    }
-
-    /// `near`: dónde se abre «Examinar».
-    fn pick_source(&mut self, near: &str) {
-        if let Some(p) = pick_folder(t("Carpeta a mover", "Folder to move"), near) {
-            self.source = p.display().to_string();
+        if self.many() {
+            for dir in dirs {
+                batch::add(&mut self.list, dir);
+            }
+            return;
+        }
+        let mut all = Vec::new();
+        let typed = PathBuf::from(preflight::clean_path(&self.source));
+        if typed.is_dir() {
+            batch::add(&mut all, &typed);
+        }
+        for dir in dirs {
+            batch::add(&mut all, dir);
+        }
+        match &all[..] {
+            [] => {}
+            [one] => self.source = one.source.display().to_string(),
+            _ => self.make_list(all),
         }
     }
 
-    /// Elige la carpeta padre y le añade el nombre de la carpeta a mover.
+    /// De una carpeta a varias: se guardan donde iba la primera, que conserva su nombre.
+    fn make_list(&mut self, mut all: Vec<Item>) {
+        let source = PathBuf::from(preflight::clean_path(&self.source));
+        let dest = preflight::clean_path(&self.dest);
+        let root = if source.file_name().is_none() || dest.is_empty() {
+            self.chosen_root.clone().or_else(|| (!dest.is_empty()).then(|| dest.into()))
+        } else {
+            let dest = preflight::dest_in_folder(&source, Path::new(dest));
+            if let Some(first) = all.first_mut().filter(|f| f.source == source) {
+                first.name = name_of(&dest).filter(|n| *n != first.label());
+            }
+            dest.parent().map(Path::to_path_buf)
+        };
+        // La primera ya iba a una maestra: las demás, a su lado y no dentro.
+        let root = match root {
+            Some(home) if self.known.is_master(&home) => {
+                if let Some(first) = all.first_mut().filter(|f| f.source == source) {
+                    first.master = Some(Master { folder: None, ..batch::existing_master(&[], &home) });
+                }
+                home.parent().map(Path::to_path_buf)
+            }
+            root => root,
+        };
+        self.place = root.map_or_else(String::new, |r| r.display().to_string());
+        self.list = all;
+        self.source.clear();
+        self.dest.clear();
+        self.suggested = None;
+    }
+
+    /// Si en la lista solo queda una, vuelve la página de una carpeta, con el sitio de esa.
+    fn settle(&mut self) {
+        match &self.list[..] {
+            [] => self.start_over(),
+            [one] => {
+                let own = one.master.as_ref().map_or(&one.folder, |m| &m.folder);
+                let root = own.clone().or_else(|| (!self.place.trim().is_empty()).then(|| preflight::clean_path(&self.place).into()));
+                self.source = one.source.display().to_string();
+                self.dest.clear();
+                self.suggested = None;
+                if let Some(root) = root {
+                    let dest = batch::targets(&self.list, &root).remove(0);
+                    self.dest = dest.display().to_string();
+                    // Con otro nombre es como si se hubiera escrito a mano.
+                    self.suggested = (dest == join_name(&root, &one.source)).then(|| self.dest.clone());
+                    self.chosen_root = Some(root);
+                }
+                self.list.clear();
+                self.list_ui = ListUi::default();
+            }
+            _ => {}
+        }
+    }
+
+    /// Tras mover, lo siguiente empieza sin lo que ya se movió.
+    fn next_round(&mut self) {
+        if let Some(ended) = self.ended.take() {
+            // Lo que falte va a las mismas maestras.
+            let targets = self.aims.update(&self.list, preflight::clean_path(&self.place)).to_vec();
+            batch::fix_masters(&mut self.list, &targets);
+            self.list.retain(|i| !ended.moved(&i.source));
+            self.result = None;
+            self.settle();
+        } else if self.just_moved() {
+            self.start_over();
+        }
+    }
+
+    /// Elige en el buscador de Windows, donde se pueden marcar varias. `near`: dónde se abre.
+    fn pick_more(&mut self, near: &str) {
+        let picked = pick_folders(t("Carpetas a mover (puedes marcar varias)", "Folders to move (you can select several)"), near);
+        self.add_sources(&picked);
+    }
+
+    /// «Examinar» en «Desde»: cambia la carpeta en vez de añadir.
+    fn pick_source(&mut self) {
+        let picked = pick_folders(t("Carpeta a mover (puedes marcar varias)", "Folder to move (you can select several)"), &self.source);
+        match &picked[..] {
+            [] => {}
+            [one] => self.source = one.display().to_string(),
+            _ => {
+                self.source.clear();
+                self.add_sources(&picked);
+            }
+        }
+    }
+
+    /// Elige la carpeta donde guardar; con una sola, le añade su nombre.
     fn pick_dest(&mut self) {
         let title = t("¿En qué carpeta guardar los datos?", "Which folder should hold the data?");
-        if let Some(parent) = pick_folder(title, &self.dest) {
+        let near = if self.many() { &self.place } else { &self.dest };
+        if let Some(parent) = pick_folder(title, near) {
             self.save_in(parent);
         }
     }
 
     /// Guardar dentro de `root`, con el nombre de lo que se mueva.
     fn save_in(&mut self, root: PathBuf) {
+        if self.many() {
+            self.place = root.display().to_string();
+            return;
+        }
         let source = Path::new(preflight::clean_path(&self.source));
         self.dest = join_name(&root, source).display().to_string();
         self.suggested = Some(self.dest.clone());
         self.chosen_root = Some(root);
     }
 
-    /// Atajo: en «Desde» se elige una carpeta de dentro; en «Hacia», se guarda ahí.
+    /// Atajo: en «Desde» se eligen carpetas de dentro; en «Hacia», se guarda ahí.
     pub fn use_shortcut(&mut self, side: Side, path: &Path) {
-        if self.just_moved() {
-            self.start_over();
-        }
         match side {
-            Side::From => self.pick_source(&path.display().to_string()),
-            Side::To => self.save_in(path.to_path_buf()),
+            Side::From => self.pick_more(&path.display().to_string()),
+            Side::To => {
+                self.next_round();
+                self.save_in(path.to_path_buf());
+            }
         }
     }
 
-    pub fn forecast(&self) -> Option<&SpaceForecast> {
-        self.result.as_ref().and_then(|(_, plan)| plan.space.as_ref())
+    /// Lo que cambiará el espacio de los discos, por carpeta.
+    pub fn forecast(&self) -> Vec<SpaceForecast> {
+        let plans = self.result.iter().flat_map(|c| &c.plans);
+        plans.filter(|p| !self.many() || p.can_execute()).filter_map(|p| p.space.clone()).collect()
     }
 
     /// ¿La carpeta del campo es la que se acaba de mover y sigue siendo un enlace?
@@ -192,24 +406,32 @@ impl MoveState {
     /// Al cambiar de carpeta tras mover una: se sigue guardando en el mismo sitio, junto a
     /// la anterior. Si no, el destino viejo (que ya existe) se tomaría como sitio donde guardar.
     fn keep_place(&mut self) {
-        let Some([source, dest]) = &self.last_trip else { return };
-        if preflight::clean_path(&self.source) == source {
+        if self.last_trip.as_ref().is_none_or(|l| preflight::clean_path(&self.source) == l.source) {
             return;
         }
-        if self.dest == *dest && self.suggested.as_ref() != Some(dest) {
-            self.chosen_root = Path::new(preflight::clean_path(dest)).parent().map(Path::to_path_buf);
-            self.suggested = Some(dest.clone());
+        if let Some(last) = self.last_trip.take().filter(|l| l.dest == self.dest) {
+            self.chosen_root = Some(last.root);
+            self.suggested = Some(last.dest);
         }
-        self.last_trip = None;
     }
 
     /// «Mover otra carpeta»: deja la página como al abrir, en el mismo sitio.
     fn start_over(&mut self) {
+        let place = preflight::clean_path(&self.place);
+        if !place.is_empty() {
+            self.chosen_root = Some(place.into());
+        }
+        self.place.clear();
+        self.list.clear();
+        self.list_ui = ListUi::default();
+        self.ended = None;
         self.source.clear();
         self.keep_place();
         self.dest.clear();
         self.suggested = None;
         self.moved = None;
+        self.failed = None;
+        self.restored = false;
         self.notes.clear();
         self.result = None;
     }
@@ -223,6 +445,9 @@ impl MoveState {
     /// Rellena la nueva ubicación con la carpeta por defecto, sin pisar lo
     /// que haya escrito el usuario.
     fn suggest_dest(&mut self, cfg: &Settings) {
+        if self.many() {
+            return;
+        }
         let untouched = self.dest.trim().is_empty() || self.suggested.as_deref() == Some(self.dest.as_str());
         if !untouched {
             self.suggested = None;
@@ -240,6 +465,235 @@ impl MoveState {
             self.suggested = new;
         }
     }
+
+    /// Qué se movería ahora mismo. Vacío si falta elegir algo.
+    fn inputs(&mut self, cfg: &Settings) -> Inputs {
+        let trips = if self.many() {
+            let place = preflight::clean_path(&self.place);
+            let nowhere = place.is_empty() && self.list.iter().any(|i| i.master.as_ref().map_or(&i.folder, |m| &m.folder).is_none());
+            let targets = self.aims.update(&self.list, place);
+            let known = &self.known;
+            let trips = self.list.iter().zip(targets).map(|(i, dest)| {
+                let master = i.master.is_some() || dest.parent().is_some_and(|p| known.is_master(p));
+                Trip { source: i.source.clone(), dest: dest.clone(), master }
+            });
+            if nowhere { Vec::new() } else { trips.collect() }
+        } else {
+            let (source, dest) = (preflight::clean_path(&self.source), preflight::clean_path(&self.dest));
+            if source.is_empty() || dest.is_empty() {
+                Vec::new()
+            } else {
+                let dest = self.preview.update(source, dest).to_path_buf();
+                let master = dest.parent().is_some_and(|p| self.known.is_master(p));
+                vec![Trip { source: source.into(), dest, master }]
+            }
+        };
+        Inputs { trips, kind: self.kind, opts: cfg.preflight(), data: self.known.data.clone() }
+    }
+
+    /// Revisa solo, un momento después de cada cambio. Lo que cambie anula lo revisado.
+    fn keep_checked(&mut self, ctx: &egui::Context, inputs: &Inputs) {
+        if self.result.as_ref().is_some_and(|c| c.inputs != *inputs) {
+            self.result = None;
+        }
+        if self.checking.as_ref().is_some_and(|c| c.inputs != *inputs) {
+            self.checking = None;
+        }
+        if self.failed.as_ref().is_some_and(|i| i != inputs) {
+            self.failed = None;
+            self.notes.clear();
+        }
+        if self.result.is_none() && self.checking.is_none() {
+            self.unblock.forget();
+        }
+        self.asking &= self.result.is_some();
+        // Se cerró lo que estorbaba: se revisa otra vez.
+        if let Some(checked) = self.result.as_ref().filter(|_| !self.asking && self.run.is_none()) {
+            if self.unblock.cleared(ctx, &checked.plans) {
+                self.check_now(ctx, inputs);
+            }
+        }
+        let settled = self.run.is_some() || self.ended.is_some() || self.result.is_some() || self.checking.is_some() || self.failed.is_some();
+        if settled || inputs.trips.is_empty() || self.just_moved() {
+            self.waiting = None;
+            return;
+        }
+        match &self.waiting {
+            Some((i, since)) if i == inputs => {
+                let left = PAUSE.saturating_sub(since.elapsed());
+                if left.is_zero() {
+                    self.check_now(ctx, inputs);
+                } else {
+                    ctx.request_repaint_after(left);
+                }
+            }
+            _ => {
+                self.waiting = Some((inputs.clone(), Instant::now()));
+                ctx.request_repaint_after(PAUSE);
+            }
+        }
+    }
+
+    fn check_now(&mut self, ctx: &egui::Context, inputs: &Inputs) {
+        self.waiting = None;
+        self.result = None;
+        self.failed = None;
+        self.asking = false;
+        self.checking = Some(CheckJob::start(ctx, inputs.clone()));
+    }
+
+    /// «Volver a revisar»: mira otra vez también qué nombres están libres.
+    fn check_again(&mut self) {
+        self.notes.clear();
+        self.failed = None;
+        self.result = None;
+        self.aims = Aims::default();
+        self.preview = DestPreview::default();
+    }
+
+    fn poll_check(&mut self) {
+        let Some(job) = &self.checking else { return };
+        match job.rx.try_recv() {
+            Ok(checked) => {
+                self.checking = None;
+                for (trip, plan) in checked.trips.iter().zip(&checked.plans) {
+                    if let Some(scan) = &plan.scan {
+                        self.sizes.insert(trip.source.clone(), scan.bytes);
+                    }
+                }
+                self.result = Some(checked);
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.checking = None,
+        }
+    }
+
+    /// Mueve lo que esté listo. En «un clic» no espera a la revisión: el motor la repite.
+    fn start(&mut self, ctx: &egui::Context, journal: &SharedJournal, inputs: &Inputs) {
+        let mut cargo = Vec::new();
+        if let Some(checked) = &self.result {
+            for (trip, plan) in checked.trips.iter().zip(&checked.plans) {
+                if let Some(spec) = plan.spec.as_ref().filter(|_| plan.can_execute()) {
+                    let bytes = plan.scan.as_ref().map_or(0, |s| s.bytes);
+                    cargo.push(Cargo { trip: trip.clone(), bytes: if spec.same_volume { 0 } else { bytes }, same_volume: spec.same_volume });
+                }
+            }
+        }
+        if cargo.is_empty() && !self.many() {
+            cargo.extend(resolved(&inputs.trips).into_iter().map(|trip| Cargo { trip, bytes: 0, same_volume: false }));
+        }
+        if cargo.is_empty() {
+            return;
+        }
+        (self.checking, self.waiting, self.result) = (None, None, None);
+        self.asking = false;
+        self.restored = false;
+        self.notes.clear();
+        self.run = Some(RunJob::start(ctx, journal.clone(), cargo, inputs, self.pending.clone()));
+    }
+
+    fn poll_run(&mut self) {
+        let Some(job) = &mut self.run else { return };
+        loop {
+            match job.rx.try_recv() {
+                Ok(Event::Start(n)) => job.at = n,
+                Ok(Event::Done(n, end)) => job.ends[n] = Some(end),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        let Some(mut job) = self.run.take() else { return };
+        job.ends[job.at].get_or_insert_with(|| {
+            Err(MoveError::Journal(std::io::Error::other(t("el proceso de copia se detuvo inesperadamente", "the copy process stopped unexpectedly"))))
+        });
+        let ends: Vec<_> = job.cargo.into_iter().map(|c| c.trip.source).zip(job.ends).collect();
+        if self.many() {
+            self.ended = Some(Ended { ends, permanent: job.inputs.opts.permanent });
+            return;
+        }
+        match ends.into_iter().next().and_then(|e| e.1) {
+            Some(Ok((op, not_released))) => {
+                let source = preflight::clean_path(&self.source).to_owned();
+                // La siguiente va al lado, también si esta se guardó en una maestra.
+                let root = op.master().unwrap_or(&op.dest).parent().map(Path::to_path_buf).unwrap_or_default();
+                self.last_trip = Some(LastTrip { source: source.clone(), dest: self.dest.clone(), root });
+                self.moved = Some(source);
+                self.notes = moved_notes(&op, not_released, job.inputs.opts.permanent);
+            }
+            Some(Err(e)) => {
+                let text = e.to_string();
+                let (title, detail) = first_sentence(&text);
+                self.notes = vec![Note::new(Tone::Bad, title, detail)];
+                self.failed = Some(job.inputs);
+            }
+            None => {}
+        }
+    }
+
+    /// Lo que enseña la fila de cada carpeta.
+    fn rows(&self) -> Vec<Row> {
+        let mark = |n: usize, source: &Path| {
+            if let Some(job) = &self.run {
+                return job.cargo.iter().position(|c| c.trip.source == source).map_or(Mark::Ready, |k| job.mark(k));
+            }
+            if let Some(ended) = &self.ended {
+                return match ended.ends.iter().find(|e| e.0 == source).and_then(|e| e.1.as_ref()) {
+                    Some(end) => end_mark(end),
+                    None => Mark::Failed(t("Se quedó en su sitio", "It stayed where it was").to_owned()),
+                };
+            }
+            let plan = self.result.as_ref().and_then(|c| c.plans.get(n));
+            let why = plan.and_then(|p| p.checks.iter().find(|c| c.level == Level::Block));
+            why.map_or(Mark::Ready, |c| Mark::Bad(first_sentence(&c.msg).0.to_owned()))
+        };
+        self.list.iter().enumerate().map(|(n, i)| Row { size: self.sizes.get(&i.source).copied(), mark: mark(n, &i.source) }).collect()
+    }
+}
+
+/// Lo que se cuenta tras mover una.
+fn moved_notes(op: &Operation, not_released: Option<String>, permanent: bool) -> Vec<Note> {
+    let mut notes = vec![Note::new(
+        Tone::Good,
+        moved_title(&op.source),
+        tr!(
+            "Sus archivos están en {}. Tus programas usan la ruta de siempre.",
+            "Its files are in {}. Your programs use the usual path.",
+            op.dest.display()
+        ),
+    )];
+    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
+    if op.space_released {
+        notes.push(released_note(permanent));
+    } else if let Some(e) = not_released {
+        notes.push(Note::new(
+            Tone::Care,
+            t("No se pudo quitar el original", "The original could not be removed"),
+            tr!("{e}. Sigue en {}; usa «Liberar espacio» en Mis enlaces.", "{e}. It is still at {}; use «Free space» in My links.", bak.display()),
+        ));
+    } else if !op.same_volume {
+        notes.push(Note::new(
+            Tone::Care,
+            t("Falta recuperar el espacio", "The space is not back yet"),
+            tr!(
+                "El original sigue en {}, por si quieres deshacer. Prueba tu programa y luego pulsa «Liberar espacio» en Mis enlaces.",
+                "The original is still at {}, in case you want to undo. Try your program and then press «Free space» in My links.",
+                bak.display()
+            ),
+        ));
+    }
+    notes
+}
+
+fn released_note(permanent: bool) -> Note {
+    let detail = if permanent {
+        t("El original se borró. La única copia es la del destino.", "The original was deleted. The only copy is at the destination.")
+    } else {
+        t(
+            "El original está en la Papelera. El espacio se recupera al vaciarla.",
+            "The original is in the Recycle Bin. You get the space back once you empty it.",
+        )
+    };
+    Note::new(Tone::Care, t("Sin respaldo", "No backup"), detail)
 }
 
 /// `carpeta\nombre de source` (o solo la carpeta si aún no se eligió qué mover).
@@ -249,45 +703,93 @@ fn join_name(root: &Path, source: &Path) -> PathBuf {
 
 #[derive(Clone, PartialEq)]
 struct Inputs {
-    source: String,
-    dest: String,
+    trips: Vec<Trip>,
     kind: LinkKind,
-    /// Opciones del modo experto (si cambian, la simulación ya no vale).
+    /// Opciones del modo experto (si cambian, la revisión ya no vale).
     opts: preflight::Options,
+    /// Datos de otros enlaces, para no guardar nada dentro.
+    data: Vec<PathBuf>,
 }
 
-/// Simulación corriendo en segundo plano (analizar carpetas grandes tarda).
-struct SimJob {
+/// Con las rutas de red ya preguntadas: si allí ya hay una carpeta, se guarda dentro. (Las
+/// que tienen letra se miran antes, al enseñarlas.)
+fn resolved(trips: &[Trip]) -> Vec<Trip> {
+    let resolve = |trip: &Trip| match volume::drive_root(&trip.dest) {
+        Some(_) => trip.clone(),
+        None => Trip { dest: preflight::dest_in_folder(&trip.source, &trip.dest), ..trip.clone() },
+    };
+    trips.iter().map(resolve).collect()
+}
+
+/// Lo revisado y con qué datos.
+struct Checked {
     inputs: Inputs,
-    rx: mpsc::Receiver<Plan>,
+    trips: Vec<Trip>,
+    /// Uno por carpeta, en el mismo orden.
+    plans: Vec<Plan>,
+}
+
+impl Checked {
+    /// Carpetas que se pueden mover.
+    fn ready(&self) -> impl Iterator<Item = (&Trip, &Plan)> {
+        self.trips.iter().zip(&self.plans).filter(|(_, p)| p.can_execute())
+    }
+
+    fn blocked(&self) -> impl Iterator<Item = (&Trip, &Plan)> {
+        self.trips.iter().zip(&self.plans).filter(|(_, p)| !p.can_execute())
+    }
+}
+
+/// Revisión corriendo en segundo plano (analizar carpetas grandes tarda). Al soltarla, para.
+struct CheckJob {
+    inputs: Inputs,
+    rx: mpsc::Receiver<Checked>,
     progress: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
 }
 
-/// Datos para la ventana de confirmación.
-struct Confirm {
-    inputs: Inputs,
-    files: u64,
+impl CheckJob {
+    fn start(ctx: &egui::Context, inputs: Inputs) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (progress, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (counter, halt, ctx, i) = (progress.clone(), stop.clone(), ctx.clone(), inputs.clone());
+        std::thread::spawn(move || {
+            let trips = resolved(&i.trips);
+            let plans = batch::check(&trips, &i.data, i.kind, i.opts, &counter, &halt);
+            let _ = tx.send(Checked { inputs: i, trips, plans });
+            ctx.request_repaint();
+        });
+        Self { inputs, rx, progress, stop }
+    }
+}
+
+impl Drop for CheckJob {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Una carpeta en marcha. `bytes`: lo que se va a copiar.
+struct Cargo {
+    trip: Trip,
     bytes: u64,
     same_volume: bool,
-    closed_app: bool,
 }
-
-/// Cómo terminó: la operación y, si no se pudo quitar el respaldo, por qué.
-type Finished = (Operation, Option<String>);
 
 /// Paso que no es del motor de mover: quitar el respaldo.
 const STEP_CLEANING: u8 = 5;
 
-/// Operación real en curso.
+/// Movimiento en curso, de una o de varias.
 struct RunJob {
-    rx: mpsc::Receiver<Result<Finished, MoveError>>,
-    copied: Arc<AtomicU64>,
+    inputs: Inputs,
+    rx: mpsc::Receiver<Event>,
+    watch: Arc<Watch>,
     /// Paso actual (`step_of`).
     step: Arc<AtomicU8>,
-    total: u64,
-    same_volume: bool,
-    /// Los respaldos se borran sin pasar por la Papelera.
-    permanent: bool,
+    cargo: Vec<Cargo>,
+    /// La que se está moviendo.
+    at: usize,
+    ends: Vec<Option<Finished>>,
     started: Instant,
 }
 
@@ -303,39 +805,127 @@ fn step_name(step: u8) -> &'static str {
     }
 }
 
-fn step_of(stage: Stage) -> u8 {
+fn step_of(stage: Option<Stage>) -> u8 {
     match stage {
-        Stage::Copying => 1,
-        Stage::Verifying | Stage::RenamingCopy => 2,
-        Stage::Moving => 3,
-        Stage::SettingAside | Stage::Linking | Stage::VerifyingLink | Stage::Done => 4,
-        _ => 0,
+        Some(Stage::Copying) => 1,
+        Some(Stage::Verifying | Stage::RenamingCopy) => 2,
+        Some(Stage::Moving) => 3,
+        Some(Stage::SettingAside | Stage::Linking | Stage::VerifyingLink | Stage::Done) => 4,
+        Some(_) => 0,
+        None => STEP_CLEANING,
     }
 }
 
 impl RunJob {
-    fn trip(&self) -> Trip {
-        Trip::Going(step_name(self.step.load(Ordering::Relaxed)), self.part())
+    fn start(ctx: &egui::Context, journal: SharedJournal, cargo: Vec<Cargo>, inputs: &Inputs, pending: Option<PathBuf>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (watch, step) = (Arc::new(Watch::default()), Arc::new(AtomicU8::new(0)));
+        let trips: Vec<Trip> = cargo.iter().map(|c| c.trip.clone()).collect();
+        let sizes: Vec<u64> = cargo.iter().map(|c| c.bytes).collect();
+        let (seen, now, ctx, kind, opts) = (watch.clone(), step.clone(), ctx.clone(), inputs.kind, inputs.opts);
+        std::thread::spawn(move || {
+            // El motor avisa antes de cada paso; aquí solo se apunta para enseñarlo.
+            let watch_step = |stage| now.store(step_of(stage), Ordering::Relaxed);
+            let event = |e| {
+                if matches!(e, Event::Start(_)) {
+                    now.store(0, Ordering::Relaxed);
+                }
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            batch::run(&trips, &sizes, kind, opts, &journal, &seen, pending.as_deref(), &watch_step, &event);
+            drop(tx);
+            ctx.request_repaint();
+        });
+        let ends = cargo.iter().map(|_| None).collect();
+        Self { inputs: inputs.clone(), rx, watch, step, cargo, at: 0, ends, started: Instant::now() }
     }
 
-    /// Cuánto lleva la copia (0.0 a 1.0), si se sabe.
+    fn total(&self) -> u64 {
+        self.cargo.iter().map(|c| c.bytes).sum()
+    }
+
+    fn step(&self) -> u8 {
+        self.step.load(Ordering::Relaxed)
+    }
+
+    /// Cuánto lleva la copia de todas (0.0 a 1.0), si se sabe.
     fn part(&self) -> Option<f32> {
-        let copied = self.copied.load(Ordering::Relaxed);
-        (self.step.load(Ordering::Relaxed) == 1 && self.total > 0).then(|| (copied as f32 / self.total as f32).min(1.0))
+        let total = self.total();
+        let copying = self.step() == 1 || self.cargo.len() > 1;
+        (copying && total > 0).then(|| (self.watch.copied.load(Ordering::Relaxed) as f32 / total as f32).min(1.0))
+    }
+
+    /// Cuánto lleva la carpeta en curso.
+    fn part_now(&self) -> Option<f32> {
+        let bytes = self.cargo[self.at].bytes;
+        let before: u64 = self.cargo[..self.at].iter().map(|c| c.bytes).sum();
+        let copied = self.watch.copied.load(Ordering::Relaxed).saturating_sub(before);
+        (self.step() == 1 && bytes > 0).then(|| (copied as f32 / bytes as f32).min(1.0))
+    }
+
+    fn mark(&self, n: usize) -> Mark {
+        match &self.ends[n] {
+            Some(end) => end_mark(end),
+            None if n == self.at => Mark::Going(step_name(self.step()), self.part_now()),
+            None => Mark::Waiting,
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        self.watch.stop.load(Ordering::Relaxed)
+    }
+}
+
+fn end_mark(end: &Finished) -> Mark {
+    match end {
+        Ok(_) => Mark::Done(t("Movida", "Moved")),
+        Err(e) => Mark::Failed(e.to_string()),
+    }
+}
+
+/// Cómo acabó una lista: cada carpeta y, si le llegó el turno, qué pasó.
+struct Ended {
+    ends: Vec<(PathBuf, Option<Finished>)>,
+    permanent: bool,
+}
+
+impl Ended {
+    fn moved(&self, source: &Path) -> bool {
+        self.ends.iter().any(|(s, end)| s == source && matches!(end, Some(Ok(_))))
+    }
+
+    fn done(&self) -> impl Iterator<Item = &(Operation, Option<String>)> {
+        self.ends.iter().filter_map(|(_, end)| end.as_ref()?.as_ref().ok())
     }
 }
 
 /// Lo que se puede pulsar en el recuadro.
 #[derive(Clone, Copy)]
 enum Action {
-    Simulate,
+    CheckAgain,
     Move,
+    /// Responder a la pregunta.
+    Yes,
+    No,
+    Stop,
     Another,
+    Retry,
     SeeLinks,
+}
+
+/// Lo que se puede pulsar dentro de lo que cuenta el recuadro.
+enum Wish {
+    /// Guardar con este otro nombre.
+    Dest(PathBuf),
+    Unblock(Want),
 }
 
 /// `true`: se pidió ver «Mis enlaces».
 pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJournal>, cfg: &Settings, disks: &[Disk]) -> bool {
+    if let Some(j) = journal.filter(|_| !st.is_running()).and_then(|j| j.try_lock().ok()) {
+        st.known = Known::of(&j);
+    }
     let mut change = None;
     let (inputs, action) = guide::show(
         ui,
@@ -344,25 +934,42 @@ pub fn show(ui: &mut egui::Ui, st: &mut MoveState, journal: Option<&SharedJourna
         |st, inputs| now(st, inputs, journal.is_some(), cfg),
         |ui, st, inputs| change = body(ui, st, inputs, cfg, disks),
     );
-    // «Usar «X (2)»» cambia la nueva ubicación y vuelve a simular.
-    if let Some(free) = change {
-        st.dest = free.display().to_string();
-        let inputs = Inputs { dest: preflight::clean_path(&st.dest).to_owned(), ..inputs };
-        simulate(ui.ctx(), st, inputs);
-    } else {
-        match action {
-            Some(Action::Simulate) => {
-                let inputs = resolve_dest(st, &inputs);
-                simulate(ui.ctx(), st, inputs);
-            }
-            Some(Action::Move) => ask(st, &inputs),
-            Some(Action::Another) => st.start_over(),
-            Some(Action::SeeLinks) => return true,
-            None => {}
-        }
+    match st.unblock.answer() {
+        Some(true) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+        // La lista ya no la va a recoger nadie.
+        Some(false) => _ = st.hand_over(&inputs, false),
+        None => {}
     }
-    if let Some(journal) = journal {
-        confirm_window(ui.ctx(), st, journal, cfg.expert);
+    match change {
+        // «Usar «X (2)»» cambia la nueva ubicación; se vuelve a revisar solo.
+        Some(Wish::Dest(free)) => {
+            st.dest = free.display().to_string();
+            return false;
+        }
+        Some(Wish::Unblock(want)) => {
+            let mut unblock = std::mem::take(&mut st.unblock);
+            unblock.act(ui.ctx(), want, || st.hand_over(&inputs, true));
+            st.unblock = unblock;
+            return false;
+        }
+        None if st.unblock.waiting() => return false,
+        None => {}
+    }
+    match (action, journal) {
+        (Some(Action::CheckAgain), _) => st.check_again(),
+        (Some(Action::Move), Some(journal)) if cfg.expert => st.start(ui.ctx(), journal, &inputs),
+        (Some(Action::Move), _) => st.asking = true,
+        (Some(Action::Yes), Some(journal)) => st.start(ui.ctx(), journal, &inputs),
+        (Some(Action::No), _) => st.asking = false,
+        (Some(Action::Stop), _) => {
+            if let Some(job) = &st.run {
+                job.watch.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        (Some(Action::Another), _) => st.start_over(),
+        (Some(Action::Retry), _) => st.next_round(),
+        (Some(Action::SeeLinks), _) => return true,
+        (Some(Action::Yes), None) | (None, _) => {}
     }
     false
 }
@@ -376,33 +983,21 @@ fn choices(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]
         theme::help(
             ui,
             t(
-                "Abierto como administrador: Windows no deja arrastrar carpetas aquí; usa «Examinar».",
-                "Running as administrator: Windows does not allow dragging folders here; use «Browse».",
+                "Abierto como administrador: Windows no deja arrastrar carpetas aquí; usa «Agregar».",
+                "Running as administrator: Windows does not allow dragging folders here; use «Add».",
             ),
         );
         ui.add_space(8.0);
     }
 
+    st.poll_check();
+    st.poll_run();
     let editable = st.run.is_none();
     ui.add_enabled_ui(editable, |ui| {
-        let scan = st.result.as_ref().and_then(|(_, plan)| plan.scan.as_ref());
-        let trip = match &st.run {
-            Some(job) => job.trip(),
-            None if st.just_moved() => Trip::Done,
-            None => Trip::Idle,
-        };
-        let clicked = move_visual::show(ui, &mut st.source, &mut st.dest, &mut st.preview, scan, disks, trip);
-        if clicked.browse_source {
-            st.pick_source(&st.source.clone());
-        }
-        if let Some(dir) = clicked.dropped_from {
-            st.use_shortcut(Side::From, &dir);
-        }
-        if let Some(dir) = clicked.dropped_to {
-            st.use_shortcut(Side::To, &dir);
-        }
-        if clicked.browse_dest {
-            st.pick_dest();
+        if st.many() {
+            list_boxes(ui, st, cfg, disks);
+        } else {
+            one_box(ui, st, disks);
         }
         ui.add_space(theme::GAP);
         move_visual::kind_card(ui, &mut st.kind, |_| true);
@@ -413,62 +1008,199 @@ fn choices(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]
         st.keep_place();
         st.suggest_dest(cfg);
     }
-    poll_simulation(st);
-    poll_run(st);
     // Se eligió otra carpeta (o el enlace ya no está): lo contado era de la anterior.
     if st.run.is_none() && st.moved.is_some() && !st.just_moved() {
         st.moved = None;
         st.notes.clear();
     }
-
-    let inputs = Inputs {
-        source: preflight::clean_path(&st.source).to_owned(),
-        dest: preflight::clean_path(&st.dest).to_owned(),
-        kind: st.kind,
-        opts: cfg.preflight(),
-    };
-    // Si cambió algo, la simulación anterior ya no vale.
-    if st.result.as_ref().is_some_and(|(i, _)| *i != inputs) {
-        st.result = None;
-    }
+    let inputs = st.inputs(cfg);
+    st.keep_checked(ui.ctx(), &inputs);
     inputs
+}
+
+fn arrow(st: &MoveState) -> move_visual::Trip {
+    match &st.run {
+        Some(job) => move_visual::Trip::Going(step_name(job.step()), job.part()),
+        None if st.just_moved() || st.ended.as_ref().is_some_and(|e| e.done().count() == e.ends.len()) => move_visual::Trip::Done,
+        None => move_visual::Trip::Idle,
+    }
+}
+
+/// Los dos recuadros con una sola carpeta.
+fn one_box(ui: &mut egui::Ui, st: &mut MoveState, disks: &[Disk]) {
+    let trip = arrow(st);
+    let scan = st.result.as_ref().and_then(|c| c.plans.first()?.scan.as_ref());
+    let clicked = move_visual::show(ui, &mut st.source, &mut st.dest, &mut st.preview, scan, disks, trip);
+    if clicked.browse_source {
+        st.pick_source();
+    }
+    if clicked.add {
+        st.pick_more(&st.source.clone());
+    }
+    if clicked.browse_dest {
+        st.pick_dest();
+    }
+    drop_shortcuts(st, clicked.dropped_from, clicked.dropped_to);
+}
+
+fn drop_shortcuts(st: &mut MoveState, from: Option<PathBuf>, to: Option<PathBuf>) {
+    for (side, dir) in [(Side::From, from), (Side::To, to)] {
+        if let Some(dir) = dir {
+            st.use_shortcut(side, &dir);
+        }
+    }
+}
+
+/// Los dos recuadros con una lista.
+fn list_boxes(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]) {
+    let trip = arrow(st);
+    let place = PathBuf::from(preflight::clean_path(&st.place));
+    let targets = st.aims.update(&st.list, preflight::clean_path(&st.place)).to_vec();
+    let rows = st.rows();
+    // Al terminar la lista queda para leerla; al agregar o reintentar se sigue con lo que falte.
+    let editable = st.run.is_none() && st.ended.is_none();
+    let known: Vec<u64> = rows.iter().filter_map(|r| r.size).collect();
+    // A la que no se puede mover quizá ni se le mira el tamaño: no hay nada más que esperar.
+    let measured = known.len() == rows.len() || (st.result.is_some() && !known.is_empty());
+    let total = if measured {
+        tr!("{} en total", "{} in total", human_bytes(known.iter().sum()))
+    } else {
+        t("Midiendo…", "Measuring…").to_owned()
+    };
+    let places = Places { shortcuts: &cfg.shortcuts_to, disks, grid: cfg.interface.shortcuts_grid, common: &place, space: true, known: Some(&st.known) };
+    let free_from = {
+        let from = st.list.first().map(|i| preflight::drive_label(&i.source));
+        let same = st.list.iter().all(|i| Some(preflight::drive_label(&i.source)) == from);
+        st.list.first().filter(|_| same).map_or_else(String::new, |i| free_on(disks, &i.source))
+    };
+    let (mut add, mut browse) = (false, false);
+    let (list, list_ui, typed) = (&mut st.list, &mut st.list_ui, &mut st.place);
+    let (top, bottom) = move_visual::pair(
+        ui,
+        trip,
+        |ui| {
+            let name = Some(count(list.len() as u64, t("carpeta", "folder"), t("carpetas", "folders")));
+            add = Head { role: t("Desde", "From"), side: &free_from, glyph: icon::FOLDERS, name, empty: "", detail: &total, add: true }.show(ui);
+            folder_list::show(ui, list_ui, list, &targets, &rows, &places, editable);
+        },
+        |ui| {
+            let name = name_of(&place).or_else(|| (!place.as_os_str().is_empty()).then(|| place.display().to_string()));
+            let detail = t("Pulsa una carpeta de la lista para mandarla a otro sitio", "Press a folder on the list to send it somewhere else");
+            Head { role: t("Hacia", "To"), side: &free_on(disks, &place), glyph: icon::FOLDER_PLUS, name, empty: t("Elige dónde guardarlas", "Choose where to keep them"), detail, add: false }.show(ui);
+            browse = move_visual::path_field(ui, typed, r"D:\AppData");
+        },
+    );
+    if add {
+        let near = st.list.last().map_or_else(String::new, |i| i.source.display().to_string());
+        st.pick_more(&near);
+    }
+    if browse {
+        st.pick_dest();
+    }
+    let (from, to) = (drop_on(ui, top, Side::From), drop_on(ui, bottom, Side::To));
+    drop_shortcuts(st, from, to);
+    if st.many() && st.list.len() < 2 {
+        st.settle();
+    }
 }
 
 /// Título, resumen y botones de cada momento.
 fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Action> {
-    let ready = !inputs.source.is_empty() && !inputs.dest.is_empty();
-    let button = |text, action, primary, enabled, tip| guide::Button { text, action, primary, enabled, tip };
-    let simulate = |text, primary| {
-        let tip = t("Revisa todo sin tocar nada y muestra qué se haría.", "Checks everything without touching anything and shows what would be done.");
-        button(text, Action::Simulate, primary, ready, tip)
+    let many = st.many();
+    let ready = !inputs.trips.is_empty();
+    let button = |text: String, action, primary, enabled, tip| guide::Button { text: text.into(), action, primary, enabled, tip };
+    let again = |primary| {
+        let tip = t("Mira todo otra vez, sin tocar nada.", "Looks at everything again, without touching anything.");
+        button(t("Volver a revisar", "Check again").to_owned(), Action::CheckAgain, primary, ready, tip)
     };
-    let go = || {
-        let tip = if journal { "" } else { t("Desactivado: no se pudo abrir el registro de operaciones.", "Disabled: the operations log could not be opened.") };
-        button(t("Mover y enlazar", "Move and link"), Action::Move, true, ready && journal, tip)
+    let go_text = if many { t("Mover carpetas", "Move folders") } else { t("Mover carpeta", "Move folder") };
+    let go = |text: String, checked: bool| {
+        let tip = match (journal, checked) {
+            (false, _) => t("Desactivado: no se pudo abrir el registro de operaciones.", "Disabled: the operations log could not be opened."),
+            (_, false) => t("Se activa cuando termine de revisar.", "It turns on once the check is done."),
+            _ => "",
+        };
+        button(text, Action::Move, true, ready && journal && checked, tip)
     };
-    let one_click = cfg.one_click();
-    let again = t("Volver a simular", "Simulate again");
+    let one_click = cfg.one_click() && !many;
     let short = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let see = || button(t("Ver en Mis enlaces", "See it in My links").to_owned(), Action::SeeLinks, false, true, "");
     match st.phase() {
         Phase::Moving(job) => {
             let part = job.part().map_or_else(String::new, |p| format!(" · {:.0} %", p * 100.0));
-            let step = step_name(job.step.load(Ordering::Relaxed));
-            Now { title: t("Moviendo", "Moving"), short: (format!("{step}{part}"), t("No cierres PathShift hasta que termine", "Do not close PathShift until it finishes").to_owned()), important: false, buttons: vec![] }
+            let step = step_name(job.step());
+            let first = if job.cargo.len() > 1 { format!("{}{part}", progress_title(job)) } else { format!("{step}{part}") };
+            let left = job.at + 1 < job.cargo.len();
+            let stop = if job.stopping() { t("Parará al terminar esta", "It will stop after this one") } else { t("Parar después de esta", "Stop after this one") };
+            let buttons = left.then(|| button(stop.to_owned(), Action::Stop, false, !job.stopping(), t("La que está en marcha se termina; las demás se quedan en su sitio.", "The current one finishes; the others stay where they are.")));
+            Now { title: t("Moviendo", "Moving"), short: (first, t("No cierres PathShift hasta que termine", "Do not close PathShift until it finishes").to_owned()), important: false, buttons: buttons.into_iter().collect() }
         }
-        Phase::Simulating(_) => Now { title: t("Revisando…", "Checking…"), short: short(t("Revisando…", "Checking…"), t("No se toca nada", "Nothing is touched")), important: false, buttons: vec![] },
-        Phase::Moved => Now {
-            title: t("Listo", "Done"),
-            short: st.notes.first().map_or_else(|| (moved_title(&inputs.source), String::new()), |n| (n.title.clone(), st.notes.get(1).map_or_else(String::new, |n| n.title.clone()))),
-            important: st.notes.len() > 1,
+        Phase::Checking(_) => Now {
+            title: t("Revisando…", "Checking…"),
+            short: short(t("Revisando…", "Checking…"), t("No se toca nada", "Nothing is touched")),
+            important: false,
+            buttons: vec![go(go_text.to_owned(), one_click)],
+        },
+        Phase::Asking(checked) => Now {
+            title: if many { t("¿Movemos las carpetas?", "Move the folders?") } else { t("¿Movemos la carpeta?", "Move the folder?") },
+            short: (checked.ready().map(|(trip, _)| name_of(&trip.source).unwrap_or_default()).collect::<Vec<_>>().join(", "), String::new()),
+            important: true,
             buttons: vec![
-                button(t("Ver en Mis enlaces", "See it in My links"), Action::SeeLinks, false, true, ""),
-                button(t("Mover otra carpeta", "Move another folder"), Action::Another, true, true, ""),
+                button(t("Volver", "Go back").to_owned(), Action::No, false, true, ""),
+                button(t("Sí, mover", "Yes, move").to_owned(), Action::Yes, true, journal, ""),
             ],
         },
-        Phase::Planned(plan) if plan.can_execute() => {
-            let same = plan.spec.as_ref().is_some_and(|s| s.same_volume);
+        Phase::Moved => Now {
+            title: t("Listo", "Done"),
+            short: st.notes.first().map_or_else(|| (moved_title(Path::new(&st.source)), String::new()), |n| (n.title.clone(), st.notes.get(1).map_or_else(String::new, |n| n.title.clone()))),
+            important: st.notes.len() > 1,
+            buttons: vec![see(), button(t("Mover otra carpeta", "Move another folder").to_owned(), Action::Another, true, true, "")],
+        },
+        Phase::Ended(ended) => {
+            let left = st.list.iter().filter(|i| !ended.moved(&i.source)).count();
+            let notes = ended_notes(ended, left);
+            let last = if left > 0 {
+                let tip = t("Quita de la lista las que ya se movieron y vuelve a revisar las demás.", "Takes the moved ones off the list and checks the others again.");
+                button(t("Seguir con las que faltan", "Continue with the rest").to_owned(), Action::Retry, true, true, tip)
+            } else {
+                button(t("Mover otras carpetas", "Move other folders").to_owned(), Action::Another, true, true, "")
+            };
+            Now {
+                title: if left > 0 { t("Terminó, con avisos", "Finished, with notices") } else { t("Listo", "Done") },
+                short: (notes[0].title.clone(), notes.get(1).map_or_else(String::new, |n| n.title.clone())),
+                important: notes.len() > 1,
+                buttons: vec![see(), last],
+            }
+        }
+        Phase::Planned(checked) if many => {
+            let (ok, bad) = (checked.ready().count(), checked.blocked().count());
+            let bytes = checked.ready().filter_map(|(_, p)| p.scan.as_ref()).map(|s| s.bytes).sum();
+            let list = if ok == 1 { t("1 lista", "1 ready").to_owned() } else { tr!("{ok} listas", "{ok} ready") };
+            let detail = if bad > 0 { tr!("{bad} con algo que resolver", "{bad} with something to fix") } else { tr!("{} en total", "{} in total", human_bytes(bytes)) };
+            let text = match (ok, bad) {
+                (_, 0) => go_text.to_owned(),
+                (0 | 1, _) => t("Mover la que está lista", "Move the one that is ready").to_owned(),
+                _ => tr!("Mover las {ok} listas", "Move the {ok} ready"),
+            };
+            let title = if bad > 0 { t("Hay algo que resolver", "Something to fix") } else { t("Todo listo", "All ready") };
+            let mut buttons = vec![go(text, ok > 0)];
+            if bad > 0 {
+                buttons.insert(0, again(false));
+            }
+            Now { title, short: (list, detail), important: bad > 0, buttons }
+        }
+        Phase::Planned(checked) => {
+            let plan = &checked.plans[0];
+            if !plan.can_execute() {
+                let first = plan.checks.iter().find(|c| c.level == Level::Block).map_or("", |c| &c.msg);
+                let (title, detail) = first_sentence(first);
+                // En «un clic» el motor vuelve a comprobar: puede que ya esté arreglado.
+                let mut buttons = vec![again(!one_click)];
+                buttons.extend(one_click.then(|| go(go_text.to_owned(), true)));
+                return Now { title: t("Hay algo que resolver", "Something to fix"), short: short(title, detail), important: true, buttons };
+            }
             let detail = match &plan.space {
-                _ if same => t("Mismo disco: al instante", "Same drive: instant").to_owned(),
+                _ if plan.spec.as_ref().is_some_and(|s| s.same_volume) => t("Mismo disco: al instante", "Same drive: instant").to_owned(),
                 Some(s) => tr!("Cabe en {} y se puede deshacer", "It fits on {} and can be undone", s.dest_drive),
                 None => t("Se puede deshacer", "It can be undone").to_owned(),
             };
@@ -477,83 +1209,95 @@ fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings) -> Now<Ac
                 short: (t("Todo listo para mover", "Ready to move").to_owned(), detail),
                 // El primer aviso (cerrar la aplicación) sale siempre: la franja no se abre por él.
                 important: plan.checks.iter().filter(|c| c.level == Level::Warn).count() > 1,
-                buttons: vec![simulate(again, false), go()],
+                buttons: vec![go(go_text.to_owned(), true)],
             }
-        }
-        Phase::Planned(plan) => {
-            let first = plan.checks.iter().find(|c| c.level == Level::Block).map_or("", |c| &c.msg);
-            let (title, detail) = first_sentence(first);
-            let mut buttons = vec![simulate(again, false)];
-            // En «un clic» el motor vuelve a comprobar: puede que ya esté arreglado.
-            buttons.extend(one_click.then(go));
-            Now { title: t("Hay algo que resolver", "Something to fix"), short: short(title, detail), important: true, buttons }
         }
         Phase::Failed => {
             let note = st.notes.iter().find(|n| n.tone == Tone::Bad);
-            let mut buttons = vec![simulate(again, !one_click)];
-            buttons.extend(one_click.then(go));
-            Now { title: t("No se pudo mover", "It could not be moved"), short: note.map_or_else(Default::default, |n| (n.title.clone(), n.detail.clone())), important: true, buttons }
+            Now {
+                title: t("No se pudo mover", "It could not be moved"),
+                short: note.map_or_else(Default::default, |n| (n.title.clone(), n.detail.clone())),
+                important: true,
+                buttons: vec![again(true)],
+            }
         }
         Phase::Choosing => {
-            let short = if inputs.source.is_empty() {
-                short(t("Elige la carpeta de arriba", "Choose the folder above"), t("Paso 1 de 3", "Step 1 of 3"))
-            } else if inputs.dest.is_empty() {
+            let short = if many || !st.source.trim().is_empty() {
                 short(t("Elige dónde guardarla", "Choose where to keep it"), t("Paso 2 de 3", "Step 2 of 3"))
             } else {
-                short(last_step(one_click), t("Paso 3 de 3", "Step 3 of 3"))
+                short(t("Elige la carpeta de arriba", "Choose the folder above"), t("Paso 1 de 3", "Step 1 of 3"))
             };
-            let mut buttons = vec![simulate(t("Simular", "Simulate"), ready && !one_click)];
-            buttons.extend(one_click.then(go));
-            Now { title: t("Qué sigue", "What is next"), short, important: !st.notes.is_empty(), buttons }
+            Now { title: t("Qué sigue", "What is next"), short, important: st.restored || !st.notes.is_empty(), buttons: vec![go(go_text.to_owned(), false)] }
         }
     }
 }
 
-fn last_step(one_click: bool) -> &'static str {
-    if one_click { t("Pulsa «Mover y enlazar»", "Press «Move and link»") } else { t("Pulsa «Simular»", "Press «Simulate»") }
-}
-
-fn moved_title(source: &str) -> String {
-    let name = Path::new(source).file_name().map_or_else(|| source.to_owned(), |n| n.to_string_lossy().into_owned());
+fn moved_title(source: &Path) -> String {
+    let name = name_of(source).unwrap_or_else(|| source.display().to_string());
     tr!("{name} ahora es un enlace", "{name} is now a link")
 }
 
-/// Lo que cuenta el recuadro. Devuelve el nombre libre, si se pidió usarlo.
-fn body(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs, cfg: &Settings, disks: &[Disk]) -> Option<PathBuf> {
+/// «2 de 5».
+fn progress_title(job: &RunJob) -> String {
+    tr!("{} de {}", "{} of {}", job.at + 1, job.cargo.len())
+}
+
+/// Lo que cuenta el recuadro. Devuelve lo que se pulsó dentro.
+fn body(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs, cfg: &Settings, disks: &[Disk]) -> Option<Wish> {
+    if st.restored && !st.asking {
+        guide::line(
+            ui,
+            (yellow(), icon::CLOCK_COUNTER_CLOCKWISE),
+            t("Faltaba esto por mover", "This was left to move"),
+            t("PathShift se cerró antes de terminar. No se mueve nada hasta que pulses el botón.", "PathShift closed before finishing. Nothing moves until you press the button."),
+        );
+    }
     for note in &st.notes {
         note.show(ui);
     }
+    if let Some(dest) = offer_master(ui, st, inputs) {
+        return Some(Wish::Dest(dest));
+    }
     match st.phase() {
-        Phase::Moving(job) => show_progress(ui, job, inputs.opts.no_backups),
-        Phase::Simulating(job) => {
+        Phase::Moving(job) => show_progress(ui, job),
+        Phase::Checking(job) => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(theme::ICON));
-                theme::status(ui, theme::colors().text, t("Midiendo la carpeta", "Measuring the folder"));
+                theme::status(ui, theme::colors().text, t("Permisos, espacio y programas abiertos", "Permissions, space and open programs"));
             });
-            let seen = count(job.progress.load(Ordering::Relaxed), t("archivo", "file"), t("archivos", "files"));
+            let seen = count(job.map_or(0, |j| j.progress.load(Ordering::Relaxed)), t("archivo", "file"), t("archivos", "files"));
             theme::help(ui, &tr!("{seen}. No se toca nada.", "{seen}. Nothing is touched."));
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+        Phase::Asking(checked) => show_question(ui, checked),
         // Se cambió de idioma: los textos de entonces ya no están.
-        Phase::Moved if st.notes.is_empty() => guide::line(ui, (green(), icon::CHECK_CIRCLE), &moved_title(&inputs.source), ""),
+        Phase::Moved if st.notes.is_empty() => guide::line(ui, (green(), icon::CHECK_CIRCLE), &moved_title(Path::new(&st.source)), ""),
         Phase::Moved | Phase::Failed => {}
-        Phase::Planned(plan) => return show_plan(ui, plan, inputs.opts, disks),
+        Phase::Ended(ended) => {
+            let left = st.list.iter().filter(|i| !ended.moved(&i.source)).count();
+            for note in ended_notes(ended, left) {
+                note.show(ui);
+            }
+        }
+        Phase::Planned(checked) if st.many() => return show_plans(ui, checked, disks, &st.unblock, cfg.expert).map(Wish::Unblock),
+        Phase::Planned(checked) => return show_plan(ui, &checked.plans[0], inputs.opts, disks, &st.unblock, cfg.expert),
         Phase::Choosing => {
             if cfg.one_click() {
                 guide::line(
                     ui,
                     (yellow(), icon::LIGHTNING),
                     t("Modo de un clic", "One-click mode"),
-                    t("«Mover y enlazar» comprueba todo y mueve de una vez.", "«Move and link» checks everything and moves in one go."),
+                    t("«Mover carpeta» no espera a la revisión: comprueba todo al empezar.", "«Move folder» does not wait for the check: it checks everything when it starts."),
                 );
             }
-            let names = [t("Elige la carpeta", "Choose the folder"), t("Elige dónde guardarla", "Choose where to keep it"), last_step(cfg.one_click())];
-            guide::steps(ui, names, [!inputs.source.is_empty(), !inputs.dest.is_empty()]);
+            let names = [t("Elige la carpeta", "Choose the folder"), t("Elige dónde guardarla", "Choose where to keep it"), t("Pulsa «Mover carpeta»", "Press «Move folder»")];
+            let chosen = st.many() || !st.source.trim().is_empty();
+            guide::steps(ui, names, [chosen, chosen && !inputs.trips.is_empty()]);
             theme::help(
                 ui,
                 t(
-                    "Simular revisa todo sin tocar nada. Al mover queda un enlace y tus programas no notan el cambio.",
-                    "Simulating checks everything without touching anything. Moving leaves a link, so your programs do not notice.",
+                    "PathShift revisa todo solo y no mueve nada sin tu clic. Al mover queda un enlace y tus programas no notan el cambio.",
+                    "PathShift checks everything by itself and moves nothing without your click. Moving leaves a link, so your programs do not notice.",
                 ),
             );
         }
@@ -561,283 +1305,132 @@ fn body(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs, cfg: &Settings, disk
     None
 }
 
-/// Pide confirmar el movimiento (en modo experto empieza ya).
-fn ask(st: &mut MoveState, inputs: &Inputs) {
-    let runnable = st.result.as_ref().and_then(|(i, plan)| plan.spec.as_ref().map(|spec| (i, plan, spec)));
-    st.confirm = Some(match runnable {
-        Some((i, plan, spec)) => {
-            let scan = plan.scan.as_ref();
-            Confirm {
-                inputs: i.clone(),
-                files: scan.map_or(0, |s| s.files),
-                bytes: scan.map_or(0, |s| s.bytes),
-                same_volume: spec.same_volume,
-                closed_app: false,
-            }
-        }
-        // «Un clic», sin simulación: no se sabe el tamaño (se verá solo actividad).
-        None => Confirm {
-            inputs: resolve_dest(st, inputs),
-            files: 0,
-            bytes: 0,
-            same_volume: false,
-            closed_app: false,
-        },
-    });
-}
-
-fn simulate(ctx: &egui::Context, st: &mut MoveState, inputs: Inputs) {
-    st.result = None;
-    st.notes.clear();
-    st.simulation = Some(start_simulation(ctx, inputs));
-}
-
-/// Si la nueva ubicación es una carpeta que ya existe, usa «carpeta\nombre» y lo
-/// deja escrito en el campo, para que se vea dónde irá.
-fn resolve_dest(st: &mut MoveState, inputs: &Inputs) -> Inputs {
-    let dest = preflight::dest_in_folder(Path::new(&inputs.source), Path::new(&inputs.dest));
-    st.dest = dest.display().to_string();
-    // Se escribió dónde guardar: vale también si luego se elige otra carpeta.
-    if dest != Path::new(&inputs.dest) {
-        st.chosen_root = Some(PathBuf::from(&inputs.dest));
-        st.suggested = Some(st.dest.clone());
+/// Con una sola carpeta: si ya hay una maestra con su nombre, ofrece guardarla ahí.
+fn offer_master(ui: &mut egui::Ui, st: &MoveState, inputs: &Inputs) -> Option<PathBuf> {
+    let source = Path::new(preflight::clean_path(&st.source));
+    if st.many() || !matches!(st.phase(), Phase::Choosing | Phase::Checking(_) | Phase::Planned(_)) || inputs.trips.first().is_some_and(|t| t.master) {
+        return None;
     }
-    Inputs { dest: st.dest.clone(), ..inputs.clone() }
-}
-
-fn start_simulation(ctx: &egui::Context, inputs: Inputs) -> SimJob {
-    let (tx, rx) = mpsc::channel();
-    let progress = Arc::new(AtomicU64::new(0));
-    let (counter, ctx, i) = (progress.clone(), ctx.clone(), inputs.clone());
-    std::thread::spawn(move || {
-        let plan =
-            preflight::build_plan(Path::new(&i.source), Path::new(&i.dest), i.kind, i.opts, &counter);
-        let _ = tx.send(plan);
-        ctx.request_repaint();
-    });
-    SimJob {
-        inputs,
-        rx,
-        progress,
+    let root = Path::new(preflight::clean_path(&st.dest)).parent().unwrap_or(Path::new(""));
+    let home = st.known.master_for(&name_of(source)?, root)?;
+    guide::line(
+        ui,
+        (theme::colors().accent_hover, icon::FOLDERS),
+        &tr!("Ya hay una carpeta maestra «{}»", "There is already a master folder «{}»", name_of(home).unwrap_or_default()),
+        t("Puede ir ahí, junto a las que se llaman igual.", "It can go there, next to the ones with the same name."),
+    );
+    if !ui.add(theme::suggested(t("Meter ahí", "Put in there"))).clicked() {
+        return None;
     }
+    let item = Item { master: Some(batch::existing_master(&[], home)), ..Item::new(source) };
+    batch::targets(&[item], Path::new("")).pop()
 }
 
-fn poll_simulation(st: &mut MoveState) {
-    let Some(job) = &st.simulation else { return };
-    match job.rx.try_recv() {
-        Ok(plan) => {
-            if let Some(job) = st.simulation.take() {
-                st.result = Some((job.inputs, plan));
-            }
-        }
-        Err(mpsc::TryRecvError::Empty) => {}
-        Err(mpsc::TryRecvError::Disconnected) => st.simulation = None,
+/// Una vez para todas: qué se mueve y adónde.
+fn show_question(ui: &mut egui::Ui, checked: &Checked) {
+    for (trip, _) in checked.ready() {
+        guide::line(ui, (theme::colors().teal, icon::FOLDER), &name_of(&trip.source).unwrap_or_default(), &tr!("A {}", "To {}", trip.dest.display()));
     }
-}
-
-/// Ventana «¿Seguro?» antes de mover de verdad (en modo experto se salta).
-fn confirm_window(ctx: &egui::Context, st: &mut MoveState, journal: &SharedJournal, expert: bool) {
-    let Some(confirm) = &mut st.confirm else {
-        return;
+    let copied = checked.ready().any(|(_, p)| p.spec.as_ref().is_some_and(|s| !s.same_volume));
+    let keeps = if !copied {
+        t("Es el mismo disco: se mueve al instante y no libera espacio.", "It is the same drive: it moves instantly and frees no space.")
+    } else if checked.inputs.opts.no_backups {
+        t("Al terminar se quita el original (modo experto).", "The original is removed at the end (expert mode).")
+    } else {
+        t("El original se queda de respaldo y ocupa espacio hasta que lo liberes.", "The original stays as a backup and takes space until you free it.")
     };
-    let mut start = expert;
-    let mut cancel = false;
+    theme::help(ui, keeps);
+    theme::help(ui, t("Cierra antes los programas que la usen. Si algo falla, vuelve a su sitio.", "First close the programs that use it. If something fails, it goes back to its place."));
+}
 
-    if !expert {
-        egui::Window::new(t("¿Mover y enlazar?", "Move and link?"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(560.0); // ancho fijo: con un máximo, la ventana "tiembla"
-                egui::Grid::new("confirm_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label(t("Carpeta a mover:", "Folder to move:"));
-                        ui.strong(&confirm.inputs.source);
-                        ui.end_row();
-                        ui.label(t("Nueva ubicación:", "New location:"));
-                        ui.strong(&confirm.inputs.dest);
-                        ui.end_row();
-                        ui.label(t("Tipo de enlace:", "Link type:"));
-                        ui.strong(confirm.inputs.kind.name());
-                        ui.end_row();
-                    });
-                ui.add_space(8.0);
-                if confirm.same_volume {
-                    ui.label(t("Mismo disco: se moverá al instante. No se libera espacio.", "Same drive: it will move instantly. No space is freed."));
-                } else {
-                    let bak = with_suffix(Path::new(&confirm.inputs.source), BACKUP_SUFFIX);
-                    ui.label(tr!(
-                        "Se copiarán {} ({}). Después, el original se apartará en {} y \
-                     seguirá ocupando espacio hasta que decidas liberarlo.",
-                        "{} ({}) will be copied. Then the original will be set aside at {} and \
-                     will keep using space until you decide to free it.",
-                        count(confirm.files, t("archivo", "file"), t("archivos", "files")),
-                        human_bytes(confirm.bytes),
-                        bak.display()
-                    ));
-                }
-                ui.label(t("Si algo falla en medio, se revertirá todo automáticamente.", "If something fails midway, everything will be rolled back automatically."));
-                ui.add_space(8.0);
-                ui.checkbox(
-                    &mut confirm.closed_app,
-                    t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t("Cancelar", "Cancel")).clicked() {
-                        cancel = true;
-                    }
-                    let go = theme::primary(t("Mover y enlazar", "Move and link"));
-                    if ui
-                        .add_enabled(confirm.closed_app, go)
-                        .on_disabled_hover_text(t("Marca la casilla primero.", "Tick the box first."))
-                        .clicked()
-                    {
-                        start = true;
-                    }
-                });
+/// Cómo quedará una lista: lo que falla, lo que está listo y los discos.
+fn show_plans(ui: &mut egui::Ui, checked: &Checked, disks: &[Disk], unblock: &Unblock, expert: bool) -> Option<Want> {
+    for (trip, plan) in checked.blocked() {
+        let why = plan.checks.iter().find(|c| c.level == Level::Block).map_or("", |c| &c.msg);
+        guide::line(ui, (red(), icon::WARNING_CIRCLE), &name_of(&trip.source).unwrap_or_default(), why);
+    }
+    let mut want = unblock.show(ui, checked.blocked().map(|(_, p)| p), expert);
+    let ready: Vec<_> = checked.ready().collect();
+    if ready.is_empty() {
+        return want;
+    }
+    let bytes: u64 = ready.iter().filter_map(|(_, p)| p.scan.as_ref()).map(|s| s.bytes).sum();
+    let title = if ready.len() == 1 { t("1 lista", "1 ready").to_owned() } else { tr!("{} listas", "{} ready", ready.len()) };
+    guide::line(ui, (green(), icon::CHECK_CIRCLE), &title, &tr!("{} en total. Se mueven una por una y cada una se puede deshacer.", "{} in total. They move one by one and each can be undone.", human_bytes(bytes)));
+    let mut seen: Vec<&str> = Vec::new();
+    for c in ready.iter().flat_map(|(_, p)| &p.checks).filter(|c| c.level == Level::Warn) {
+        if !seen.contains(&c.msg.as_str()) {
+            seen.push(&c.msg);
+            let (title, detail) = first_sentence(&c.msg);
+            guide::line(ui, (yellow(), icon::WARNING), title, detail);
+        }
+    }
+    want = unblock.show(ui, ready.iter().map(|(_, p)| *p), expert).or(want);
+    for d in disks {
+        let arrives: u64 = ready.iter().filter_map(|(_, p)| p.space.as_ref()).filter(|s| s.dest_drive == d.letter).map(|s| s.bytes).sum();
+        if arrives > 0 {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let change = Change::Arrives(arrives);
+                theme::help(ui, &tr!("{} quedan {} libres", "{} {} left free", d.letter, human_bytes(change.after(d))));
+                move_visual::space_meter(ui, d, Some(change));
             });
-    }
-
-    if cancel {
-        st.confirm = None;
-    } else if start {
-        if let Some(c) = st.confirm.take() {
-            st.result = None;
-            st.notes.clear();
-            st.run = Some(start_run(ctx, journal.clone(), &c));
         }
     }
+    want
 }
 
-fn start_run(ctx: &egui::Context, journal: SharedJournal, c: &Confirm) -> RunJob {
-    let (tx, rx) = mpsc::channel();
-    let copied = Arc::new(AtomicU64::new(0));
-    let step = Arc::new(AtomicU8::new(0));
-    let (counter, now, ctx, i) = (copied.clone(), step.clone(), ctx.clone(), c.inputs.clone());
-    std::thread::spawn(move || {
-        // El motor avisa antes de cada paso; aquí solo se apunta para enseñarlo.
-        let watch = |stage| {
-            now.store(step_of(stage), Ordering::Relaxed);
-            Ok(())
-        };
-        let result = mover::execute(
-            Path::new(&i.source),
-            Path::new(&i.dest),
-            i.kind,
-            i.opts,
-            &mut lock(&journal),
-            &counter,
-            &watch,
-        );
-        let result = result.map(|mut op| {
-            if op.same_volume || !i.opts.no_backups {
-                return (op, None);
-            }
-            // Lo mismo que «Liberar espacio»: antes vuelve a comprobar que el enlace funciona.
-            now.store(STEP_CLEANING, Ordering::Relaxed);
-            let released = mover::release_space(&mut lock(&journal), op.id, i.opts.permanent);
-            op.space_released = released.is_ok();
-            (op, released.err().map(|e| e.to_string()))
-        });
-        let _ = tx.send(result);
-        ctx.request_repaint();
-    });
-    RunJob {
-        rx,
-        copied,
-        step,
-        total: c.bytes,
-        same_volume: c.same_volume,
-        permanent: c.inputs.opts.permanent,
-        started: Instant::now(),
+/// Lo que se cuenta al terminar una lista. El primero es el principal.
+fn ended_notes(ended: &Ended, left: usize) -> Vec<Note> {
+    let done: Vec<_> = ended.done().collect();
+    let mut notes = Vec::new();
+    if !done.is_empty() {
+        let title = if done.len() == 1 { t("1 carpeta movida", "1 folder moved").to_owned() } else { tr!("{} carpetas movidas", "{} folders moved", done.len()) };
+        notes.push(Note::new(Tone::Good, title, t("Tus programas usan la ruta de siempre.", "Your programs use the usual path.")));
     }
+    if left > 0 {
+        notes.push(Note::new(Tone::Care, tr!("{left} sin mover", "{left} not moved"), t("En la lista dice por qué. No se borró nada.", "The list says why. Nothing was deleted.")));
+    }
+    if done.iter().any(|(op, _)| op.space_released) {
+        notes.push(released_note(ended.permanent));
+    }
+    let waiting: u64 = done.iter().filter(|(op, _)| !op.same_volume && !op.space_released).map(|(op, _)| op.bytes).sum();
+    if waiting > 0 {
+        notes.push(Note::new(
+            Tone::Care,
+            tr!("Falta recuperar {}", "{} not back yet", human_bytes(waiting)),
+            t(
+                "Los originales siguen de respaldo. Prueba tus programas y luego usa «Liberar espacio» en Mis enlaces.",
+                "The originals are still there as a backup. Try your programs and then use «Free space» in My links.",
+            ),
+        ));
+    }
+    notes
 }
 
-fn poll_run(st: &mut MoveState) {
-    let Some(job) = &st.run else { return };
-    let result = match job.rx.try_recv() {
-        Ok(r) => r,
-        Err(mpsc::TryRecvError::Empty) => return,
-        Err(mpsc::TryRecvError::Disconnected) => Err(MoveError::Journal(std::io::Error::other(
-            t("el proceso de copia se detuvo inesperadamente", "the copy process stopped unexpectedly"),
-        ))),
-    };
-    let permanent = job.permanent;
-    st.run = None;
-    st.notes = match result {
-        Ok((op, not_released)) => {
-            let source = preflight::clean_path(&st.source).to_owned();
-            st.last_trip = Some([source.clone(), st.dest.clone()]);
-            st.moved = Some(source);
-            let mut notes = vec![Note::new(
-                Tone::Good,
-                moved_title(&op.source.display().to_string()),
-                tr!(
-                    "Sus archivos están en {}. Tus programas usan la ruta de siempre.",
-                    "Its files are in {}. Your programs use the usual path.",
-                    op.dest.display()
-                ),
-            )];
-            let bak = with_suffix(&op.source, BACKUP_SUFFIX);
-            if op.space_released {
-                let detail = if permanent {
-                    t("El original se borró. La única copia es la del destino.", "The original was deleted. The only copy is at the destination.")
-                } else {
-                    t(
-                        "El original está en la Papelera. El espacio se recupera al vaciarla.",
-                        "The original is in the Recycle Bin. You get the space back once you empty it.",
-                    )
-                };
-                notes.push(Note::new(Tone::Care, t("Sin respaldo", "No backup"), detail));
-            } else if let Some(e) = not_released {
-                notes.push(Note::new(
-                    Tone::Care,
-                    t("No se pudo quitar el original", "The original could not be removed"),
-                    tr!("{e}. Sigue en {}; usa «Liberar espacio» en Mis enlaces.", "{e}. It is still at {}; use «Free space» in My links.", bak.display()),
-                ));
-            } else if !op.same_volume {
-                notes.push(Note::new(
-                    Tone::Care,
-                    t("Falta recuperar el espacio", "The space is not back yet"),
-                    tr!(
-                        "El original sigue en {}, por si quieres deshacer. Prueba tu programa y luego pulsa «Liberar espacio» en Mis enlaces.",
-                        "The original is still at {}, in case you want to undo. Try your program and then press «Free space» in My links.",
-                        bak.display()
-                    ),
-                ));
-            }
-            notes
-        }
-        Err(e) => {
-            let text = e.to_string();
-            let (title, detail) = first_sentence(&text);
-            vec![Note::new(Tone::Bad, title, detail)]
-        }
-    };
-}
-
-fn show_progress(ui: &mut egui::Ui, job: &RunJob, no_backups: bool) {
-    let step = job.step.load(Ordering::Relaxed);
-    let (mut names, at) = if job.same_volume {
+fn show_progress(ui: &mut egui::Ui, job: &RunJob) {
+    let step = job.step();
+    let now = &job.cargo[job.at];
+    if job.cargo.len() > 1 {
+        guide::line(ui, (theme::colors().accent_hover, icon::FOLDER), &name_of(&now.trip.source).unwrap_or_default(), &progress_title(job));
+    }
+    let (mut names, at) = if now.same_volume {
         (vec![t("Mover la carpeta", "Move the folder")], usize::from(step >= 4))
     } else {
         (vec![t("Copiar", "Copy"), t("Verificar la copia", "Verify the copy")], match step { 0 | 1 => 0, 2 | 3 => 1, _ => 2 })
     };
     names.push(t("Poner el enlace", "Place the link"));
-    if no_backups && !job.same_volume {
+    if job.inputs.opts.no_backups && !now.same_volume {
         names.push(t("Quitar el original", "Remove the original"));
     }
     guide::tasks(ui, &names, if step == STEP_CLEANING { names.len() - 1 } else { at });
-    let copied = job.copied.load(Ordering::Relaxed);
+    let copied = job.watch.copied.load(Ordering::Relaxed);
     if let Some(part) = job.part() {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             theme::meter(ui, &[(part, theme::colors().accent_hover)]);
-            theme::help(ui, &tr!("{:.0} % · {} de {}", "{:.0} % · {} of {}", part * 100.0, human_bytes(copied), human_bytes(job.total)));
-            let rate = super::rate_text(copied, job.total, job.started.elapsed());
+            theme::help(ui, &tr!("{:.0} % · {} de {}", "{:.0} % · {} of {}", part * 100.0, human_bytes(copied), human_bytes(job.total())));
+            let rate = super::rate_text(copied, job.total(), job.started.elapsed());
             theme::help(ui, rate.trim_start_matches(" · "));
         });
     } else if step == 1 && copied > 0 {
@@ -856,10 +1449,10 @@ fn freed_when(drive: &str, opts: preflight::Options) -> String {
     }
 }
 
-/// Resultado de la simulación: cómo quedará o los problemas. El resto, en «Ver detalles».
-/// Devuelve el nombre libre, si se pidió usarlo.
-fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[Disk]) -> Option<PathBuf> {
-    let mut use_name = None;
+/// Resultado de la revisión: cómo quedará o los problemas. El resto, en «Ver detalles».
+/// Devuelve lo que se pulsó.
+fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[Disk], unblock: &Unblock, expert: bool) -> Option<Wish> {
+    let mut wish = None;
     let of = |level: Level| plan.checks.iter().filter(move |c| c.level == level);
     let ready = plan.can_execute();
     let fine = (green(), icon::CHECK_CIRCLE);
@@ -877,13 +1470,17 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[
             guide::line(ui, (red(), icon::WARNING_CIRCLE), title, detail);
         }
         if let Some(free) = plan.free_dest.as_ref().filter(|free| free_name(ui, free)) {
-            use_name = Some(free.clone());
+            wish = Some(Wish::Dest(free.clone()));
         }
+        wish = unblock.show(ui, [plan], expert).map(Wish::Unblock).or(wish);
         fine_checks(ui, plan);
     }
     for c in of(Level::Warn) {
         let (title, detail) = first_sentence(&c.msg);
         guide::line(ui, (yellow(), icon::WARNING), title, detail);
+    }
+    if ready {
+        wish = unblock.show(ui, [plan], expert).map(Wish::Unblock).or(wish);
     }
     if let Some(space) = plan.space.as_ref().filter(|_| ready) {
         let freed = human_bytes(space.bytes);
@@ -914,7 +1511,7 @@ fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options, disks: &[
     if open {
         plan_details(ui, plan, opts);
     }
-    use_name
+    wish
 }
 
 /// Separa la primera frase (título) del resto (explicación).
@@ -950,9 +1547,9 @@ fn free_name(ui: &mut egui::Ui, free: &Path) -> bool {
     let used = ui
         .add(button)
         .on_hover_text(tr!(
-            "{}\n\nCambia la nueva ubicación a este nombre (la carpeta se creará) y vuelve a simular. \
+            "{}\n\nCambia la nueva ubicación a este nombre (la carpeta se creará) y vuelve a revisar. \
              No toca la carpeta que ya existe.",
-            "{}\n\nChanges the new location to this name (the folder will be created) and simulates again. \
+            "{}\n\nChanges the new location to this name (the folder will be created) and checks again. \
              The existing folder is not touched.",
             free.display()
         ))
@@ -1002,7 +1599,7 @@ fn plan_details(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options) {
     }
     if !plan.steps.is_empty() {
         ui.add_space(8.0);
-        ui.strong(t("Lo que se hará al pulsar «Mover y enlazar»:", "What will happen when you press «Move and link»:"));
+        ui.strong(t("Lo que se hará al pulsar «Mover carpeta»:", "What will happen when you press «Move folder»:"));
         for (i, step) in plan.steps.iter().enumerate() {
             theme::status(ui, weak, &format!("{}. {step}", i + 1));
         }
@@ -1012,6 +1609,8 @@ fn plan_details(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::journal::Journal;
+    use crate::core::safe_fs::test_util::TempDir;
 
     /// La página en una ventana, para pulsar lo que se lee en ella.
     struct Bench {
@@ -1021,14 +1620,23 @@ mod tests {
         size: egui::Vec2,
         texts: Vec<(String, egui::Pos2)>,
         see_links: bool,
+        cfg: Settings,
     }
 
     impl Bench {
+        fn new(tmp: &TempDir, size: egui::Vec2, st: MoveState) -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let journal = Journal::open(tmp.path().join("journal.json")).unwrap();
+            let st = MoveState { kind: LinkKind::Junction, ..st };
+            Self { ctx, st, journal: Arc::new(std::sync::Mutex::new(journal)), size, texts: vec![], see_links: false, cfg: Settings::default() }
+        }
+
         fn frame(&mut self, events: Vec<egui::Event>) {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
             let out = self.ctx.clone().run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    self.see_links |= show(ui, &mut self.st, Some(&self.journal), &Settings::default(), &[]);
+                    self.see_links |= show(ui, &mut self.st, Some(&self.journal), &self.cfg, &[]);
                 });
             });
             let seen = out.shapes.iter().filter_map(|s| match &s.shape {
@@ -1038,18 +1646,37 @@ mod tests {
             self.texts = seen.collect();
         }
 
+        fn reads(&self, text: &str) -> bool {
+            self.texts.iter().any(|(seen, _)| seen.contains(text))
+        }
+
+        /// Espera a que se cumpla algo.
+        fn wait(&mut self, what: &str, ok: impl Fn(&Self) -> bool) {
+            let limit = Instant::now() + Duration::from_secs(20);
+            loop {
+                self.frame(vec![]);
+                self.frame(vec![]);
+                if ok(self) {
+                    return;
+                }
+                assert!(Instant::now() < limit, "no llega «{what}»: {:?}", self.texts);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Espera a que termine de revisar.
+        fn checked(&mut self) {
+            self.wait("revisado", |b| matches!(b.st.phase(), Phase::Planned(_)));
+        }
+
         /// Espera a que se lea `text` y lo pulsa (si está dos veces, el de encima).
         fn press(&mut self, text: &str) {
-            let limit = Instant::now() + Duration::from_secs(20);
-            let at = loop {
-                self.frame(vec![]);
-                self.frame(vec![]);
-                if let Some((_, at)) = self.texts.iter().rev().find(|(seen, _)| seen == text) {
-                    break *at;
-                }
-                assert!(Instant::now() < limit, "no sale «{text}»: {:?}", self.texts);
-                std::thread::sleep(Duration::from_millis(20));
-            };
+            self.wait(text, |b| b.texts.iter().any(|(seen, _)| seen == text));
+            let at = self.texts.iter().rev().find(|(seen, _)| seen == text).unwrap().1;
+            self.click(at);
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
             let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             self.frame(vec![egui::Event::PointerMoved(at)]);
             self.frame(vec![button(true)]);
@@ -1057,47 +1684,322 @@ mod tests {
         }
     }
 
+    fn folder(tmp: &TempDir, name: &str) -> PathBuf {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dato.txt"), "hola").unwrap();
+        dir
+    }
+
+    fn is_link(path: &Path) -> bool {
+        std::fs::read_link(path).is_ok()
+    }
+
+    const WIDE: egui::Vec2 = egui::vec2(1000.0, 700.0);
+
     /// De principio a fin, a clics y con una carpeta de verdad: en ventana ancha y en estrecha.
     #[test]
     fn a_folder_is_moved_by_pressing_what_the_page_says() {
-        for size in [egui::vec2(1000.0, 700.0), egui::vec2(700.0, 460.0)] {
-            let tmp = crate::core::safe_fs::test_util::TempDir::new();
-            let (source, dest) = (tmp.path().join("Origen"), tmp.path().join("Destino"));
-            std::fs::create_dir(&source).unwrap();
-            std::fs::write(source.join("dato.txt"), "hola").unwrap();
-            let journal = crate::core::journal::Journal::open(tmp.path().join("journal.json")).unwrap();
-            let st = MoveState { source: source.display().to_string(), dest: dest.display().to_string(), kind: LinkKind::Junction, ..Default::default() };
-            let ctx = egui::Context::default();
-            theme::apply(&ctx);
-            let mut b = Bench { ctx, st, journal: Arc::new(std::sync::Mutex::new(journal)), size, texts: vec![], see_links: false };
-            b.press("Simular");
-            b.press("Mover y enlazar");
-            assert!(std::fs::read_link(&source).is_err(), "antes pregunta");
-            b.press("Cerré la aplicación que usa esta carpeta");
-            b.press("Mover y enlazar");
+        for size in [WIDE, egui::vec2(700.0, 460.0)] {
+            let tmp = TempDir::new();
+            let (source, dest) = (folder(&tmp, "Origen"), tmp.path().join("Destino"));
+            let mut b = Bench::new(&tmp, size, MoveState { source: source.display().to_string(), dest: dest.display().to_string(), ..Default::default() });
+            b.checked();
+            b.press("Mover carpeta");
+            assert!(!is_link(&source), "antes pregunta");
+            b.press("Volver");
+            b.press("Mover carpeta");
+            b.press("Sí, mover");
             b.press("Ver en Mis enlaces");
-            assert!(b.see_links && std::fs::read_link(&source).is_ok());
+            assert!(b.see_links && is_link(&source));
             assert_eq!(std::fs::read_to_string(dest.join("dato.txt")).unwrap(), "hola");
-            // Se elige otra carpeta y se simula, pulsando antes «Mover otra carpeta» o no.
+            // Se elige otra carpeta, pulsando antes «Mover otra carpeta» o no.
             if size.x > 800.0 {
                 b.press("Mover otra carpeta");
                 assert!(b.st.source.is_empty() && b.st.notes.is_empty());
             }
-            let other = tmp.path().join("Segunda");
-            std::fs::create_dir(&other).unwrap();
+            let other = folder(&tmp, "Segunda");
             b.st.source = other.display().to_string();
-            b.press("Simular");
+            b.checked();
             assert_eq!(b.st.dest, tmp.path().join("Segunda").display().to_string(), "al lado, no dentro de la anterior");
             // Lo mismo si se escribe una carpeta que ya existe como sitio donde guardar.
             let place = tmp.path().join("Sitio");
             std::fs::create_dir(&place).unwrap();
             b.st.dest = place.display().to_string();
-            b.press("Simular");
-            assert_eq!(b.st.dest, place.join("Segunda").display().to_string());
+            b.checked();
+            assert_eq!(b.st.result.as_ref().unwrap().trips[0].dest, place.join("Segunda"));
+            b.press("Mover carpeta");
+            b.press("Sí, mover");
+            b.wait("movida", |b| matches!(b.st.phase(), Phase::Moved));
             b.st.source = tmp.path().join("Tercera").display().to_string();
             b.frame(vec![]);
             assert_eq!(b.st.dest, place.join("Tercera").display().to_string());
         }
+    }
+
+    /// Un programa abierto dentro: se cierra desde aquí y la página se da cuenta sola.
+    #[test]
+    fn a_program_in_the_way_is_closed_from_the_page() {
+        for many in [false, true] {
+            let tmp = TempDir::new();
+            let (source, place) = (folder(&tmp, "Origen"), tmp.path().join("Sitio"));
+            let mut child = crate::core::program::test_util::run_inside(&source, "estorba.exe");
+            let mut b = Bench::new(&tmp, WIDE, MoveState::default());
+            b.st.use_shortcut(Side::To, &place);
+            b.st.add_sources(&[source]);
+            if many {
+                b.st.add_sources(&[folder(&tmp, "Libre")]);
+            }
+            b.checked();
+            assert!(b.reads("Hay algo que resolver"));
+            // El nombre lo pone Windows, en su idioma.
+            b.wait("botón", |b| b.texts.iter().any(|(seen, _)| seen.starts_with("Cerrar ")));
+            let button = b.texts.iter().find(|(seen, _)| seen.starts_with("Cerrar ")).unwrap().0.clone();
+            b.press(&button);
+            b.wait("sin ventana", |b| b.reads("no tiene ninguna ventana"));
+            assert!(!b.reads("Forzar"), "con niñera no se ofrece");
+            b.cfg.expert = true;
+            b.press("Forzar cierre");
+            assert!(child.try_wait().unwrap().is_none(), "antes pregunta");
+            b.press("No, dejarlo");
+            b.press("Forzar cierre");
+            b.press("Cerrar de golpe");
+            child.wait().unwrap();
+            b.wait("revisado solo", |b| matches!(b.st.phase(), Phase::Planned(c) if c.plans.iter().all(Plan::can_execute)));
+            assert!(!b.reads("estorba.exe"));
+        }
+    }
+
+    /// Al abrirse como administrador, la ventana nueva sigue con lo elegido.
+    #[test]
+    fn the_new_window_gets_what_was_chosen() {
+        let tmp = TempDir::new();
+        let file = tmp.path().join("pending.json");
+        let sources = [folder(&tmp, "Una"), folder(&tmp, "Otra")];
+        let mut st = MoveState { pending: Some(file.clone()), kind: LinkKind::Junction, ..Default::default() };
+        st.use_shortcut(Side::To, &tmp.path().join("Sitio"));
+        st.add_sources(&sources);
+        let inputs = st.inputs(&Settings::default());
+        st.hand_over(&inputs, true).unwrap();
+        let mut new = MoveState::default();
+        new.remember_in(Some(file.clone()));
+        assert!(!new.restored && new.inputs(&Settings::default()).trips == inputs.trips);
+        // Si el usuario dijo que no, no queda nada apuntado.
+        st.hand_over(&inputs, true).unwrap();
+        st.hand_over(&inputs, false).unwrap();
+        let mut new = MoveState::default();
+        new.remember_in(Some(file));
+        assert!(!new.many());
+    }
+
+    /// Varias, con una que no puede ir: las demás se mueven y luego se sigue con la que falta.
+    #[test]
+    fn several_folders_are_moved_in_one_go() {
+        for size in [WIDE, egui::vec2(700.0, 460.0)] {
+            let tmp = TempDir::new();
+            let sources = [r"a\Google", r"b\Google", "Discord", "Abierta"].map(|n| folder(&tmp, n));
+            let mut b = Bench::new(&tmp, size, MoveState::default());
+            let place = tmp.path().join("Sitio");
+            b.st.add_sources(&sources[..1]);
+            assert!(!b.st.many() && b.st.source == sources[0].display().to_string());
+            b.st.use_shortcut(Side::To, &place);
+            b.st.add_sources(&sources);
+            assert_eq!(b.st.list.len(), 4, "la que ya estaba no se repite");
+            assert_eq!(b.st.place, place.display().to_string());
+            let held = std::fs::File::open(sources[3].join("dato.txt")).unwrap();
+            b.press("Mover las 3 listas");
+            assert!(b.reads("dato.txt") || size.x < 800.0, "dice qué la tiene abierta: {:?}", b.texts);
+            b.press("Sí, mover");
+            b.wait("fin", |b| b.st.ended.is_some());
+            assert!(sources[..3].iter().all(|s| is_link(s)) && !is_link(&sources[3]));
+            for name in ["Google a", "Google b", "Discord"] {
+                assert!(place.join(name).join("dato.txt").exists(), "{name}");
+            }
+            drop(held);
+            // Solo queda una: vuelve la página de siempre, con su sitio.
+            b.press("Seguir con las que faltan");
+            assert!(!b.st.many());
+            assert_eq!(b.st.dest, place.join("Abierta").display().to_string());
+            b.checked();
+            b.press("Mover carpeta");
+            b.press("Sí, mover");
+            b.wait("movida", |b| matches!(b.st.phase(), Phase::Moved));
+            assert!(is_link(&sources[3]));
+            // Lo siguiente empieza de cero, en el mismo sitio.
+            b.st.add_sources(&[folder(&tmp, "Otra")]);
+            b.frame(vec![]);
+            assert_eq!((b.st.many(), b.st.dest.clone()), (false, place.join("Otra").display().to_string()));
+        }
+    }
+
+    #[test]
+    fn each_folder_can_have_its_own_place_and_name() {
+        let tmp = TempDir::new();
+        let (one, two) = (folder(&tmp, "Uno"), folder(&tmp, "Dos"));
+        let mut b = Bench::new(&tmp, egui::vec2(1000.0, 900.0), MoveState::default());
+        b.cfg.shortcuts_to = vec![crate::core::settings::Shortcut::new(tmp.path().join("Otro sitio"))];
+        b.st.add_sources(&[one.clone(), two.clone()]);
+        b.frame(vec![]);
+        assert!(b.st.inputs(&b.cfg.clone()).trips.is_empty(), "falta decir dónde");
+        b.st.save_in(tmp.path().join("Sitio"));
+        b.checked();
+        for grid in [false, true] {
+            b.cfg.interface.shortcuts_grid = grid;
+            b.st.list[1].folder = None;
+            // Se pulsa la fila en cualquier parte, también en su flecha (la última es la de abajo);
+            // al terminar de abrirse, el sitio.
+            b.press(if grid { icon::CARET_DOWN } else { "Dos" });
+            b.wait("abierta", |b| b.reads("Nombre ahí"));
+            (0..20).for_each(|_| b.frame(vec![]));
+            b.press("Otro sitio");
+            assert_eq!(b.st.list[1].folder, Some(tmp.path().join("Otro sitio")), "cuadrícula: {grid}");
+            b.wait("cerrada: un clic aplica y cierra", |b| !b.reads("Nombre ahí"));
+        }
+        b.st.list[1].name = Some("Chat".into());
+        b.checked();
+        let dests: Vec<_> = b.st.result.as_ref().unwrap().trips.iter().map(|t| t.dest.clone()).collect();
+        assert_eq!(dests, [tmp.path().join(r"Sitio\Uno"), tmp.path().join(r"Otro sitio\Chat")]);
+        // Al quitar la primera, la que queda conserva su sitio y su nombre.
+        b.st.list.remove(0);
+        b.st.settle();
+        b.frame(vec![]);
+        assert_eq!((b.st.source.clone(), b.st.dest.clone()), (two.display().to_string(), tmp.path().join(r"Otro sitio\Chat").display().to_string()));
+    }
+
+    /// Dos que se llaman igual, juntas en una maestra; la que falla va luego a la misma, y otra
+    /// más adelante también se ofrece.
+    #[test]
+    fn folders_with_the_same_name_can_share_a_master_folder() {
+        let tmp = TempDir::new();
+        let sources = [r"a\Google", r"b\Google", "Discord"].map(|n| folder(&tmp, n));
+        let place = tmp.path().join("Sitio");
+        let mut b = Bench::new(&tmp, egui::vec2(1000.0, 1000.0), MoveState::default());
+        b.st.add_sources(&sources);
+        b.st.save_in(place.clone());
+        b.press("Juntar");
+        b.checked();
+        let dests = |b: &Bench| b.st.result.as_ref().unwrap().trips.iter().map(|t| (t.dest.strip_prefix(&place).unwrap().display().to_string(), t.master)).collect::<Vec<_>>();
+        let row = |d: &str, m| (d.to_owned(), m);
+        assert_eq!(dests(&b), [row(r"Google\Google a", true), row(r"Google\Google b", true), row("Discord", false)]);
+        assert!(b.reads("2 carpetas dentro") && !b.reads("Suelta, con"), "una línea, sin abrir");
+        // «+ Agregar» de la maestra ofrece antes las sueltas de la lista.
+        b.press(&format!("{}  Agregar", icon::PLUS));
+        b.wait("abierto", |b| b.reads("Elegir otra carpeta…"));
+        (0..20).for_each(|_| b.frame(vec![]));
+        // La primera es la que se ofrece; la otra, su fila.
+        let at = b.texts.iter().find(|(s, _)| s == "Discord").unwrap().1;
+        b.click(at);
+        b.checked();
+        assert_eq!(dests(&b)[2], row(r"Google\Discord", true));
+        let held = std::fs::File::open(sources[1].join("dato.txt")).unwrap();
+        b.st.check_again();
+        b.press("Mover las 2 listas");
+        b.press("Sí, mover");
+        b.wait("fin", |b| b.st.ended.is_some());
+        drop(held);
+        b.press("Seguir con las que faltan");
+        assert_eq!(b.st.dest, place.join(r"Google\Google b").display().to_string(), "a la misma, aunque ya exista");
+        b.checked();
+        b.press("Mover carpeta");
+        b.press("Sí, mover");
+        b.wait("movida", |b| matches!(b.st.phase(), Phase::Moved));
+        assert!(b.journal.lock().unwrap().ops().iter().all(|o| o.master() == Some(&place.join("Google"))));
+        // Otra carpeta va al lado, no dentro; si se llama igual, se ofrece.
+        b.st.add_sources(&[folder(&tmp, r"c\Google")]);
+        b.frame(vec![]);
+        assert_ne!(b.st.dest, place.join(r"Google\Google c").display().to_string(), "nunca sola");
+        b.press("Meter ahí");
+        assert_eq!(b.st.dest, place.join(r"Google\Google c").display().to_string());
+        b.checked();
+        assert!(b.st.result.as_ref().unwrap().trips[0].master && !b.reads("Meter ahí"));
+        // Al añadir otra, esa sigue en la maestra y la nueva no.
+        b.st.add_sources(&[folder(&tmp, "Fotos")]);
+        b.checked();
+        assert_eq!(dests(&b), [row(r"Google\Google c", true), row("Fotos", false)]);
+    }
+
+    #[test]
+    fn a_folder_dropped_on_a_master_goes_inside() {
+        let tmp = TempDir::new();
+        let sources = [r"a\Google", r"b\Google"].map(|n| folder(&tmp, n));
+        let mut b = Bench::new(&tmp, egui::vec2(1000.0, 900.0), MoveState::default());
+        b.st.save_in(tmp.path().join("Sitio"));
+        b.st.add_sources(&sources);
+        b.press("Juntar");
+        b.wait("maestra", |b| b.reads("2 carpetas dentro"));
+        let at = b.texts.iter().find(|(s, _)| s == "2 carpetas dentro").unwrap().1;
+        assert_eq!(b.st.master_at(at).unwrap().1, "Google");
+        b.st.drop_sources(&[folder(&tmp, "Drive")], Some(at));
+        b.st.drop_sources(&[folder(&tmp, "Suelta")], None);
+        b.frame(vec![]);
+        let inside: Vec<bool> = b.st.list.iter().map(|i| i.master.is_some()).collect();
+        assert_eq!(inside, [true, true, true, false]);
+        // Se cambia el nombre y se deshace la maestra.
+        b.wait("abierta", |b| b.reads("Dejarlas sueltas"));
+        (0..20).for_each(|_| b.frame(vec![]));
+        b.press("Dejarlas sueltas");
+        b.frame(vec![]);
+        assert!(b.st.list.iter().all(|i| i.master.is_none()) && !b.reads("se llaman «Google»"), "no insiste: {:?}", b.texts);
+    }
+
+    #[test]
+    fn what_was_left_comes_back_as_it_was() {
+        let tmp = TempDir::new();
+        let (one, two) = (folder(&tmp, "Uno"), folder(&tmp, "Dos"));
+        let file = tmp.path().join(batch::PENDING);
+        let trip = |source: &Path, dest: &str| Trip { source: source.to_path_buf(), dest: tmp.path().join(dest), master: false };
+        let write = |trips: &[Trip]| {
+            let text = serde_json::json!({ "kind": LinkKind::Junction, "trips": trips });
+            std::fs::write(&file, text.to_string()).unwrap();
+        };
+        let three = folder(&tmp, "Tres");
+        let trips = [trip(&one, r"Sitio\Uno"), trip(&two, r"Otro\Chat"), Trip { master: true, ..trip(&three, r"Sitio\Juntas\Tres") }];
+        write(&trips);
+        let mut b = Bench::new(&tmp, WIDE, MoveState::default());
+        b.st.remember_in(Some(file.clone()));
+        b.checked();
+        assert_eq!(b.st.result.as_ref().unwrap().trips, trips);
+        assert!(b.reads("Faltaba esto por mover") && !is_link(&one), "no se mueve sin permiso");
+        write(&trips[1..2]);
+        let mut b = Bench::new(&tmp, WIDE, MoveState::default());
+        b.st.remember_in(Some(file));
+        b.checked();
+        assert_eq!(b.st.result.as_ref().unwrap().trips, trips[1..2]);
+    }
+
+    /// Tras un fallo se queda explicado; no se vuelve a revisar hasta que se cambie o se pida.
+    #[test]
+    fn a_failure_stays_on_screen() {
+        let tmp = TempDir::new();
+        let source = folder(&tmp, "Origen");
+        let dest = tmp.path().join("Destino");
+        let mut b = Bench::new(&tmp, WIDE, MoveState { source: source.display().to_string(), dest: dest.display().to_string(), ..Default::default() });
+        b.checked();
+        b.press("Mover carpeta");
+        let held = std::fs::File::open(source.join("dato.txt")).unwrap();
+        b.press("Sí, mover");
+        b.wait("fallo", |b| matches!(b.st.phase(), Phase::Failed));
+        std::thread::sleep(PAUSE);
+        b.frame(vec![]);
+        b.frame(vec![]);
+        assert!(matches!(b.st.phase(), Phase::Failed) && b.st.notes.len() == 1 && !is_link(&source));
+        drop(held);
+        b.press("Volver a revisar");
+        b.checked();
+        assert!(b.st.notes.is_empty());
+    }
+
+    #[test]
+    fn progress_counts_the_folder_and_the_whole_list() {
+        let cargo = [100, 0, 300].map(|bytes| Cargo { trip: Trip { source: r"C:\X".into(), dest: r"D:\X".into(), master: false }, bytes, same_volume: bytes == 0 });
+        let watch = Arc::new(Watch::default());
+        watch.copied.store(250, Ordering::Relaxed);
+        let inputs = Inputs { trips: vec![], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
+        let job = RunJob { inputs, rx: mpsc::channel().1, watch, step: Arc::new(AtomicU8::new(1)), cargo: cargo.into(), at: 2, ends: vec![None, None, None], started: Instant::now() };
+        assert_eq!((job.part(), job.part_now()), (Some(0.625), Some(0.5)));
+        // Al comprobar la copia sigue el total, pero no lo de esa carpeta.
+        job.step.store(2, Ordering::Relaxed);
+        assert_eq!((job.part(), job.part_now()), (Some(0.625), None));
     }
 
     #[test]
@@ -1119,7 +2021,11 @@ mod tests {
     #[test]
     fn the_next_folder_goes_beside_the_last_one_not_inside() {
         let mut st = MoveState { source: r"C:\X\Uno".into(), dest: r"D:\Datos\Primera".into(), ..Default::default() };
-        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        let done = |st: &mut MoveState| {
+            let root = Path::new(&st.dest).parent().unwrap().to_path_buf();
+            st.last_trip = Some(LastTrip { source: st.source.clone(), dest: st.dest.clone(), root });
+        };
+        done(&mut st);
         let cfg = Settings::default();
         let next = |st: &mut MoveState| {
             st.keep_place();
@@ -1134,13 +2040,13 @@ mod tests {
         // Con «Mover otra carpeta» también se recuerda el sitio.
         st.dest = r"E:\Otro\Tres".into();
         next(&mut st);
-        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        done(&mut st);
         st.start_over();
         assert_eq!(next(&mut st), r"E:\Otro");
         st.source = r"C:\X\Cuatro".into();
         assert_eq!(next(&mut st), r"E:\Otro\Cuatro");
         // Lo que se escribe a mano para la siguiente manda.
-        st.last_trip = Some([st.source.clone(), st.dest.clone()]);
+        done(&mut st);
         (st.source, st.dest) = (r"C:\X\Cinco".into(), r"F:\Mio".into());
         assert_eq!(next(&mut st), r"F:\Mio");
     }

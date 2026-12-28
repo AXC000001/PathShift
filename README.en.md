@@ -16,17 +16,29 @@ so programs keep working as if nothing had changed.
 
 ## What it does
 
-- **Link only**: creates a symlink to an existing folder.
+- **Link only**: creates symlinks to one or more existing folders.
 - **Move folder**: copies the folder to the destination,
-  verifies the copy, sets the original aside and leaves a link. It first shows
-  a **dry run** of what will happen, including how much free space each drive
-  will have. You can also **drag a folder** from File Explorer onto the window.
+  verifies the copy, sets the original aside and leaves a link. Before that it **checks everything
+  by itself**, without touching anything: permissions, open programs and how much free space
+  each drive will have. You can also **drag folders** from File Explorer onto the window.
+- **Several folders in one go**: «+ Add» turns them into a list. They go to one place; press
+  one to send it somewhere else or under another name. They move one by one: if one fails it goes
+  back to its place and the others continue. If PathShift closes unexpectedly, it remembers the
+  ones that were left.
+- **Master folder**: when several have the same name (for example, those of one program in
+  `Program Files` and in `AppData`), it offers to keep them together in a single folder. You can
+  also group any you like. Each one keeps its link, and the master folder is renamed from
+  «My links» without breaking anything.
+- **When something is in the way**: it says which program has the folder open and lets you close it
+  right there, like pressing its X. If a permission is missing, it opens again as administrator with
+  what you already chose. Expert mode can also force it to close, with a warning first. It never closes
+  Windows programs.
 - On those two pages you choose where from, where to and the link type on the left, and a panel on
   the right always tells you **what is next**: the steps, how it will end up, the progress and the result.
 - **Shortcuts and drives**, in a card that opens when the mouse is over it. Shortcuts keep the
   folders you usually move things out of and the ones you move them to: press them or drag
-  them onto the fields. Drives show how full each one is and, after a dry run, how it will
-  end up.
+  them onto the fields. Drives show how full each one is and how it will end up
+  after moving.
 - **Your way**: the menu can sit on the left, top, right or bottom. The card can be dragged
   to either side, it can stay always visible or hidden (Ctrl + B shows it; the key can be changed), and its shortcuts
   and drives can be a list or a grid. Each part scrolls and resizes on its own.

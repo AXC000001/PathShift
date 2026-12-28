@@ -182,7 +182,7 @@ fn share(parts: &mut [Part], set: &Zones, room: f32) {
 struct Inside<'a> {
     lists: &'a mut Lists,
     disks: &'a [Disk],
-    forecast: Option<&'a SpaceForecast>,
+    forecast: &'a [SpaceForecast],
     look: Look,
     drives: drives::Look,
     /// Las letras a la derecha, donde están con la tarjeta cerrada.
@@ -389,7 +389,7 @@ impl Dock {
         selected: usize,
         i: &mut Interface,
         lists: &mut Lists,
-        forecast: Option<&SpaceForecast>,
+        forecast: &[SpaceForecast],
     ) -> Outcome {
         let mut out = Outcome::default();
         let before = lists.clone();
@@ -441,7 +441,7 @@ impl Dock {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ctx: &egui::Context, i: &mut Interface, lists: &mut Lists, forecast: Option<&SpaceForecast>, menu: f32, f: Fit, out: &mut Outcome) {
+    fn card(&mut self, ctx: &egui::Context, i: &mut Interface, lists: &mut Lists, forecast: &[SpaceForecast], menu: f32, f: Fit, out: &mut Outcome) {
         const HEAD: f32 = theme::ROW_H;
         let open = f.card_open || self.pinned || self.moving.is_some() || self.attention.open == Some(Zone::Card);
         let part = ctx.animate_bool_with_time(Id::new("card_open"), open, ANIMATION);
@@ -871,7 +871,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     self.got = self.got.take().or(shortcuts::drop_on(ui, FIELD, Side::From));
                 });
-                let out = self.dock.float(ctx, &items, 0, &mut self.i, &mut self.lists, None);
+                let out = self.dock.float(ctx, &items, 0, &mut self.i, &mut self.lists, &[]);
                 self.page = self.page.or(first).or(out.page);
                 self.used = self.used.take().or(out.shortcut);
             });

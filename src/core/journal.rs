@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +85,16 @@ pub struct Operation {
     /// se vigila y repara; no hay respaldo ni se puede deshacer.
     #[serde(default)]
     pub registered: bool,
+    /// Se guardó dentro de una carpeta maestra: la que contiene a `dest`.
+    #[serde(default)]
+    pub in_master: bool,
+}
+
+impl Operation {
+    /// Su carpeta maestra, si está en una.
+    pub fn master(&self) -> Option<&Path> {
+        self.dest.parent().filter(|_| self.in_master)
+    }
 }
 
 pub struct Journal {
@@ -115,6 +125,17 @@ impl Journal {
     /// Operaciones a medias (la app se cerró en medio, o el rollback falló).
     pub fn incomplete(&self) -> impl Iterator<Item = &Operation> {
         self.ops.iter().filter(|o| !o.stage.is_finished())
+    }
+
+    /// Cambia varias operaciones que ya están, en una sola escritura: todas o ninguna.
+    pub fn put_all(&mut self, changed: &[Operation]) -> io::Result<()> {
+        let before = self.ops.clone();
+        for op in &mut self.ops {
+            if let Some(new) = changed.iter().find(|c| c.id == op.id) {
+                *op = new.clone();
+            }
+        }
+        self.save().inspect_err(|_| self.ops = before)
     }
 
     /// Inserta o reemplaza la operación (por `id`) y guarda en disco.
@@ -163,6 +184,7 @@ mod tests {
             space_released: false,
             dest_volume: None,
             registered: false,
+            in_master: false,
         }
     }
 

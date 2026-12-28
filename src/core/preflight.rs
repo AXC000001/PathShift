@@ -6,11 +6,12 @@
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use walkdir::WalkDir;
 
 use super::i18n::t;
+use super::busy::Busy;
 use super::{busy, count, detector, human_bytes, safe_fs, LinkKind};
 use crate::tr;
 
@@ -58,6 +59,10 @@ pub struct Plan {
     pub free_dest: Option<PathBuf>,
     /// Cómo quedan los dos discos (solo entre discos distintos, si se pudo medir).
     pub space: Option<SpaceForecast>,
+    /// Lo que está abierto dentro, o los programas de la carpeta que están en marcha.
+    pub busy: Option<Busy>,
+    /// Falta un permiso que PathShift tendría como administrador.
+    pub needs_admin: bool,
 }
 
 /// Espacio libre de cada disco ahora y después de mover.
@@ -110,6 +115,17 @@ impl Plan {
     fn block(&mut self, msg: impl Into<String>) {
         self.push(Level::Block, msg);
     }
+    /// Lo impiden los permisos de Windows.
+    fn deny(&mut self, msg: impl Into<String>) {
+        self.block(msg);
+        self.needs_admin = !detector::is_admin();
+    }
+    /// Lo impide algo de fuera de esta carpeta (p. ej. otra de la misma lista).
+    pub fn refuse(&mut self, msg: String) {
+        self.block(msg);
+        self.steps.clear();
+        self.spec = None;
+    }
 }
 
 /// Opciones del modo experto que afectan a las comprobaciones.
@@ -132,6 +148,18 @@ pub fn build_plan(
     kind: LinkKind,
     opts: Options,
     progress: &AtomicU64,
+) -> Plan {
+    build_plan_until(source, dest, kind, opts, progress, &AtomicBool::new(false))
+}
+
+/// Como `build_plan`, y se deja a medias si `stop` (entonces el plan no vale).
+pub fn build_plan_until(
+    source: &Path,
+    dest: &Path,
+    kind: LinkKind,
+    opts: Options,
+    progress: &AtomicU64,
+    stop: &AtomicBool,
 ) -> Plan {
     let mut plan = Plan::default();
 
@@ -179,7 +207,7 @@ pub fn build_plan(
     let source_ok = check_source(&mut plan, &source);
     if source_ok && !busy::may_rename(&source) {
         // Es el último paso: mejor saberlo antes de copiar varios GB.
-        plan.block(tr!(
+        plan.deny(tr!(
             "Windows no te deja cambiar el nombre de {}. Hace falta para poner el enlace en su lugar. {}",
             "Windows does not let you rename {}. That is needed to put the link in its place. {}",
             source.display(),
@@ -202,7 +230,7 @@ pub fn build_plan(
     // Si ya hay algo que bloquea (ruta prohibida, destino ocupado…) no se recorre
     // la carpeta: podría ser enorme (p. ej. el perfil entero) y no se va a mover.
     if source_ok && plan.can_execute() {
-        let scan = scan_source(&mut plan, &source, same_volume, progress);
+        let scan = scan_source(&mut plan, &source, same_volume, progress, stop);
         if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
             check_space(&mut plan, anchor, scan.bytes);
             if let (Some(source_free), Some(dest_free)) = (free_space(&source), free_space(anchor)) {
@@ -348,7 +376,7 @@ fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<PathBuf> {
         return None;
     }
     if !busy::may_create_in(anchor) {
-        plan.block(tr!(
+        plan.deny(tr!(
             "Windows no te deja guardar en {}. Elige otro lugar o abre PathShift como administrador.",
             "Windows does not let you save in {}. Choose another place or open PathShift as administrator.",
             anchor.display()
@@ -364,10 +392,10 @@ fn check_kind(plan: &mut Plan, kind: LinkKind) {
         LinkKind::Hardlink => plan.block(t(
             "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.", "Hardlink only works for single files. For folders use Symlink or Junction.",
         )),
-        LinkKind::Symlink if !detector::can_create_symlinks() => plan.block(
-            "Sin permiso para crear symlinks: activa Developer Mode o abre PathShift como \
-             administrador. (Junction funciona sin permisos.)",
-        ),
+        LinkKind::Symlink if !detector::can_create_symlinks() => plan.deny(t(
+            "Sin permiso para crear symlinks. Usa Junction, que no lo necesita, activa el Modo de desarrollador o abre PathShift como administrador.",
+            "No permission to create symlinks. Use Junction, which does not need it, turn on Developer Mode or open PathShift as administrator.",
+        )),
         LinkKind::Symlink => plan.ok(t("Permiso para crear symlinks: sí.", "Permission to create symlinks: yes.")),
         LinkKind::Junction => plan.ok(t("Junction: no requiere permisos especiales.", "Junction: no special permissions needed.")),
     }
@@ -437,7 +465,7 @@ fn permission_advice() -> &'static str {
 }
 
 /// `same_volume`: no se copia nada, así que no hace falta poder leer los archivos.
-fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &AtomicU64) -> Scan {
+fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &AtomicU64, stop: &AtomicBool) -> Scan {
     let mut scan = Scan::default();
     let mut links = Vec::new();
     let mut unreadable = Vec::new();
@@ -465,6 +493,10 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
 
     // follow_links(false): nunca se entra en enlaces internos.
     for entry in WalkDir::new(source).follow_links(false).min_depth(1) {
+        if stop.load(Ordering::Relaxed) {
+            plan.block("");
+            return scan;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
@@ -494,18 +526,20 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
     warn_risks(plan, &risks);
     if let Some(busy) = busy::confirm(open) {
         plan.block(busy.explain());
+        plan.busy = Some(busy);
     } else {
         let running = busy::running_inside(source);
         if !running.is_empty() {
             plan.warn(tr!(
                 "Hay programas de esta carpeta en marcha: {}. Ciérralos antes de mover.",
                 "Programs from this folder are running: {}. Close them before moving.",
-                running.join(", ")
+                busy::names(&running)
             ));
+            plan.busy = Some(Busy { programs: running, ..Default::default() });
         }
     }
     if let Some(first) = unreadable.first() {
-        plan.block(tr!(
+        plan.deny(tr!(
             "Windows no deja leer {} (p. ej. {}). {}",
             "Windows does not allow reading {} (e.g. {}). {}",
             count(unreadable.len() as u64, t("elemento", "item"), t("elementos", "items")),
@@ -1088,7 +1122,7 @@ mod tests {
         let (src, file) = precious_dir(tmp.path());
         let scan = |same_volume| {
             let mut plan = Plan::default();
-            scan_source(&mut plan, &src, same_volume, &AtomicU64::new(0));
+            scan_source(&mut plan, &src, same_volume, &AtomicU64::new(0), &AtomicBool::new(false));
             plan
         };
         assert!(scan(false).can_execute());

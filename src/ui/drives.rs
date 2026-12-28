@@ -69,8 +69,8 @@ pub enum Look {
     Strip(f32),
 }
 
-/// `forecast`: lo que cambiará el espacio según la última simulación.
-pub fn show(ui: &mut egui::Ui, disks: &[Disk], forecast: Option<&SpaceForecast>, look: Look) {
+/// `forecast`: lo que cambiará el espacio con cada carpeta, según la última revisión.
+pub fn show(ui: &mut egui::Ui, disks: &[Disk], forecast: &[SpaceForecast], look: Look) {
     match look {
         Look::Rows => disks.iter().for_each(|d| disk_row(ui, d, change(d, forecast))),
         Look::Strip(height) => disks.iter().for_each(|d| narrow(ui, d, height)),
@@ -89,10 +89,15 @@ pub fn show(ui: &mut egui::Ui, disks: &[Disk], forecast: Option<&SpaceForecast>,
     }
 }
 
-fn change(d: &Disk, forecast: Option<&SpaceForecast>) -> Option<Change> {
-    let f = forecast?;
-    let leaves = (f.source_drive == d.letter).then_some(Change::Leaves(f.bytes));
-    leaves.or_else(|| (f.dest_drive == d.letter).then_some(Change::Arrives(f.bytes)))
+/// Lo que llega menos lo que se va.
+fn change(d: &Disk, forecast: &[SpaceForecast]) -> Option<Change> {
+    let sum = |drive: fn(&SpaceForecast) -> &String| forecast.iter().filter(|f| *drive(f) == d.letter).map(|f| f.bytes).sum::<u64>();
+    let (leaves, arrives) = (sum(|f| &f.source_drive), sum(|f| &f.dest_drive));
+    match arrives.cmp(&leaves) {
+        std::cmp::Ordering::Greater => Some(Change::Arrives(arrives - leaves)),
+        std::cmp::Ordering::Less => Some(Change::Leaves(leaves - arrives)),
+        std::cmp::Ordering::Equal => None,
+    }
 }
 
 fn write(ui: &egui::Ui, at: egui::Pos2, text: String, color: egui::Color32) {

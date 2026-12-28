@@ -11,7 +11,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 use windows_sys::Wdk::Storage::FileSystem::{FileProcessIdsUsingFileInformation, NtQueryInformationFile};
@@ -27,6 +27,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::i18n::t;
+use super::program::Program;
 use crate::tr;
 
 /// Con estos hallazgos basta para nombrar a los culpables; el resto no se guarda.
@@ -36,17 +37,22 @@ pub const MAX_OPEN: usize = 24;
 const SYSTEM_PID: u32 = 4;
 
 /// Algo de dentro de la carpeta está abierto.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Busy {
     /// Programas que lo tienen abierto, sin repetir (vacío si no se supo cuáles).
-    pub programs: Vec<String>,
+    pub programs: Vec<Program>,
     /// Lo tiene el propio Windows: cerrar programas puede no bastar.
     pub system: bool,
-    /// Un ejemplo de lo que está abierto.
+    /// Un ejemplo de lo que está abierto (vacío: nada, solo hay programas en marcha).
     pub example: PathBuf,
 }
 
 impl Busy {
+    /// ¿Se cerró algún programa, o lo que estaba abierto?
+    fn changed(&self) -> bool {
+        self.programs.iter().any(Program::changed) || (!self.example.as_os_str().is_empty() && !is_open(&self.example))
+    }
+
     /// Qué pasa y qué hacer, en una frase o dos.
     pub fn explain(&self) -> String {
         let example = self.example.display();
@@ -59,7 +65,7 @@ impl Busy {
             tr!(
                 "La carpeta está en uso por: {} (p. ej. {example}).",
                 "The folder is in use by: {} (e.g. {example}).",
-                self.programs.join(", ")
+                names(&self.programs)
             )
         };
         msg.push(' ');
@@ -75,6 +81,32 @@ impl Busy {
             )
         });
         msg
+    }
+}
+
+/// «Chrome (chrome.exe), Discord (Discord.exe)».
+pub fn names(programs: &[Program]) -> String {
+    programs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// Avisa cuando algo de lo que estorbaba se cerró, para volver a revisar. Tiene que verlo dos
+/// veces seguidas: hay programas que sueltan un archivo y lo vuelven a abrir enseguida.
+#[derive(Default)]
+pub struct Watcher {
+    looked: Option<Instant>,
+    seen: bool,
+}
+
+impl Watcher {
+    pub const EVERY: Duration = Duration::from_secs(1);
+
+    pub fn changed<'a>(&mut self, busy: impl IntoIterator<Item = &'a Busy>) -> bool {
+        if self.looked.is_some_and(|t| t.elapsed() < Self::EVERY) {
+            return false;
+        }
+        self.looked = Some(Instant::now());
+        let now = busy.into_iter().any(Busy::changed);
+        std::mem::replace(&mut self.seen, now) && now
     }
 }
 
@@ -144,13 +176,8 @@ pub fn confirm(mut open: Vec<PathBuf>) -> Option<Busy> {
     let mut pids: Vec<u32> = open.iter().flat_map(|p| users_of(p)).collect();
     pids.sort_unstable();
     pids.dedup();
-    for pid in pids {
-        busy.system |= pid == SYSTEM_PID;
-        let name = program_name(pid);
-        if !busy.programs.contains(&name) {
-            busy.programs.push(name);
-        }
-    }
+    busy.system = pids.contains(&SYSTEM_PID);
+    busy.programs = Program::group(pids);
     Some(busy)
 }
 
@@ -169,7 +196,7 @@ pub fn find(root: &Path) -> Option<Busy> {
 
 /// Programas en marcha cuyo .exe está dentro de `root`. No impiden mover la
 /// carpeta por sí solos, pero pueden estar escribiendo en ella.
-pub fn running_inside(root: &Path) -> Vec<String> {
+pub fn running_inside(root: &Path) -> Vec<Program> {
     let mut pids = vec![0u32; 8192];
     let mut used = 0u32;
     // SAFETY: el tamaño en bytes corresponde al búfer; `used` es válido.
@@ -178,16 +205,8 @@ pub fn running_inside(root: &Path) -> Vec<String> {
         return Vec::new();
     }
     pids.truncate(used as usize / 4);
-    let mut names = Vec::new();
-    for exe in pids.into_iter().filter_map(exe_of) {
-        if super::preflight::is_inside(&exe, root) {
-            let name = display_name(&exe);
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    names
+    pids.retain(|pid| exe_of(*pid).is_some_and(|exe| super::preflight::is_inside(&exe, root)));
+    Program::group(pids)
 }
 
 /// Procesos que tienen abierto `path` ahora mismo (vacío si no se puede saber).
@@ -221,7 +240,7 @@ fn users_of(path: &Path) -> Vec<u32> {
     buf[1..].iter().take(count).map(|pid| *pid as u32).collect()
 }
 
-fn program_name(pid: u32) -> String {
+pub(super) fn program_name(pid: u32) -> String {
     if pid == SYSTEM_PID {
         return "Windows (System)".to_owned();
     }
@@ -232,7 +251,7 @@ fn program_name(pid: u32) -> String {
 }
 
 /// Ruta del .exe de un proceso.
-fn exe_of(pid: u32) -> Option<PathBuf> {
+pub(super) fn exe_of(pid: u32) -> Option<PathBuf> {
     if pid == 0 {
         return None;
     }
@@ -325,7 +344,7 @@ mod tests {
         assert_eq!(busy.example, file);
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy();
-        assert!(busy.programs.iter().any(|p| p.contains(&*me)), "{busy:?}");
+        assert!(busy.programs.iter().any(|p| p.name.contains(&*me)), "{busy:?}");
         assert!(busy.explain().contains(&*me));
         drop(open);
         assert_eq!(find(&dir), None);
@@ -351,8 +370,8 @@ mod tests {
         child.wait().unwrap();
         assert!(renamed.is_err(), "Windows no debe dejar renombrarla");
         let busy = busy.expect("la carpeta de trabajo cuenta como abierta");
-        assert!(busy.programs.iter().any(|p| p.contains("miapp.exe")), "{busy:?}");
-        assert!(inside.iter().any(|p| p.contains("miapp.exe")), "{inside:?}");
+        assert!(busy.programs.iter().any(|p| p.name.contains("miapp.exe")), "{busy:?}");
+        assert!(inside.iter().any(|p| p.name.contains("miapp.exe")), "{inside:?}");
     }
 
     #[test]

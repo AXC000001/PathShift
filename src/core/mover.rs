@@ -111,6 +111,7 @@ pub fn execute(
         space_released: false,
         dest_volume: volume::volume_of(&spec.dest),
         registered: false,
+        in_master: false,
         source: spec.source,
         dest: spec.dest,
     };
@@ -160,6 +161,7 @@ pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKin
         space_released: false,
         dest_volume: volume::volume_of(target),
         registered: true,
+        in_master: false,
     };
     journal.put(&op)?;
     Ok(op.id)
@@ -706,6 +708,7 @@ mod tests {
             space_released: false,
             dest_volume: None,
             registered: false,
+            in_master: false,
         }
     }
 

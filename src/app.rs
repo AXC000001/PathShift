@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::core::journal::{Journal, Operation, Stage};
 use crate::core::settings::WindowPlace;
-use crate::core::{data_dir, instance, shell_menu};
+use crate::core::{batch, data_dir, instance, shell_menu};
 use crate::ui::taskbar::Taskbar;
 use crate::ui::window_bar::WindowBar;
 use crate::core::i18n::{self, t};
@@ -75,8 +75,9 @@ impl PathShiftApp {
         }
         let mut create_link = ui::create_link::CreateLinkState::default();
         create_link.set_default_kind(settings.get().default_kind);
-        if let Some(folder) = &folder {
-            create_link.drop_folder(folder);
+        create_link.remember_in(data_dir::file(batch::PENDING));
+        if let Some(folder) = folder {
+            create_link.add_folders(&[folder]);
         }
         let place = settings.get().window;
         // Al quitar la barra de Windows, winit olvida que se pidió maximizada.
@@ -139,8 +140,8 @@ impl PathShiftApp {
             Ok(j) => j.clone(),
             Err(e) => {
                 let msg = tr!(
-                    "\u{E4F8} No se pudo abrir el registro de operaciones ({e}). «Mover y enlazar» está desactivado por seguridad.",
-                    "\u{E4F8} Could not open the operations log ({e}). «Move and link» is disabled for safety."
+                    "\u{E4F8} No se pudo abrir el registro de operaciones ({e}). «Mover carpeta» está desactivado por seguridad.",
+                    "\u{E4F8} Could not open the operations log ({e}). «Move folder» is disabled for safety."
                 );
                 egui::TopBottomPanel::top("journal_error").frame(ui::theme::bar_frame()).show(ctx, |ui| {
                     ui.colored_label(red(), msg);
@@ -221,8 +222,8 @@ impl PathShiftApp {
 }
 
 impl PathShiftApp {
-    /// Arrastrar una carpeta desde el Explorador: mientras se arrastra, aviso
-    /// encima de todo; al soltarla, va a «Mover y enlazar» como carpeta a mover.
+    /// Arrastrar carpetas desde el Explorador: mientras se arrastran, aviso encima de todo;
+    /// al soltarlas se añaden a «Mover carpeta», o a «Solo enlazar» si es la página abierta.
     /// Con una operación en curso no se hace nada.
     fn folder_drop(&mut self, ctx: &egui::Context) {
         if self.busy() {
@@ -231,23 +232,44 @@ impl PathShiftApp {
         let (hovering, dropped) = ctx.input(|i| {
             (
                 !i.raw.hovered_files.is_empty(),
-                i.raw.dropped_files.iter().find_map(|f| f.path.clone()),
+                i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
             )
         });
-        if let Some(path) = dropped {
-            self.tab = Tab::Move;
-            self.create_link.drop_folder(&path);
+        let linking = self.tab == Tab::LinkOnly;
+        // Mientras se arrastra desde el Explorador, Windows no le cuenta a la ventana dónde va el ratón.
+        let at = (hovering || !dropped.is_empty()).then(|| mouse_in(ctx)).flatten();
+        let onto = at.filter(|_| self.tab == Tab::Move).and_then(|at| self.create_link.master_at(at));
+        if !dropped.is_empty() {
+            if linking {
+                self.create_link.link_folders(&dropped);
+            } else {
+                self.tab = Tab::Move;
+                self.create_link.drop_folders(&dropped, at.filter(|_| onto.is_some()));
+            }
         } else if hovering {
+            // Sin sucesos del ratón hay que mirar cada poco por dónde va.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             let screen = ctx.screen_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("folder_drop"),
             ));
             painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(190));
+            let into = onto.as_ref().map(|(_, name)| tr!("\u{E256} Suéltalas para meterlas en «{name}»", "\u{E256} Drop them to put them in «{name}»"));
+            if let Some((rect, _)) = &onto {
+                let c = ui::theme::colors();
+                painter.rect(*rect, ui::theme::RADIUS, c.accent.gamma_multiply(0.35), egui::Stroke::new(2.0_f32, c.accent_hover));
+            }
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                t("\u{E256} Suelta la carpeta para moverla", "\u{E256} Drop the folder to move it"),
+                if let Some(into) = &into {
+                    into
+                } else if linking {
+                    t("\u{E256} Suelta aquí las carpetas que quieres enlazar", "\u{E256} Drop here the folders you want to link")
+                } else {
+                    t("\u{E256} Suelta aquí las carpetas que quieres mover", "\u{E256} Drop here the folders you want to move")
+                },
                 egui::FontId::proportional(26.0),
                 egui::Color32::WHITE,
             );
@@ -278,6 +300,19 @@ impl PathShiftApp {
             ui.add_space(4.0);
         });
     }
+}
+
+/// Dónde está el ratón dentro de la ventana, preguntado a Windows.
+fn mouse_in(ctx: &egui::Context) -> Option<egui::Pos2> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: Windows escribe el punto en `p`, que vive toda la llamada.
+    if unsafe { GetCursorPos(&raw mut p) } == 0 {
+        return None;
+    }
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    let scale = ctx.pixels_per_point();
+    Some((egui::pos2(p.x as f32 / scale, p.y as f32 / scale) - window.min).to_pos2())
 }
 
 fn start_revert(
@@ -355,8 +390,8 @@ impl PathShiftApp {
         let mut interface = self.settings.get().interface.clone();
         let mut lists = self.settings.shortcuts();
         // Solo mientras se ve de qué movimiento se habla.
-        let forecast = self.create_link.forecast().filter(|_| self.tab == Tab::Move);
-        let out = self.dock.float(ctx, &items, at(self.tab), &mut interface, &mut lists, forecast);
+        let forecast = if self.tab == Tab::Move { self.create_link.forecast() } else { Vec::new() };
+        let out = self.dock.float(ctx, &items, at(self.tab), &mut interface, &mut lists, &forecast);
         self.settings.set_dock(interface, lists, out.save);
         if let Some(n) = out.page {
             self.tab = tabs[n];
@@ -387,6 +422,7 @@ impl PathShiftApp {
         let Some(request) = self.settings.take_data_request() else { return };
         if self.settings.change_data(request) {
             self.journal = open_journal();
+            self.create_link.remember_in(data_dir::file(batch::PENDING));
             self.manager = ui::manager::ManagerState::default();
             if let Ok(j) = &self.journal {
                 self.manager.refresh(j);
@@ -430,7 +466,7 @@ impl PathShiftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if let Some(folder) = folder.filter(|_| !self.busy()) {
                 self.tab = Tab::Move;
-                self.create_link.drop_folder(&folder);
+                self.create_link.add_folders(&[folder]);
             }
         }
     }
@@ -542,7 +578,7 @@ impl PathShiftApp {
                 Tab::Move => ui::theme::centered(ui, |ui| {
                     see_links = ui::create_link::show_move(ui, &mut self.create_link, journal, &cfg, self.dock.disks.list());
                 }),
-                Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link)),
+                Tab::LinkOnly => ui::theme::centered(ui, |ui| ui::create_link::show_link_only(ui, &mut self.create_link, &cfg, self.dock.disks.list())),
                 Tab::Links => ui::theme::centered(ui, |ui| {
                     ui::theme::middle(ui, "links", |ui| ui::manager::show(ui, &mut self.manager, journal, &cfg, &mut order))
                 }),

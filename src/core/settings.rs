@@ -76,7 +76,7 @@ pub struct Settings {
     /// (rutas prohibidas, journal, rollback, Papelera) siguen activas.
     #[serde(default)]
     pub expert: bool,
-    /// Modo experto: «Mover y enlazar» sin pulsar «Simular» antes (el motor
+    /// Modo experto: «Mover carpeta» sin esperar a la revisión (el motor
     /// repite las comprobaciones igualmente).
     #[serde(default)]
     pub one_click: bool,

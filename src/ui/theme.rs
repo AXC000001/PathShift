@@ -387,6 +387,23 @@ pub fn suggested(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(text.into()).fill(colors().selected).stroke(Stroke::new(1.0_f32, colors().accent))
 }
 
+/// Cuánto tarda en abrirse o cerrarse algo.
+pub const OPENING: f32 = 0.18;
+
+/// Pasa de 0.0 a 1.0 en `seconds` cuando `on`. Al instante si en Windows se quitaron las
+/// animaciones (Accesibilidad > Efectos visuales).
+pub fn ease(ui: &egui::Ui, id: egui::Id, on: bool, seconds: f32) -> f32 {
+    static MOTION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let motion = *MOTION.get_or_init(|| {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+        let mut on: i32 = 1;
+        // SAFETY: Windows escribe un BOOL (32 bits) en `on`, que vive toda la llamada.
+        let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+        read == 0 || on != 0
+    });
+    ui.ctx().animate_bool_with_time(id, on, if motion { seconds } else { 0.0 })
+}
+
 /// Fila con icono a la izquierda, textos en medio y `right` al final.
 pub fn row(
     ui: &mut egui::Ui,
@@ -401,11 +418,16 @@ pub fn row(
     row_with(ui, id, left, right, texts);
 }
 
-/// Fila que se abre al pulsar en cualquier parte de ella (menos en sus botones). Devuelve si se pulsó.
+/// Aire a los lados de una fila que se abre: su fondo llega más allá de lo que lleva dentro.
+const FOLD_PAD: f32 = 10.0;
+
+/// Fila que se abre al pulsar en cualquier parte de ella (menos en sus botones): cambia de tono
+/// bajo el ratón y destella al pulsarla. `open`: `None` si ahora no se puede abrir. Devuelve si
+/// se pulsó; lo que sale debajo, con `unfold`.
 pub fn fold_row(
     ui: &mut egui::Ui,
-    id: u64,
-    open: bool,
+    id: impl std::hash::Hash,
+    open: Option<bool>,
     name: &str,
     icon: (Color32, &str),
     right: impl FnOnce(&mut egui::Ui),
@@ -415,23 +437,73 @@ pub fn fold_row(
     let key = ui.id().with(("fold", id));
     let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(CONTROL_H);
     let area = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height)).expand2(Vec2::new(0.0, 7.0));
-    let resp = ui.interact(area, key, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, name));
-    if resp.has_focus() {
-        ui.painter().rect_stroke(area.shrink(1.0), Rounding::same(RADIUS), Stroke::new(1.0_f32, colors().accent));
+    let mut pressed = false;
+    if let Some(open) = open {
+        let resp = ui.interact(area, key, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, ui.is_enabled(), open, name));
+        fold_back(ui, area, &resp, open);
+        pressed = resp.clicked();
     }
-    let drawn = ui.scope(|ui| {
+    let drawn = egui::Frame::none().inner_margin(egui::Margin::symmetric(FOLD_PAD, 0.0)).show(ui, |ui| {
         // Un texto que se puede seleccionar se quedaría con el clic.
         ui.style_mut().interaction.selectable_labels = false;
-        let caret = if open { egui_phosphor::regular::CARET_UP } else { egui_phosphor::regular::CARET_DOWN };
-        let color = if open || resp.hovered() { colors().text } else { colors().text_weak };
-        row(ui, id, icon, |ui| {
-            ui.label(RichText::new(caret).size(ICON).color(color));
+        row(ui, key, icon, |ui| {
+            if let Some(open) = open {
+                let caret = if open { egui_phosphor::regular::CARET_UP } else { egui_phosphor::regular::CARET_DOWN };
+                let color = if open || ui.rect_contains_pointer(area) { colors().text } else { colors().text_weak };
+                ui.label(RichText::new(caret).size(ICON).color(color));
+                ui.add_space(4.0);
+            }
             right(ui);
         }, texts);
     });
     ui.data_mut(|d| d.insert_temp(key, drawn.response.rect.height()));
-    resp.clicked()
+    pressed
+}
+
+/// Fondo de `fold_row`.
+fn fold_back(ui: &egui::Ui, area: egui::Rect, resp: &egui::Response, open: bool) {
+    const FLASH: f32 = 0.3;
+    let c = colors();
+    let lit = ease(ui, resp.id.with("lit"), open || resp.has_focus() || (ui.is_enabled() && ui.rect_contains_pointer(area)), 0.12);
+    let mut flash = ease(ui, resp.id.with("flash"), false, FLASH);
+    if resp.clicked() {
+        flash = ui.ctx().animate_bool_with_time(resp.id.with("flash"), true, 0.0);
+    }
+    if lit > 0.0 || flash > 0.0 {
+        ui.painter().rect_filled(area, Rounding::same(RADIUS), mix(c.control_hover, c.accent, 0.55 * flash).gamma_multiply(lit.max(flash)));
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(area.shrink(1.0), Rounding::same(RADIUS), Stroke::new(1.0_f32, c.accent));
+    }
+}
+
+/// Lo que sale debajo de una fila, abriéndose o cerrándose poco a poco. `None`: cerrada del todo.
+pub fn unfold<R>(ui: &mut egui::Ui, id: impl std::hash::Hash, open: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    let id = ui.id().with(("unfold", id));
+    let part = ease(ui, id, open, OPENING);
+    if part <= 0.0 {
+        return None;
+    }
+    let known = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let all = ui.available_rect_before_wrap();
+    let seen = all.with_max_y(all.top() + known * part);
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(all));
+    inner.set_clip_rect(ui.clip_rect().intersect(seen.expand2(Vec2::new(1.0, 0.0))));
+    let out = add(&mut inner);
+    let height = inner.min_rect().height();
+    ui.data_mut(|d| d.insert_temp(id, height));
+    // El hueco que se deja tras cada cosa también crece poco a poco.
+    let gap = ui.spacing().item_spacing.y * (1.0 - part);
+    ui.allocate_space(Vec2::new(all.width(), (height * part - gap).max(0.0)));
+    if part < 1.0 {
+        ui.ctx().request_repaint();
+        // Que lo que se abre no se quede por debajo de lo que se ve.
+        if open {
+            ui.scroll_to_rect(seen, None);
+        }
+    }
+    Some(out)
 }
 
 /// Como `row`, con cualquier cosa a la izquierda. `right` se dibuja de derecha a
@@ -778,7 +850,7 @@ pub fn form(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Barrita de desplazamiento delgada, que no ocupa sitio.
-fn thin_bar() -> egui::style::ScrollStyle {
+pub fn thin_bar() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
         bar_width: 5.0,
         floating_width: 4.0,

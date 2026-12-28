@@ -4,17 +4,19 @@ use eframe::egui;
 
 use super::move_link::{self, MoveState};
 use super::guide::{self, Now};
-use super::move_visual::{self, Trip};
+use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
+use super::move_visual::{self, name_of, Head, Trip};
 use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
 use super::{theme, green, red, yellow};
 use egui_phosphor::regular as icon;
 use crate::app::SharedJournal;
-use crate::core::preflight::SpaceForecast;
+use crate::core::batch::{self, Item};
+use crate::core::preflight::{self, SpaceForecast};
 use crate::core::settings::{Settings, Shortcut};
 use crate::core::volume::Disk;
 use crate::core::i18n::t;
-use crate::core::{self, detector, LinkKind};
+use crate::core::{self, count, detector, LinkKind};
 use crate::tr;
 
 #[derive(Default)]
@@ -43,15 +45,34 @@ impl CreateLinkState {
         self.link_only.failed = None;
     }
 
-    /// Carpeta soltada sobre la ventana: pasa a ser la carpeta a mover.
-    pub fn drop_folder(&mut self, path: &Path) {
-        if !self.is_busy() {
-            self.move_state.drop_source(path);
-        }
+    /// Carpetas soltadas sobre la ventana o llegadas del Explorador: se añaden a lo que se
+    /// va a mover.
+    pub fn add_folders(&mut self, paths: &[PathBuf]) {
+        self.move_state.add_sources(paths);
     }
 
-    /// Lo que cambiará el espacio de los discos, según la última simulación.
-    pub fn forecast(&self) -> Option<&SpaceForecast> {
+    /// Carpetas soltadas en «Mover», y en qué punto si es encima de una carpeta maestra.
+    pub fn drop_folders(&mut self, paths: &[PathBuf], at: Option<eframe::egui::Pos2>) {
+        self.move_state.drop_sources(paths, at);
+    }
+
+    /// La carpeta maestra que se ve en ese punto de «Mover».
+    pub fn master_at(&self, at: eframe::egui::Pos2) -> Option<(eframe::egui::Rect, String)> {
+        self.move_state.master_at(at)
+    }
+
+    /// Carpetas soltadas en «Solo enlazar»: se añaden a las que tendrán enlace.
+    pub fn link_folders(&mut self, paths: &[PathBuf]) {
+        self.link_only.add_targets(paths);
+    }
+
+    /// Dónde apuntar lo que falta por mover (y recuperar lo que quedó de la última vez).
+    pub fn remember_in(&mut self, file: Option<PathBuf>) {
+        self.move_state.remember_in(file);
+    }
+
+    /// Lo que cambiará el espacio de los discos, según la última revisión.
+    pub fn forecast(&self) -> Vec<SpaceForecast> {
         self.move_state.forecast()
     }
 
@@ -76,16 +97,18 @@ impl CreateLinkState {
 /// Página «Mover carpeta». `true`: se pidió ver «Mis enlaces».
 pub fn show_move(ui: &mut egui::Ui, st: &mut CreateLinkState, journal: Option<&SharedJournal>, cfg: &Settings, disks: &[Disk]) -> bool {
     theme::middle(ui, "move", |ui| {
-        theme::header(ui, t("Mover una carpeta", "Move a folder"), "", |_| {});
+        let title = if st.move_state.many() { t("Mover carpetas", "Move folders") } else { t("Mover una carpeta", "Move a folder") };
+        theme::header(ui, title, "", |_| {});
         move_link::show(ui, &mut st.move_state, journal, cfg, disks)
     })
 }
 
 /// Página «Solo enlazar».
-pub fn show_link_only(ui: &mut egui::Ui, st: &mut CreateLinkState) {
+pub fn show_link_only(ui: &mut egui::Ui, st: &mut CreateLinkState, cfg: &Settings, disks: &[Disk]) {
     theme::middle(ui, "link", |ui| {
-        theme::header(ui, t("Solo enlazar", "Link only"), "", |_| {});
-        link_only(ui, &mut st.link_only);
+        let title = if st.link_only.many() { t("Enlazar carpetas", "Link folders") } else { t("Enlazar una carpeta", "Link a folder") };
+        theme::header(ui, title, "", |_| {});
+        link_only(ui, &mut st.link_only, cfg, disks);
     });
 }
 
@@ -154,6 +177,15 @@ static LAST_PICKED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(No
 /// escrito en el campo → la última elegida en esta sesión → lo que recuerde
 /// Windows (la última carpeta usada en este diálogo). La app no supone nada.
 pub(super) fn pick_folder(title: &str, near: &str) -> Option<PathBuf> {
+    pick(title, near, |dialog| Some(vec![dialog.pick_folder()?])).pop()
+}
+
+/// Como `pick_folder`, y se pueden marcar varias.
+pub(super) fn pick_folders(title: &str, near: &str) -> Vec<PathBuf> {
+    pick(title, near, rfd::FileDialog::pick_folders)
+}
+
+fn pick(title: &str, near: &str, ask: impl FnOnce(rfd::FileDialog) -> Option<Vec<PathBuf>>) -> Vec<PathBuf> {
     let last = LAST_PICKED.lock().ok().and_then(|g| g.clone());
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(dir) = start_dir(near, last) {
@@ -163,11 +195,11 @@ pub(super) fn pick_folder(title: &str, near: &str) -> Option<PathBuf> {
     if let Some(owner) = Owner::current() {
         dialog = dialog.set_parent(&owner);
     }
-    let picked = dialog.pick_folder()?;
-    if let Ok(mut g) = LAST_PICKED.lock() {
-        *g = Some(picked.clone());
+    let picked = ask(dialog).unwrap_or_default();
+    if let (Some(first), Ok(mut g)) = (picked.first(), LAST_PICKED.lock()) {
+        *g = Some(first.clone());
     }
-    Some(picked)
+    picked
 }
 
 /// La ventana de PathShift, como dueña de un diálogo.
@@ -224,6 +256,30 @@ mod tests {
         assert_eq!(start_dir("x", None), None);
         assert_eq!(start_dir("", Some(PathBuf::from(r"Z:\ya\no\existe"))), None);
     }
+
+    #[test]
+    fn several_folders_get_their_links_in_one_place() {
+        let tmp = crate::core::safe_fs::test_util::TempDir::new();
+        let dirs = [r"a\Fotos", r"b\Fotos", "Musica"].map(|n| tmp.path().join(n));
+        dirs.iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let mut st = LinkOnlyState::default();
+        st.add_targets(&dirs[..1]);
+        assert!(!st.many() && st.target_path == dirs[0].display().to_string());
+        let place = tmp.path().join("Accesos");
+        st.link_in(&place);
+        st.add_targets(&dirs);
+        assert_eq!((st.list.len(), &st.place), (3, &place.display().to_string()));
+        assert_eq!(st.aims(), ["Fotos a", "Fotos b", "Musica"].map(|n| place.join(n)));
+        // Al quitar hasta dejar una, vuelve la página de siempre con su enlace.
+        st.list.truncate(1);
+        st.settle();
+        assert!(!st.many());
+        assert_eq!(st.link_path, place.join("Fotos").display().to_string());
+        // Sin decir dónde no hay nada que crear.
+        let mut st = LinkOnlyState::default();
+        st.add_targets(&dirs);
+        assert!(st.aims().is_empty());
+    }
 }
 
 /// Aviso si se eligió Symlink pero este proceso no puede crearlos.
@@ -253,17 +309,93 @@ struct LinkOnlyState {
     failed: Option<(String, [String; 2])>,
     /// Último enlace creado: su ruta "ya existe", pero no hay que avisar por eso.
     created_link: Option<PathBuf>,
+    /// Con dos carpetas o más: la lista y dónde se crean los enlaces.
+    list: Vec<Item>,
+    place: String,
+    list_ui: ListUi,
+    aims: Aims,
+    /// Cómo acabó cada una de la lista (vacío: todavía nada).
+    ends: Vec<Result<(), String>>,
 }
 
 impl LinkOnlyState {
+    fn many(&self) -> bool {
+        !self.list.is_empty()
+    }
+
+    /// Añade carpetas reales. Con dos o más se forma la lista.
+    fn add_targets(&mut self, paths: &[PathBuf]) {
+        if self.just_created() || !self.ends.is_empty() {
+            *self = Self { kind: self.kind, ..Default::default() };
+        }
+        self.failed = None;
+        let many = self.many();
+        let mut all = std::mem::take(&mut self.list);
+        let typed = PathBuf::from(preflight::clean_path(&self.target_path));
+        for dir in std::iter::once(&typed).chain(paths).filter(|p| p.is_dir()) {
+            batch::add(&mut all, dir);
+        }
+        if all.len() < 2 {
+            if let Some(one) = all.first() {
+                self.target_path = one.source.display().to_string();
+            }
+            return;
+        }
+        if !many {
+            let link = Path::new(preflight::clean_path(&self.link_path));
+            self.place = link.parent().filter(|_| !self.target_path.trim().is_empty()).unwrap_or(link).display().to_string();
+        }
+        self.target_path.clear();
+        self.link_path.clear();
+        self.list = all;
+    }
+
+    /// Si en la lista solo queda una, vuelve la página de una carpeta.
+    fn settle(&mut self) {
+        if self.list.len() > 1 {
+            return;
+        }
+        if let Some(one) = self.list.first() {
+            self.target_path = one.source.display().to_string();
+            let root = one.folder.clone().unwrap_or_else(|| preflight::clean_path(&self.place).into());
+            if !root.as_os_str().is_empty() {
+                self.link_path = batch::targets(&self.list, &root)[0].display().to_string();
+            }
+        }
+        self.list.clear();
+        self.place.clear();
+    }
+
+    /// «+ Agregar» o un atajo: elige en el buscador de Windows, donde se pueden marcar varias.
+    fn pick_more(&mut self, near: &str) {
+        let picked = pick_folders(t("Carpetas reales (puedes marcar varias)", "Real folders (you can select several)"), near);
+        if !picked.is_empty() {
+            self.add_targets(&picked);
+        }
+    }
+
+    /// Dónde irá el enlace de cada una. Vacío si falta decirlo.
+    fn aims(&mut self) -> Vec<PathBuf> {
+        let place = preflight::clean_path(&self.place);
+        if place.is_empty() && self.list.iter().any(|i| i.folder.is_none()) {
+            return Vec::new();
+        }
+        self.aims.update(&self.list, place).to_vec()
+    }
+
     /// Elige la carpeta padre del enlace y le añade el nombre de la carpeta real.
     fn pick_link(&mut self) {
-        if let Some(parent) = pick_folder(t("Carpeta donde se creará el enlace", "Folder where the link will be created"), &self.link_path) {
+        let near = if self.many() { &self.place } else { &self.link_path };
+        if let Some(parent) = pick_folder(t("Carpeta donde se creará el enlace", "Folder where the link will be created"), near) {
             self.link_in(&parent);
         }
     }
 
     fn link_in(&mut self, parent: &Path) {
+        if self.many() {
+            self.place = parent.display().to_string();
+            return;
+        }
         let name = Path::new(self.target_path.trim())
             .file_name()
             .map(PathBuf::from)
@@ -271,19 +403,25 @@ impl LinkOnlyState {
         self.link_path = parent.join(name).display().to_string();
     }
 
-    /// `near`: dónde se abre «Examinar».
-    fn pick_target(&mut self, near: &str) {
-        if let Some(p) = pick_folder(t("Carpeta real (existente)", "Real folder (existing)"), near) {
-            self.target_path = p.display().to_string();
+    /// «Examinar»: cambia la carpeta en vez de añadir.
+    fn pick_target(&mut self) {
+        let picked = pick_folders(t("Carpeta real (puedes marcar varias)", "Real folder (you can select several)"), &self.target_path);
+        match &picked[..] {
+            [] => {}
+            [one] => self.target_path = one.display().to_string(),
+            _ => {
+                self.target_path.clear();
+                self.add_targets(&picked);
+            }
         }
     }
 
-    /// «Desde» dice dónde poner el enlace; en «Hacia» se elige la carpeta real.
+    /// «Desde» dice dónde poner el enlace; en «Hacia» se eligen carpetas reales.
     fn use_shortcut(&mut self, side: Side, path: &Path) {
         self.failed = None;
         match side {
             Side::From => self.link_in(path),
-            Side::To => self.pick_target(&path.display().to_string()),
+            Side::To => self.pick_more(&path.display().to_string()),
         }
     }
 
@@ -312,16 +450,138 @@ impl LinkOnlyState {
 #[derive(Clone, Copy)]
 enum LinkAction {
     Create,
+    /// Con las que no se pudieron.
+    Retry,
     Again,
 }
 
-fn link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
+fn link_only(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, disks: &[Disk]) {
+    if st.many() {
+        return link_many(ui, st, cfg, disks);
+    }
     let (_, action) = guide::show(ui, st, link_only_boxes, |st, ()| link_only_now(st), |ui, st, ()| link_only_body(ui, st));
     match action {
         Some(LinkAction::Create) => create(st),
         Some(LinkAction::Again) => *st = LinkOnlyState { kind: st.kind, ..Default::default() },
+        Some(LinkAction::Retry) | None => {}
+    }
+}
+
+/// La página con una lista: dónde se crean los enlaces > a qué carpetas llevan.
+fn link_many(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, disks: &[Disk]) {
+    let (links, action) = guide::show(ui, st, |ui, st| link_many_boxes(ui, st, cfg, disks), |st, links| link_many_now(st, links), |ui, st, links| link_many_body(ui, st, links));
+    match action {
+        Some(LinkAction::Create) => {
+            let make = |(item, link): (&Item, &PathBuf)| core::create_link(st.kind, link, &item.source).map_err(|e| e.to_string());
+            st.ends = st.list.iter().zip(&links).map(make).collect();
+        }
+        Some(LinkAction::Again) => *st = LinkOnlyState { kind: st.kind, ..Default::default() },
+        Some(LinkAction::Retry) => {
+            let ends = std::mem::take(&mut st.ends);
+            let mut failed = ends.iter().map(Result::is_err);
+            st.list.retain(|_| failed.next().unwrap_or(true));
+            st.settle();
+        }
         None => {}
     }
+}
+
+fn link_many_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, disks: &[Disk]) -> Vec<PathBuf> {
+    let place = PathBuf::from(preflight::clean_path(&st.place));
+    let aims = st.aims();
+    let mark = |n: usize| match st.ends.get(n) {
+        Some(Ok(())) => Mark::Done(t("Enlace creado", "Link created")),
+        Some(Err(why)) => Mark::Failed(why.clone()),
+        None => Mark::Ready,
+    };
+    let rows: Vec<Row> = (0..st.list.len()).map(|n| Row { size: None, mark: mark(n) }).collect();
+    let finished = !st.ends.is_empty();
+    let trip = if finished && st.ends.iter().all(Result::is_ok) { Trip::Done } else { Trip::Idle };
+    let places = Places { shortcuts: &cfg.shortcuts_from, disks, grid: cfg.interface.shortcuts_grid, common: &place, space: false, known: None };
+    let (mut browse, mut add) = (false, false);
+    let (list, list_ui, typed) = (&mut st.list, &mut st.list_ui, &mut st.place);
+    let (top, bottom) = move_visual::pair(
+        ui,
+        trip,
+        |ui| {
+            let detail = t("Cada uno con el nombre de su carpeta", "Each with the name of its folder");
+            Head { role: t("Los enlaces estarán en", "The links will be in"), side: "", glyph: icon::LINK, name: name_of(&place), empty: t("Elige dónde", "Choose where"), detail, add: false }.show(ui);
+            browse = ui.add_enabled_ui(!finished, |ui| move_visual::path_field(ui, typed, r"C:\Users\X\Juegos")).inner;
+        },
+        |ui| {
+            let name = Some(count(list.len() as u64, t("carpeta", "folder"), t("carpetas", "folders")));
+            let detail = t("Se quedan en su sitio", "They stay where they are");
+            add = Head { role: t("Apuntan a", "Point to"), side: "", glyph: icon::FOLDERS, name, empty: "", detail, add: true }.show(ui);
+            folder_list::show(ui, list_ui, list, &aims, &rows, &places, !finished);
+        },
+    );
+    if browse {
+        st.pick_link();
+    }
+    if add {
+        let near = st.list.last().map_or_else(String::new, |i| i.source.display().to_string());
+        st.pick_more(&near);
+    }
+    for (rect, side) in [(top, Side::From), (bottom, Side::To)] {
+        if let Some(path) = drop_on(ui, rect, side) {
+            st.use_shortcut(side, &path);
+        }
+    }
+    st.settle();
+    ui.add_space(theme::GAP);
+    move_visual::kind_card(ui, &mut st.kind, |k| k == LinkKind::Symlink);
+    symlink_hint(ui, st.kind);
+    aims
+}
+
+/// «3 enlaces creados», «1 enlace nuevo»…
+fn links(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+}
+
+fn link_many_now(st: &LinkOnlyState, aims: &[PathBuf]) -> Now<LinkAction> {
+    let button = |text: &'static str, action, enabled| vec![guide::Button { text: text.into(), action, primary: true, enabled, tip: "" }];
+    let failed = st.ends.iter().filter(|e| e.is_err()).count();
+    if !st.ends.is_empty() {
+        let made = links(st.ends.len() - failed, t("enlace creado", "link created"), t("enlaces creados", "links created"));
+        if failed > 0 {
+            let short = (made, links(failed, t("sin crear", "not created"), t("sin crear", "not created")));
+            return Now { title: t("Terminó, con avisos", "Finished, with notices"), short, important: true, buttons: button(t("Seguir con las que faltan", "Continue with the rest"), LinkAction::Retry, true) };
+        }
+        let short = (made, t("No se movió ningún dato", "No data was moved").to_owned());
+        return Now { title: t("Listo", "Done"), short, important: false, buttons: button(t("Crear otros enlaces", "Create other links"), LinkAction::Again, true) };
+    }
+    let buttons = button(t("Crear enlaces", "Create links"), LinkAction::Create, !aims.is_empty());
+    let (title, short) = if aims.is_empty() {
+        (t("Qué sigue", "What is next"), (t("Elige dónde estarán los enlaces", "Choose where the links will be").to_owned(), String::new()))
+    } else {
+        (t("Así quedará", "How it will be"), (links(aims.len(), t("enlace nuevo", "new link"), t("enlaces nuevos", "new links")), t("No mueve nada", "Nothing is moved").to_owned()))
+    };
+    Now { title, short, important: false, buttons }
+}
+
+fn link_many_body(ui: &mut egui::Ui, st: &LinkOnlyState, aims: &[PathBuf]) {
+    let c = theme::colors();
+    let failed = st.ends.iter().filter(|e| e.is_err()).count();
+    let made = st.ends.len() - failed;
+    if made > 0 {
+        let text = links(made, t("enlace creado", "link created"), t("enlaces creados", "links created"));
+        guide::line(ui, (green(), icon::CHECK_CIRCLE), &text, t("No se movió ningún dato.", "No data was moved."));
+    }
+    if failed > 0 {
+        let text = links(failed, t("sin crear", "not created"), t("sin crear", "not created"));
+        guide::line(ui, (red(), icon::WARNING_CIRCLE), &text, t("En la lista dice por qué.", "The list says why."));
+    }
+    if !st.ends.is_empty() {
+        return;
+    }
+    if aims.is_empty() {
+        guide::line(ui, (c.accent_hover, icon::LINK), t("Elige dónde estarán los enlaces", "Choose where the links will be"), "");
+    } else {
+        let text = links(aims.len(), t("enlace nuevo", "new link"), t("enlaces nuevos", "new links"));
+        guide::line(ui, (c.accent_hover, icon::LINK), &text, t("Pulsa una carpeta para cambiar dónde va su enlace y su nombre.", "Press a folder to change where its link goes and its name."));
+    }
+    theme::help(ui, t("No mueve nada: solo crea accesos en otra ruta.", "Nothing is moved: it only creates ways in from another path."));
 }
 
 /// Dónde estará el enlace > a qué carpeta lleva.
@@ -333,13 +593,13 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         Some(parent) => tr!("Dentro de {}", "Inside {}", parent.display()),
         None => empty.to_owned(),
     };
-    let (mut pick_link, mut pick_target) = (false, false);
+    let (mut pick_link, mut pick_target, mut add) = (false, false, false);
     let (top, bottom) = move_visual::pair(
         ui,
         trip,
         |ui| {
             let detail = inside(&link, t("Una ruta que aún no exista", "A path that does not exist yet"));
-            move_visual::title(ui, (t("El enlace estará en", "The link will be at"), ""), icon::LINK, &link, t("Elige dónde", "Choose where"), &detail);
+            Head { role: t("El enlace estará en", "The link will be at"), side: "", glyph: icon::LINK, name: name_of(&link), empty: t("Elige dónde", "Choose where"), detail: &detail, add: false }.show(ui);
             pick_link = move_visual::path_field(ui, &mut st.link_path, r"C:\Users\X\Juegos\MiJuego");
             if taken {
                 link_path_hint(ui, &mut st.link_path);
@@ -347,7 +607,7 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         },
         |ui| {
             let detail = inside(&target, t("Una carpeta que ya tengas", "A folder you already have"));
-            move_visual::title(ui, (t("Apunta a", "Points to"), ""), icon::FOLDER, &target, t("Elige la carpeta", "Choose the folder"), &detail);
+            add = Head { role: t("Apunta a", "Points to"), side: "", glyph: icon::FOLDER, name: name_of(&target), empty: t("Elige la carpeta", "Choose the folder"), detail: &detail, add: true }.show(ui);
             pick_target = move_visual::path_field(ui, &mut st.target_path, r"D:\Juegos\MiJuego");
         },
     );
@@ -355,7 +615,10 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         st.pick_link();
     }
     if pick_target {
-        st.pick_target(&st.target_path.clone());
+        st.pick_target();
+    }
+    if add {
+        st.pick_more(&st.target_path.clone());
     }
     for (rect, side) in [(top, Side::From), (bottom, Side::To)] {
         if let Some(path) = drop_on(ui, rect, side) {
@@ -373,7 +636,7 @@ fn short_name(path: &str) -> String {
 }
 
 fn link_only_now(st: &LinkOnlyState) -> Now<LinkAction> {
-    let button = |text, action, enabled| vec![guide::Button { text, action, primary: true, enabled, tip: "" }];
+    let button = |text: &'static str, action, enabled| vec![guide::Button { text: text.into(), action, primary: true, enabled, tip: "" }];
     if st.just_created() {
         let short = (t("Enlace creado", "Link created").to_owned(), t("No se movió ningún dato", "No data was moved").to_owned());
         let buttons = button(t("Crear otro enlace", "Create another link"), LinkAction::Again, true);

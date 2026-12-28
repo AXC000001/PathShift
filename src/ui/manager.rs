@@ -12,6 +12,7 @@ use super::stepper::{self, Choice};
 use super::taskbar::Progress;
 use super::{theme, green, red, yellow};
 use crate::app::{lock, SharedJournal};
+use crate::core::batch::clean_name;
 use crate::core::health::{self, Health};
 use crate::core::journal::{Operation, Stage};
 use crate::core::preflight::{self, with_suffix, BACKUP_SUFFIX};
@@ -34,6 +35,8 @@ pub struct ManagerState {
     shown: Shown,
     /// La fila abierta (id de operación): solo una a la vez.
     open: Option<u64>,
+    /// El nombre que se está escribiendo para una carpeta maestra, y cuál es.
+    rename: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,13 +107,15 @@ enum Action {
     Repair,
     /// Apartar la carpeta que ocupó el sitio del enlace y volver a ponerlo.
     Relink,
+    /// Cambiar el nombre de la carpeta maestra, con los enlaces de todo lo que guarda.
+    Rename,
 }
 
 struct Confirm {
     action: Action,
     op: Operation,
     checked: bool,
-    /// Para `Repair`: nueva ruta de destino.
+    /// Para `Repair` y `Rename`: la ruta nueva.
     target: Option<PathBuf>,
 }
 
@@ -485,9 +490,9 @@ fn folder_name(op: &Operation) -> String {
 }
 
 /// Lo que sale debajo de una fila abierta: dónde está cada cosa y, con `actions`, qué se puede hacer.
-fn details(ui: &mut egui::Ui, op: &Operation, note: &str, just_opened: bool, actions: impl FnOnce(&mut egui::Ui)) {
+fn details(ui: &mut egui::Ui, op: &Operation, note: &str, actions: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(8.0);
-    let place = ui.scope(|ui| {
+    ui.scope(|ui| {
         theme::card(ui, None, |ui| {
             let aside = health::set_aside(&op.source);
             let aside = aside.iter().map(|p| (p, t("Apartada", "Set aside")));
@@ -502,9 +507,6 @@ fn details(ui: &mut egui::Ui, op: &Operation, note: &str, just_opened: bool, act
             }
         });
     });
-    if just_opened {
-        place.response.scroll_to_me(None);
-    }
 }
 
 /// «Enlace   C:\…   [Ver]». El botón solo si la ruta existe (si no, el Explorador abriría otra carpeta).
@@ -567,7 +569,7 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
     let pressed = theme::fold_row(
         ui,
         op.id,
-        open,
+        Some(open),
         &name,
         icon,
         |ui| {
@@ -624,8 +626,9 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
     if pressed {
         st.open = (!open).then_some(op.id);
     }
-    if st.open == Some(op.id) {
-        details(ui, op, &about(op, has_bak), pressed, |ui| {
+    let open = st.open == Some(op.id);
+    theme::unfold(ui, op.id, open, |ui| {
+        details(ui, op, &about(op, has_bak), |ui| {
             // La primera ya es el botón de la fila.
             for target in repairs.iter().skip(1) {
                 if action_line(ui, true, t("Reparar", "Repair"), &tr!("Apunta el enlace a {}", "Points the link to {}", target.display())) {
@@ -640,9 +643,33 @@ fn link_row(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, permanent: bool
             } else if op.stage == Stage::Done && action_line(ui, ok, t("Deshacer", "Undo"), &undo_text(op, ok)) {
                 st.confirm = Some(Confirm::new(Action::Undo, op));
             }
+            if let Some(master) = op.master().filter(|_| op.stage == Stage::Done) {
+                rename_line(ui, st, op, master);
+            }
         });
-    }
+    });
     forget
+}
+
+/// «Carpeta maestra  [Google]  [Renombrar]».
+fn rename_line(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, master: &Path) {
+    let now = master.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if st.rename.as_ref().is_none_or(|(which, _)| which != master) {
+        st.rename = Some((master.to_path_buf(), now.clone()));
+    }
+    let Some((_, text)) = &mut st.rename else { return };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(t("Carpeta maestra", "Master folder")).size(theme::SIZE_SMALL).color(theme::colors().text_weak));
+        let edit = egui::TextEdit::singleline(text).vertical_align(egui::Align::Center).margin(egui::vec2(10.0, 4.0));
+        if ui.add_sized([220.0_f32.min(ui.available_width() / 2.0), theme::CONTROL_H], edit).changed() {
+            *text = clean_name(text);
+        }
+        let name = text.trim().trim_end_matches('.').to_owned();
+        let tip = t("Cambia el nombre allí y rehace los enlaces de todo lo que guarda.", "Changes the name there and remakes the links of everything it holds.");
+        if ui.add_enabled(!name.is_empty() && name != now, egui::Button::new(t("Renombrar", "Rename"))).on_hover_text(tip).clicked() {
+            st.confirm = Some(Confirm { target: Some(master.with_file_name(name)), ..Confirm::new(Action::Rename, op) });
+        }
+    });
 }
 
 /// Qué pasa al deshacer, dicho antes de pulsar.
@@ -715,7 +742,7 @@ fn show_history(ui: &mut egui::Ui, opened: &mut Option<u64>, history: &[Operatio
                 let pressed = theme::fold_row(
                     ui,
                     op.id,
-                    open,
+                    Some(open),
                     &name,
                     (theme::colors().text_weak, icon),
                     |_| {},
@@ -732,14 +759,14 @@ fn show_history(ui: &mut egui::Ui, opened: &mut Option<u64>, history: &[Operatio
                 if pressed {
                     *opened = (!open).then_some(op.id);
                 }
-                if *opened == Some(op.id) {
-                    details(ui, op, "", pressed, |ui| {
+                theme::unfold(ui, op.id, *opened == Some(op.id), |ui| {
+                    details(ui, op, "", |ui| {
                         let what = t("Solo lo quita de esta lista. No toca tus archivos.", "It only removes it from this list. Your files are not touched.");
                         if finished.contains(&op.id) && action_line(ui, true, t("Quitar del historial", "Remove from history"), what) {
                             forget = Some(Forget::One(op.id));
                         }
                     });
-                }
+                });
                 theme::divider(ui);
             }
             if !finished.is_empty()
@@ -861,6 +888,11 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
             t("Cerré la aplicación que usa esta carpeta", "I closed the application that uses this folder"),
             t("Reparar", "Repair"),
         ),
+        Action::Rename => (
+            t("¿Renombrar la carpeta maestra?", "Rename the master folder?"),
+            t("Cerré las aplicaciones que usan lo que hay dentro", "I closed the applications that use what is inside"),
+            t("Renombrar", "Rename"),
+        ),
     };
     let (mut start, mut cancel) = (false, false);
 
@@ -935,6 +967,14 @@ fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &SharedJo
                         target.display()
                     ));
                     ui.label(t("No se mueve ni se borra ningún dato: solo cambia el enlace.", "No data is moved or deleted: only the link changes."));
+                }
+                Action::Rename => {
+                    let (old, new) = (op.master().unwrap_or(&op.dest), c.target.as_deref().unwrap_or(Path::new("?")));
+                    ui.label(tr!("{} pasará a ser {}.", "{} will become {}.", old.display(), new.display()));
+                    ui.label(t(
+                        "Se rehacen los enlaces de todo lo que guarda. Tus datos no se copian ni se borran, y si algo falla queda como estaba.",
+                        "The links of everything it holds are remade. Your data is not copied or deleted, and if something fails it stays as it was.",
+                    ));
                 }
                 Action::Relink => {
                     ui.label(tr!(
@@ -1011,6 +1051,16 @@ fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm, permanent
                     t("\u{E184} Sobrantes enviados a la Papelera.", "\u{E184} Leftovers sent to the Recycle Bin.").to_owned()
                 }
             }),
+            Action::Rename => {
+                let name = target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let old = op.master().unwrap_or(&op.dest);
+                health::rename_master(&mut j, old, &name).map(|links| {
+                    tr!(
+                        "\u{E184} Ahora se llama «{name}». {} al día.", "\u{E184} It is now called «{name}». {} up to date.",
+                        count(links as u64, t("enlace", "link"), t("enlaces", "links"))
+                    )
+                })
+            }
             Action::Relink => health::relink_replaced(&mut j, op.id).map(|aside| {
                 tr!(
                     "\u{E184} Enlace reparado. La carpeta nueva quedó en {}: cuando veas que todo va bien, puedes borrarla.",
@@ -1074,6 +1124,7 @@ fn show_progress(ui: &mut egui::Ui, job: &Job) {
             ui.label(match job.action {
                 Action::Undo => t("Terminando de deshacer…", "Finishing the undo…"),
                 Action::Repair | Action::Relink => t("Reparando el enlace…", "Repairing the link…"),
+                Action::Rename => t("Renombrando…", "Renaming…"),
                 _ if job.permanent => t("Borrando…", "Deleting…"),
                 _ => t("Enviando a la Papelera…", "Sending to the Recycle Bin…"),
             });
@@ -1102,6 +1153,7 @@ mod tests {
             space_released: false,
             dest_volume: None,
             registered: false,
+            in_master: false,
         }
     }
 
@@ -1211,7 +1263,8 @@ mod tests {
             texts.collect::<Vec<_>>()
         };
         let press = |st: &mut ManagerState, text: &str| {
-            frame(st, vec![]);
+            // Lo que se abre o se cierra termina de moverse.
+            (0..20).for_each(|_| _ = frame(st, vec![]));
             let texts = frame(st, vec![]);
             let at = texts.iter().find(|(seen, _)| seen == text).unwrap_or_else(|| panic!("no sale «{text}»: {texts:?}")).1;
             let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -1230,6 +1283,16 @@ mod tests {
         press(&mut st, "1.0 GB");
         assert!(st.open.is_some(), "se abre desde cualquier parte");
         press(&mut st, "Deshacer");
-        assert!(st.confirm.is_some_and(|c| c.action == Action::Undo), "y antes de deshacer pregunta");
+        assert!(st.confirm.take().is_some_and(|c| c.action == Action::Undo), "y antes de deshacer pregunta");
+        // Solo lo guardado en una carpeta maestra ofrece renombrarla.
+        assert!(!frame(&mut st, vec![]).iter().any(|(s, _)| s == "Renombrar"));
+        let mastered = |o: &Operation| Operation { in_master: true, ..o.clone() };
+        let ops: Vec<_> = lock(&journal).ops().iter().map(mastered).collect();
+        lock(&journal).put_all(&ops).unwrap();
+        frame(&mut st, vec![]);
+        st.rename.as_mut().unwrap().1 = "Otro".into();
+        press(&mut st, "Renombrar");
+        let c = st.confirm.unwrap();
+        assert!(c.action == Action::Rename && c.target.unwrap() == tmp.path().with_file_name("Otro"));
     }
 }

@@ -5,19 +5,23 @@ mod app;
 mod core;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use crate::core::elevate;
 use crate::core::instance::{self, Instance};
 use crate::core::settings::{Settings, WindowPlace};
 
 fn main() -> eframe::Result {
     // Carpeta que llega del clic derecho del Explorador.
     let folder = std::env::args_os().nth(1).map(PathBuf::from);
+    // O se abre como administrador para seguir con lo de la otra ventana, que se está cerrando.
+    let take_over = folder.as_deref() == Some(Path::new(elevate::TAKE_OVER));
+    let folder = folder.filter(|_| !take_over);
     let data_dir = instance::data_dir();
     // Se conserva hasta cerrar: mientras exista, no se abre otra ventana.
-    let _lock = match data_dir.as_deref().map(instance::acquire) {
+    let _lock = match data_dir.as_deref().map(if take_over { instance::take_over } else { instance::acquire }) {
         Some(Instance::AlreadyOpen) => {
             if let Some(dir) = &data_dir {
                 // SAFETY: sin punteros; deja que la ventana abierta se ponga delante.

@@ -67,7 +67,7 @@ impl Toggle {
             Toggle::OneClick => (
                 "\u{E2DE}",
                 t("Mover en un clic", "Move in one click"),
-                t("Sin pulsar «Simular» antes. Se comprueba todo igual", "Without pressing «Simulate» first. Everything is still checked"),
+                t("Sin esperar a la revisión. Se comprueba todo igual", "Without waiting for the check. Everything is still checked"),
             ),
             Toggle::ProgramDirs => (
                 "\u{E256}",
@@ -100,9 +100,9 @@ impl Toggle {
             Toggle::OneClick => (
                 t("¿Mover en un clic?", "Move in one click?"),
                 t(
-                    "«Mover y enlazar» comprueba todo y mueve de una vez. Si algo está mal, no se toca nada. \
+                    "«Mover carpeta» comprueba todo y mueve de una vez. Si algo está mal, no se toca nada. \
                      Lo que pierdes es ver el plan antes.",
-                    "«Move and link» checks everything and moves in one go. If something is wrong, nothing is touched. \
+                    "«Move folder» checks everything and moves in one go. If something is wrong, nothing is touched. \
                      What you lose is seeing the plan first.",
                 ),
             ),
@@ -973,7 +973,7 @@ fn warning_panel(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
         if expert {
             ui.columns(2, |cols| {
                 fact_box(&mut cols[0], t("Ya no preguntará al", "It will no longer ask when you"), yellow(), icon::BELL_SLASH, &[
-                    t("Mover y enlazar", "Move and link"),
+                    t("Mover carpetas", "Move folders"),
                     t("Liberar espacio", "Free space"),
                     t("Deshacer o reparar", "Undo or repair"),
                     t("Descartar sobrantes", "Discard leftovers"),

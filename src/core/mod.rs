@@ -1,7 +1,9 @@
+pub mod batch;
 pub mod busy;
 pub mod copier;
 pub mod data_dir;
 pub mod detector;
+pub mod elevate;
 pub mod health;
 pub mod i18n;
 pub mod instance;
@@ -9,6 +11,7 @@ pub mod interface;
 pub mod journal;
 pub mod mover;
 pub mod preflight;
+pub mod program;
 pub mod safe_fs;
 pub mod scan;
 pub mod settings;

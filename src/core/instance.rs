@@ -7,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const LOCK: &str = "pathshift.lock";
 const REQUEST: &str = "open-request.json";
@@ -36,6 +37,17 @@ pub fn acquire(dir: &Path) -> Instance {
         }
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Instance::AlreadyOpen,
         Err(_) => Instance::First(None),
+    }
+}
+
+/// Como `acquire`, pero espera a que se cierre la otra (al abrirse como administrador).
+pub fn take_over(dir: &Path) -> Instance {
+    let limit = Instant::now() + Duration::from_secs(15);
+    loop {
+        match acquire(dir) {
+            Instance::AlreadyOpen if Instant::now() < limit => std::thread::sleep(Duration::from_millis(100)),
+            other => return other,
+        }
     }
 }
 
@@ -73,6 +85,18 @@ mod tests {
         assert!(matches!(acquire(tmp.path()), Instance::AlreadyOpen));
         drop(first);
         assert!(matches!(acquire(tmp.path()), Instance::First(Some(_))));
+    }
+
+    #[test]
+    fn taking_over_waits_for_the_other_window() {
+        let tmp = TempDir::new();
+        let first = acquire(tmp.path());
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        assert!(matches!(take_over(tmp.path()), Instance::First(Some(_))));
+        other.join().unwrap();
     }
 
     #[test]

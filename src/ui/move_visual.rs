@@ -27,7 +27,7 @@ pub struct DestPreview {
 }
 
 impl DestPreview {
-    fn update(&mut self, source: &str, dest: &str) -> &Path {
+    pub fn update(&mut self, source: &str, dest: &str) -> &Path {
         if self.typed.0 != source || self.typed.1 != dest {
             self.typed = (source.to_owned(), dest.to_owned());
             let path = Path::new(dest);
@@ -45,6 +45,8 @@ impl DestPreview {
 /// Qué pidió el usuario en los recuadros.
 #[derive(Default)]
 pub struct Clicked {
+    /// «+ Agregar».
+    pub add: bool,
     pub browse_source: bool,
     pub browse_dest: bool,
     /// Atajo soltado en cada recuadro.
@@ -59,6 +61,12 @@ pub enum Trip {
     /// Paso y, si se sabe, cuánto lleva (0.0 a 1.0).
     Going(&'static str, Option<f32>),
     Done,
+}
+
+/// «D: 210 GB libres», del disco de `p` (vacío si no se sabe).
+pub fn free_on(disks: &[Disk], p: &Path) -> String {
+    let disk = disks.iter().find(|d| d.letter == drive_label(p));
+    disk.map_or_else(String::new, |d| tr!("{} {} libres", "{} {} free", d.letter, human_bytes(d.free)))
 }
 
 /// Los dos recuadros. `scan` es lo medido por la última simulación (si vale).
@@ -76,10 +84,7 @@ pub fn show(
     let to = preview
         .update(preflight::clean_path(source), preflight::clean_path(dest))
         .to_path_buf();
-    let free = |p: &Path| {
-        let disk = disks.iter().find(|d| d.letter == drive_label(p));
-        disk.map_or_else(String::new, |d| tr!("{} {} libres", "{} {} free", d.letter, human_bytes(d.free)))
-    };
+    let free = |p: &Path| free_on(disks, p);
     let same_disk = !drive_label(&from).is_empty() && drive_label(&from) == drive_label(&to);
     let done = trip == Trip::Done;
     let (top, bottom) = pair(
@@ -89,11 +94,14 @@ pub fn show(
             let detail = match scan {
                 _ if done => t("Ahora es un enlace", "It is now a link").to_owned(),
                 Some(s) => format!("{}, {}", human_bytes(s.bytes), count(s.files, t("archivo", "file"), t("archivos", "files"))),
-                None if from.file_name().is_some() => t("«Simular» mide su tamaño", "«Simulate» measures its size").to_owned(),
-                None => t("Arrástrala aquí o usa un atajo", "Drag it here or use a shortcut").to_owned(),
+                None => match from.parent().filter(|_| from.file_name().is_some()) {
+                    Some(parent) => parent.display().to_string(),
+                    None => t("Arrastra aquí una o varias, o usa un atajo", "Drag one or more here, or use a shortcut").to_owned(),
+                },
             };
             let glyph = if done { icon::LINK } else { icon::FOLDER };
-            title(ui, (t("Desde", "From"), &free(&from)), glyph, &from, t("Elige una carpeta", "Choose a folder"), &detail);
+            let head = Head { role: t("Desde", "From"), side: &free(&from), glyph, name: name_of(&from), empty: t("Elige una carpeta", "Choose a folder"), detail: &detail, add: !done };
+            clicked.add = head.show(ui);
             clicked.browse_source = path_field(ui, source, r"C:\Users\X\AppData\Roaming\Discord");
         },
         |ui| {
@@ -102,7 +110,7 @@ pub fn show(
                 None => t("Puede ser una carpeta que ya tengas", "It can be a folder you already have").to_owned(),
             };
             let side = if same_disk { t("Mismo disco", "Same drive").to_owned() } else { free(&to) };
-            title(ui, (t("Hacia", "To"), &side), icon::FOLDER_PLUS, &to, t("Elige dónde guardarla", "Choose where to keep it"), &detail);
+            Head { role: t("Hacia", "To"), side: &side, glyph: icon::FOLDER_PLUS, name: name_of(&to), empty: t("Elige dónde guardarla", "Choose where to keep it"), detail: &detail, add: false }.show(ui);
             clicked.browse_dest = path_field(ui, dest, r"D:\AppData");
         },
     );
@@ -185,27 +193,56 @@ fn small(text: impl Into<String>, color: Color32) -> RichText {
     RichText::new(text).size(theme::SIZE_SMALL).color(color)
 }
 
-/// Qué es (`role.0`) y un dato a su derecha; debajo, icono, nombre de la carpeta en grande y
-/// `detail`.
-pub fn title(ui: &mut egui::Ui, role: (&str, &str), glyph: &str, path: &Path, empty: &str, detail: &str) {
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 0.0;
+/// Nombre de la carpeta, si lo tiene.
+pub fn name_of(path: &Path) -> Option<String> {
+    path.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// Lo de arriba de un recuadro: qué es y un dato a su derecha; debajo, icono, nombre en grande
+/// y `detail`.
+pub struct Head<'a> {
+    pub role: &'a str,
+    pub side: &'a str,
+    pub glyph: &'a str,
+    pub name: Option<String>,
+    /// Lo que se lee sin nombre.
+    pub empty: &'a str,
+    pub detail: &'a str,
+    /// Con «+ Agregar».
+    pub add: bool,
+}
+
+impl Head<'_> {
+    /// `true`: se pulsó «+ Agregar».
+    pub fn show(self, ui: &mut egui::Ui) -> bool {
+        let weak = theme::colors().text_weak;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.label(small(self.role, weak));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| line(ui, small(self.side, weak)));
+            });
+        });
         ui.horizontal(|ui| {
-            ui.label(small(role.0, theme::colors().text_weak));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| line(ui, small(role.1, theme::colors().text_weak)));
-        });
-    });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(glyph).size(theme::ICON_HUGE).color(theme::colors().teal));
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            match path.file_name() {
-                Some(name) => line(ui, theme::title(name.to_string_lossy())),
-                None => line(ui, theme::title(empty).color(theme::colors().text_weak)),
-            }
-            line(ui, small(detail, theme::colors().text_weak));
-        });
-    });
+            ui.label(RichText::new(self.glyph).size(theme::ICON_HUGE).color(theme::colors().teal));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = format!("{} {}", icon::PLUS, t("Agregar", "Add"));
+                let tip = t("Añadir más carpetas. Puedes marcar varias a la vez.", "Add more folders. You can select several at once.");
+                let add = self.add && ui.add(egui::Button::new(text).min_size(egui::vec2(0.0, theme::ROW_H))).on_hover_text(tip).clicked();
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    match self.name {
+                        Some(name) => line(ui, theme::title(name)),
+                        None => line(ui, theme::title(self.empty).color(weak)),
+                    }
+                    line(ui, small(self.detail, weak));
+                });
+                add
+            })
+            .inner
+        })
+        .inner
+    }
 }
 
 /// Ruta editable con «Examinar» al lado. Devuelve `true` si se pulsó.

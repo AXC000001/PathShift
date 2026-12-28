@@ -2,6 +2,8 @@
 //! la derecha, un recuadro que dice qué sigue y lleva los botones. En una ventana estrecha
 //! ese recuadro es una franja abajo, con lo mismo resumido y los botones siempre a la vista.
 
+use std::borrow::Cow;
+
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
 
@@ -17,7 +19,7 @@ const STRIP_PAD: f32 = 12.0;
 
 /// Un botón del recuadro. `tip`: ayuda al pasar el ratón, esté o no activado.
 pub struct Button<A> {
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
     pub action: A,
     /// El importante (solo uno).
     pub primary: bool,
@@ -161,7 +163,7 @@ fn told(ui: &mut egui::Ui) {
 }
 
 fn button<A>(ui: &mut egui::Ui, b: &Button<A>) -> bool {
-    let shape = if b.primary { theme::primary(b.text) } else { egui::Button::new(b.text).min_size(vec2(0.0, theme::CONTROL_H)) };
+    let shape = if b.primary { theme::primary(&b.text) } else { egui::Button::new(&*b.text).min_size(vec2(0.0, theme::CONTROL_H)) };
     let resp = ui.add_enabled(b.enabled, shape);
     if b.tip.is_empty() {
         return resp.clicked();
@@ -231,7 +233,7 @@ mod tests {
             let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height));
             let out = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    let b = |text, primary| Button { text, action: (), primary, enabled: true, tip: "" };
+                    let b = |text: &'static str, primary| Button { text: text.into(), action: (), primary, enabled: true, tip: "" };
                     show(
                         ui,
                         &mut (),

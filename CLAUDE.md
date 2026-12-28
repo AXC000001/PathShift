@@ -37,8 +37,8 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
 4. **Lista negra de rutas**: raíz de disco, `C:\Windows`, `Program Files*`,
    raíz del perfil, `AppData\Local\Packages` (apps de la Store), la carpeta
    de la propia app.
-5. **Modo simulación = mismo código**: el preflight produce un `Plan`; la
-   simulación lo muestra y la ejecución lo ejecuta.
+5. **Revisar = mismo código**: el preflight produce un `Plan`; la revisión (automática,
+   no hay botón «Simular») lo muestra y la ejecución lo ejecuta.
 
 ## Flujo "Mover y enlazar" (máquina de estados con journal)
 
@@ -130,7 +130,7 @@ usuario confirme.
 7. Configuración (`core/settings.rs` -> `settings.json` en la carpeta de datos)
    - 7a hecho y probado: «Despedir a la niñera» = modo experto. Quita SOLO las
      ventanas de confirmación (mover, liberar, deshacer, sobrantes, reparar).
-     NUNCA quita: rutas prohibidas, simulación obligatoria, journal/rollback,
+     NUNCA quita: rutas prohibidas, revisión obligatoria, journal/rollback,
      Papelera en vez de borrado definitivo. Activarlo pide confirmación una vez.
    - 7b hecho y probado: opciones peligrosas (solo con modo experto, cada una con
      su advertencia; al volver la niñera se apagan): «Mover en un clic» (el motor
@@ -156,12 +156,11 @@ usuario confirme.
      NO usar la carpeta desde donde se lanzó la app (salía `target\debug`).
 8. Mejoras tras publicar (v0.1.0 en GitHub):
    - Destino ocupado: el plan propone un nombre libre (`preflight::free_dest`,
-     «X (carpeta de origen)», p. ej. «Google (x86)», o «X (2)») con botón «Usar» que
-     vuelve a simular. Decidido: NO fusionar con la carpeta existente (se mezclarían
+     «X (carpeta de origen)», p. ej. «Google (x86)», o «X (2)») con botón «Usar»; se
+     vuelve a revisar solo. Decidido: NO fusionar con la carpeta existente (se mezclarían
      los archivos y no se podría deshacer).
    - Nueva ubicación que ya existe = dónde guardar: se le añade el nombre de la
-     carpeta a mover (`preflight::dest_in_folder`, lo aplica la UI al simular o
-     mover). Las rutas pegadas entre comillas se limpian (`clean_path`).
+     carpeta a mover (`preflight::dest_in_folder`, la UI enseña el resultado sin cambiar lo escrito). Las rutas pegadas entre comillas se limpian (`clean_path`).
    - «Quitar del historial» / «Limpiar historial» en Gestionar
      (`mover::can_forget` / `forget`): solo operaciones deshechas o revertidas
      SIN copias en disco; solo borra la entrada del journal, nunca archivos.
@@ -216,7 +215,7 @@ usuario confirme.
      botón, con el `curl.exe` de Windows. Nunca descargar ni instalar solo.
    - Barra de tareas (`ui/taskbar.rs`, ITaskbarList3) y ventana recordada
      (`Settings.window`, ignorada si ese monitor ya no está).
-   - Decidido NO añadir: cola de carpetas, estadísticas, buscador en la lista, quedarse
+   - Decidido NO añadir: estadísticas, buscador en la lista, quedarse
      en segundo plano.
    - Aire entre elementos: `theme::header` en TODAS las páginas, `theme::form` para filas
      de campos (14), `GAP` entre recuadros. «Buscar enlaces» sigue el orden de «Mover»:
@@ -233,6 +232,33 @@ usuario confirme.
      (`theme::centered` + `theme::middle`; pedido por el usuario). Lo que se desplaza en ellas,
      con `theme::page_scroll` (la barra va en el margen, sin tapar las filas; el usuario prefiere su
      grosor normal, no la delgada): si crece, crece hacia abajo y solo sube lo justo para caber.
+   - Varias carpetas (pedido por el usuario para la 0.4.0; cambió su «no» a la cola de carpetas).
+     `core/batch.rs`: nombres (`targets`: las que se llaman igual llevan detrás de dónde vienen, «Google PF»,
+     «Google x86»), choques entre ellas y espacio sumado por disco (`check`), moverlas una por una (`run`)
+     y lo pendiente en `pending.json`. Cada una es su propia operación del journal. Con UNA carpeta la
+     página es la de siempre; con dos o más, `MoveState.list` y `ui/folder_list.rs` (lo comparte «Solo
+     enlazar»). Al pulsar una fila (entera, sin botón: pedido por el
+     usuario; `theme::fold_row` + `theme::unfold`, LA MISMA que en Mis enlaces) se abre su destino, que sigue SOLO la opción lista/cuadrícula de los atajos (decidido).
+     Lo animado pasa por `theme::ease`, que respecta si Windows tiene quitadas las animaciones.
+   - Carpeta maestra (idea del usuario): `batch::Master` en cada `Item`; ofrece juntar SOLO las que se
+     llaman igual, o meterlas en una maestra que ya exista, y nunca lo hace sola. Lo que ya hay en
+     disco puede ser de otro programa: la maestra busca un nombre libre («Carpetas de X») salvo que se
+     escriba ese (`fixed`), y nada se guarda dentro de los datos de otro enlace (`Known.data`). En el
+     journal, `Operation.in_master`: su maestra es la carpeta que contiene a `dest`. Renombrarla
+     (`health::rename_master`, desde «Mis enlaces») rehace los enlaces o deja todo como estaba; si se
+     renombró a mano, `renamed_master` la encuentra para «Reparar». Soltar encima de una maestra: la
+     posición se pide a Windows (`app::mouse_in`), porque al arrastrar no llegan sucesos del ratón.
+   - Lo que estorba (`core/program.rs`, `ui/unblock.rs`): se pide cerrar con WM_CLOSE solo a los procesos
+     que tienen algo abierto y a su «padre» del mismo .exe, no a todo lo que se llame igual (python,
+     java…). Cada proceso se reconoce por número Y hora de arranque, y se comprueba justo antes. Forzar:
+     solo sin niñera y siempre preguntando. Nunca Windows, otra sesión, procesos vitales ni PathShift.
+     Al cerrarse algo se revisa solo (`busy::Watcher`). No se cambian permisos ni dueños, ni se saltan
+     archivos ilegibles.
+   - Administrador (`core/elevate.rs`): solo si es la misma cuenta (si no, serían otros datos). La lista
+     pasa por `pending.json` (`batch::hand_over`) y la ventana nueva espera al candado (`--take-over`).
+   - Se revisa solo, un momento después de cada cambio (`keep_checked`); cambiar algo cancela lo que se
+     estaba revisando. Tras un fallo NO se repite solo: se tiene que poder leer. La pregunta «¿Movemos…?»
+     sale en el recuadro de la derecha, una vez para todas, no en una ventana.
    - Quitado con el usuario al pasar a la C: la vista «Sencilla» y la bandeja. Los ajustes guardados con eso se siguen leyendo (hay test).
    - Menú y tarjeta de atajos y discos (`ui/dock.rs`, ajustes en `core/interface.rs`),
      aprobados por el usuario con ejemplos. El menú va en cualquiera de los cuatro lados; de
@@ -253,7 +279,7 @@ usuario confirme.
      de flechas en el encabezado (pedido por el usuario). «Restaurar interfaz» solo
      toca `Settings.interface`.
    - Discos (`ui/drives.rs`). Color de un
-     disco: `theme::level` (70 % ámbar, 90 % rojo). Tras simular enseñan el antes y después.
+     disco: `theme::level` (70 % ámbar, 90 % rojo). Tras revisar enseñan el antes y después.
    - Atajos (`ui/shortcuts.rs`): dos grupos, «Desde» y «Hacia». Se pulsan o se arrastran a
      los campos (`drop_on`) y entre grupos; el arrastre es interno, así que funciona también
      como administrador. Roaming y Local vienen de fábrica y se pueden quitar.

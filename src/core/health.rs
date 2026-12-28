@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use super::journal::{Journal, Operation, Stage};
 use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
 use super::busy;
-use super::preflight::{same_path, strip_verbatim, with_suffix};
+use super::batch;
+use super::preflight::{is_inside, same_path, strip_verbatim, with_suffix};
 use super::safe_fs::REPLACED_SUFFIX;
 use super::i18n::t;
 use super::safe_fs;
@@ -83,8 +84,97 @@ pub fn check(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Health 
     let drive_present = volume::drive_root(&op.dest).is_some_and(|r| r.exists());
     Health::TargetMissing {
         drive_present,
-        found: relocated(op, volumes),
+        found: if drive_present { renamed_master(op).into_iter().chain(relocated(op, volumes)).collect() } else { relocated(op, volumes) },
     }
+}
+
+/// Si alguien renombró a mano la carpeta maestra, los datos están en una de sus vecinas.
+fn renamed_master(op: &Operation) -> Option<PathBuf> {
+    let (master, name) = (op.master()?, op.dest.file_name()?);
+    if present(master) {
+        return None;
+    }
+    let mut found = fs::read_dir(master.parent()?).ok()?.flatten().map(|e| e.path()).filter(|p| is_real_dir(p)).map(|p| p.join(name)).filter(|p| is_real_dir(p));
+    // Con dos candidatas no se sabe cuál es.
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// Cambia el nombre de una carpeta maestra y rehace los enlaces de lo que guarda. Si algo
+/// falla, todo queda como estaba. Devuelve cuántos enlaces rehízo.
+///
+/// Si se corta la luz a medias, los enlaces salen rotos en «Mis enlaces» y se sabe reparar
+/// (`renamed_master`): los datos no se tocan en ningún momento.
+pub fn rename_master(journal: &mut Journal, old: &Path, name: &str) -> io::Result<usize> {
+    let new = match old.parent() {
+        Some(dir) if !name.is_empty() && batch::clean_name(name) == name && name.trim() == name && !name.ends_with('.') => dir.join(name),
+        _ => return Err(io::Error::other(t("ese nombre no sirve para una carpeta", "that name cannot be used for a folder"))),
+    };
+    if new == old {
+        return Ok(0);
+    }
+    if !is_real_dir(old) {
+        return Err(io::Error::other(tr!("no se encuentra {}", "{} cannot be found", old.display())));
+    }
+    // Cambiar solo mayúsculas sí se puede.
+    if !same_path(&new, old) && present(&new) {
+        return Err(io::Error::other(tr!("ya existe {}", "{} already exists", new.display())));
+    }
+    let inside = |p: &Path| same_path(p, old) || is_inside(p, old);
+    let ops = journal.ops();
+    if ops.iter().any(|o| !o.stage.is_finished() && inside(&o.dest)) {
+        return Err(io::Error::other(t("hay una operación a medias en esa carpeta", "there is an unfinished operation in that folder")));
+    }
+    if let Some(o) = ops.iter().find(|o| o.stage == Stage::Done && inside(&o.source)) {
+        return Err(io::Error::other(tr!("dentro hay un enlace ({}); no se toca", "there is a link inside ({}); it is left untouched", o.source.display())));
+    }
+    let moved = |p: &Path| p.components().skip(old.components().count()).fold(new.clone(), |to, part| to.join(part));
+    let mut changed = Vec::new();
+    // Solo los enlaces que apuntan ahí; uno roto sigue roto, pero ya con la ruta nueva.
+    let mut links: Vec<(Operation, PathBuf)> = Vec::new();
+    for op in ops.iter().filter(|o| inside(&o.dest) || o.created_dirs.iter().any(|d| inside(d))) {
+        let mut after = op.clone();
+        after.created_dirs = op.created_dirs.iter().map(|d| if inside(d) { moved(d) } else { d.clone() }).collect();
+        if inside(&op.dest) {
+            after.dest = moved(&op.dest);
+            let points = fs::read_link(&op.source).is_ok_and(|to| same_path(&strip_verbatim(&to), &op.dest));
+            if op.stage == Stage::Done && points {
+                links.push((op.clone(), after.dest.clone()));
+            }
+        }
+        changed.push(after);
+    }
+
+    fs::rename(old, &new).map_err(|e| match busy::find(old) {
+        Some(b) => io::Error::other(b.explain().trim_end_matches('.').to_owned()),
+        None => e,
+    })?;
+    let point = |op: &Operation, to: &Path| -> io::Result<()> {
+        if present(&op.source) {
+            safe_fs::remove_link(&op.source).map_err(io::Error::other)?;
+        }
+        create_link(op.kind, &op.source, to)?;
+        verify_link(&op.source, to)
+    };
+    let mut done = 0;
+    let result = links.iter().try_for_each(|(op, to)| {
+        done += 1;
+        point(op, to)
+    });
+    let Err(e) = result.and_then(|()| journal.put_all(&changed)) else { return Ok(links.len()) };
+    // Todo atrás: primero la carpeta y luego los enlaces que se llegaron a tocar.
+    if let Err(back) = fs::rename(&new, old) {
+        return Err(io::Error::other(tr!(
+            "{e}. Tampoco se pudo devolver el nombre ({back}): tus datos están en {}. Usa «Reparar» en Mis enlaces",
+            "{e}. The name could not be put back either ({back}): your data is at {}. Use «Repair» in My links",
+            new.display()
+        )));
+    }
+    for (op, _) in &links[..done] {
+        // Si uno no se deja, sale en «Mis enlaces» para repararlo; los demás se rehacen igual.
+        let _ = point(op, &op.dest);
+    }
+    Err(e)
 }
 
 /// Busca la misma ruta (sin la letra) en las demás unidades. Si conocemos el
@@ -229,6 +319,7 @@ mod tests {
                 label: "HDD".into(),
             }),
             registered: false,
+            in_master: false,
         };
         let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
         journal.put(&op).unwrap();
@@ -339,6 +430,82 @@ mod tests {
         fs::rename(&s.op.dest, s.tmp.path().join("otro-sitio")).unwrap();
         assert!(relink_replaced(&mut s.journal, 7).is_err(), "no están los datos");
         assert!(new.exists());
+    }
+
+    /// Dos carpetas movidas dentro de «Google», con sus enlaces.
+    fn mastered(tmp: &TempDir) -> Journal {
+        let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
+        for (id, name) in [(1, "Google PF"), (2, "Google x86")] {
+            let (source, dest) = (tmp.path().join(format!("enlace {id}")), tmp.path().join("Google").join(name));
+            fs::create_dir_all(&dest).unwrap();
+            fs::write(dest.join("dato.txt"), name).unwrap();
+            junction::create(&dest, &source).unwrap();
+            let op = Operation { id, source, dest, in_master: true, created_dirs: vec![tmp.path().join("Google")], dest_volume: None, ..moved().op };
+            journal.put(&op).unwrap();
+        }
+        journal
+    }
+
+    fn all_ok(journal: &Journal) -> bool {
+        journal.ops().iter().all(|o| check(o, &[]) == Health::Ok && o.source.join("dato.txt").exists())
+    }
+
+    #[test]
+    fn a_master_folder_is_renamed_with_its_links() {
+        let tmp = TempDir::new();
+        let mut j = mastered(&tmp);
+        let at = |n: &str| tmp.path().join(n);
+        assert_eq!(rename_master(&mut j, &at("Google"), "Chrome").unwrap(), 2);
+        assert!(all_ok(&j) && !at("Google").exists());
+        assert!(j.ops().iter().all(|o| o.master() == Some(&at("Chrome")) && o.created_dirs == [at("Chrome")]));
+        rename_master(&mut j, &at("Chrome"), "chrome").unwrap();
+        assert!(all_ok(&j) && j.ops()[0].master().unwrap().ends_with("chrome"));
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_everything_as_it_was() {
+        let tmp = TempDir::new();
+        let mut j = mastered(&tmp);
+        let google = tmp.path().join("Google");
+        fs::create_dir(tmp.path().join("Ocupado")).unwrap();
+        for bad in ["", "a\\b", "Ocupado", "punto.", " espacio"] {
+            assert!(rename_master(&mut j, &google, bad).is_err(), "{bad}");
+        }
+        // Algo abierto dentro.
+        let held = fs::File::open(google.join(r"Google PF\dato.txt")).unwrap();
+        assert!(rename_master(&mut j, &google, "Chrome").is_err());
+        drop(held);
+        // El segundo enlace no se puede rehacer (un hardlink de carpeta no existe).
+        let mut second = j.get(2).unwrap().clone();
+        let good = second.clone();
+        second.kind = LinkKind::Hardlink;
+        j.put(&second).unwrap();
+        assert!(rename_master(&mut j, &google, "Chrome").is_err());
+        assert!(google.exists() && !tmp.path().join("Chrome").exists());
+        assert_eq!(check(j.get(1).unwrap(), &[]), Health::Ok);
+        repair(&mut j, 2, &good.dest).unwrap_err();
+        j.put(&good).unwrap();
+        repair(&mut j, 2, &good.dest).unwrap();
+        // El registro no se puede guardar: una carpeta ocupa su sitio.
+        let file = tmp.path().join("journal.json");
+        fs::rename(&file, tmp.path().join("aparte")).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(rename_master(&mut j, &google, "Chrome").is_err());
+        assert!(all_ok(&j) && google.exists());
+    }
+
+    #[test]
+    fn a_master_folder_renamed_by_hand_can_be_repaired() {
+        let tmp = TempDir::new();
+        let mut j = mastered(&tmp);
+        fs::rename(tmp.path().join("Google"), tmp.path().join("A mano")).unwrap();
+        for id in [1, 2] {
+            let h = check(j.get(id).unwrap(), &[]);
+            let found = h.repair_targets()[0].clone();
+            assert!(found.starts_with(tmp.path().join("A mano")));
+            repair(&mut j, id, &found).unwrap();
+        }
+        assert!(all_ok(&j));
     }
 
     #[test]

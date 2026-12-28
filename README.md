@@ -16,16 +16,26 @@ su lugar, para que los programas sigan funcionando como si nada hubiera cambiado
 
 ## Qué hace
 
-- **Solo enlazar**: crea un symlink hacia una carpeta que ya existe.
+- **Solo enlazar**: crea symlinks hacia una o varias carpetas que ya existen.
 - **Mover carpeta**: copia la carpeta al destino, verifica la copia, aparta el
-  original y deja un enlace. Antes muestra una **simulación** de lo que va a pasar,
-  con el espacio libre que le quedará a cada disco. También puedes **arrastrar una
-  carpeta** desde el Explorador a la ventana.
+  original y deja un enlace. Antes **revisa todo solo**, sin tocar nada: permisos, programas
+  abiertos y el espacio que le quedará a cada disco. También puedes **arrastrar carpetas**
+  desde el Explorador a la ventana.
+- **Varias carpetas de una vez**: con «+ Agregar» se forma una lista. Van a un mismo sitio, y al
+  pulsar una puedes mandarla a otro o con otro nombre. Se mueven una por una: si una falla vuelve a su
+  sitio y las demás siguen. Si PathShift se cierra de golpe, al abrirlo recuerda las que faltaban.
+- **Carpeta maestra**: si varias se llaman igual (por ejemplo, las de un mismo programa en
+  `Archivos de programa` y en `AppData`), ofrece guardarlas juntas en una sola carpeta. También
+  puedes juntar las que quieras. Cada una conserva su enlace, y a la maestra se le cambia el nombre
+  desde «Mis enlaces» sin romper nada.
+- **Si algo estorba**: dice qué programa tiene abierta la carpeta y te deja cerrarlo ahí mismo, como
+  con su X. Si falta un permiso, se vuelve a abrir como administrador con lo que ya elegiste. En modo
+  experto también puede forzar el cierre, avisando antes. Nunca cierra programas de Windows.
 - En esas dos páginas, a la izquierda se elige de dónde, hacia dónde y con qué tipo de enlace, y a
   la derecha un recuadro dice siempre **qué sigue**: los pasos, cómo quedará, el avance y el resultado.
 - **Atajos y discos**, en una tarjeta que se abre al pasar el mouse. Los atajos guardan las
   carpetas de donde sueles sacar cosas y donde sueles guardarlas: púlsalos o arrástralos a
-  los campos. Los discos enseñan lo lleno que está cada uno y, al simular, cómo quedará.
+  los campos. Los discos enseñan lo lleno que está cada uno y cómo quedará al mover.
 - **A tu gusto**: el menú puede ir a la izquierda, arriba, a la derecha o abajo. La tarjeta se
   arrastra a cualquier lado, puede quedar siempre a la vista u oculta (Ctrl + B la enseña; la tecla se puede cambiar), y
   sus atajos y discos se ven en lista o en cuadrícula. Cada parte se desplaza y se agranda por
