@@ -137,7 +137,7 @@ Descartado: `egui-modal` (sin cambios desde 2024).
 
 | Material | Licencia | Nota |
 |---|---|---|
-| [Inter](https://github.com/rsms/inter) | OFL-1.1 | Por si algún día no se usa la letra de Windows |
+| [Inter](https://github.com/rsms/inter) | OFL-1.1 | Se comparó; se eligió Noto Sans (OFL-1.1), que ya va en `assets/fonts` |
 | [IBM Plex](https://github.com/IBM/plex) | OFL-1.1 | Tiene versión para rutas y código |
 
 ### Colores

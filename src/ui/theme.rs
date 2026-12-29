@@ -114,39 +114,43 @@ pub fn apply(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
-/// Letra de Windows (Segoe UI), leída del propio sistema: no se distribuye con la
-/// app. Si faltara, se usa la que trae egui.
+/// Noto Sans va dentro del programa (OFL, en `assets/fonts`): se ve igual en todas las PC. Lo que no tenga
+/// (japonés, chino…) lo ponen la letra de egui y Segoe UI, leída de Windows, que no se puede repartir.
 ///
 /// Iconos (Phosphor): en los textos van como `\u{E…}`; la lista con sus nombres
 /// está en `egui_phosphor::regular`.
 fn fonts() -> egui::FontDefinitions {
-    use egui::{FontData, FontFamily};
+    use egui::{FontData, FontFamily, FontTweak};
+    // Es algo más ancha que Segoe UI, para la que se midió la interfaz.
+    const NOTO_SCALE: f32 = 0.96;
+    let noto = |bytes| FontData::from_static(bytes).tweak(FontTweak { scale: NOTO_SCALE, ..Default::default() });
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    fonts.font_data.insert("noto".into(), noto(include_bytes!("../../assets/fonts/NotoSans-Regular.ttf")));
+    fonts.font_data.insert("noto-strong".into(), noto(include_bytes!("../../assets/fonts/NotoSans-Bold.ttf")));
+    let segoe = std::env::var_os("SystemRoot").and_then(|r| std::fs::read(std::path::Path::new(&r).join(r"Fonts\segoeui.ttf")).ok());
     let mut strong = fonts.families[&FontFamily::Proportional].clone();
-    let dir = std::env::var_os("SystemRoot").map(|r| std::path::Path::new(&r).join("Fonts"));
-    let read = |file: &str| dir.as_ref().and_then(|d| std::fs::read(d.join(file)).ok());
-    if let Some(data) = read("segoeui.ttf") {
+    let normal = fonts.families.entry(FontFamily::Proportional).or_default();
+    normal.insert(0, "noto".into());
+    strong.insert(0, "noto-strong".into());
+    if let Some(data) = segoe {
         fonts.font_data.insert("segoe".into(), FontData::from_owned(data));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
-    }
-    if let Some(data) = read("seguisb.ttf") {
-        fonts.font_data.insert("segoe-strong".into(), FontData::from_owned(data));
-        strong.insert(0, "segoe-strong".into());
+        normal.push("segoe".into());
+        strong.push("segoe".into());
     }
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
     fonts
 }
 
-/// Nombre de la letra seminegrita, para los títulos.
+/// Nombre de la letra negrita, para los títulos.
 const STRONG: &str = "strong";
 
-/// Texto de título (seminegrita).
+/// Texto de título (negrita).
 pub fn title(text: impl Into<String>) -> RichText {
     RichText::new(text).font(strong_font(SIZE_TITLE)).color(colors().text)
 }
 
-/// La letra seminegrita, para lo que se pinta a mano.
+/// La letra negrita, para lo que se pinta a mano.
 pub fn strong_font(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(STRONG.into()))
 }

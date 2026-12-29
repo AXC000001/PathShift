@@ -715,11 +715,6 @@ impl PathShiftApp {
         });
     }
 
-    /// Lo que, al cambiar, recoloca o reescribe la ventana entera.
-    fn places(&self) -> impl PartialEq {
-        let s = self.settings.get();
-        (s.lang() as u8, s.interface.menu, s.interface.panel, s.interface.panel_right)
-    }
 }
 
 impl eframe::App for PathShiftApp {
@@ -749,7 +744,6 @@ impl eframe::App for PathShiftApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.get().lang();
         self.apply_lang(lang);
-        let places = self.places();
         // Los mensajes guardan su color: con otros colores podrían no leerse.
         if ui::theme::set_colors(ctx, self.settings.get().colors) {
             self.forget_texts();
@@ -771,7 +765,7 @@ impl eframe::App for PathShiftApp {
         self.around(ctx, |app| app.page(ctx));
         self.power_off(ctx);
         // Otros colores, otro idioma u otro sitio para el menú o la tarjeta: de una cosa a la otra, sin golpe.
-        let turns = ui::theme::colors_change(self.settings.get().colors) || self.places() != places;
+        let turns = ui::theme::colors_change(self.settings.get().colors) || self.settings.get().lang() != lang;
         ui::motion::finish(ctx, turns);
         self.data_folder(ctx);
     }

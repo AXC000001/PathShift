@@ -169,3 +169,6 @@ Still, review the code if you are going to rely on it: that is why it is open.
 versions you distribute must remain free under the same license.
 
 Provided **without any warranty**. Keep backups of anything important.
+
+The font is [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), by The Noto Project Authors, under the
+[SIL Open Font License 1.1](assets/fonts/OFL.txt).

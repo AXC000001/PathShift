@@ -28,6 +28,10 @@ const CARD_SHUT: f32 = theme::CONTROL_H;
 const PAGE_MIN: f32 = 644.0;
 const EDGE_GRIP: f32 = 8.0;
 const ANIMATION: f32 = 0.16;
+/// Lo que tarda el menú en irse por un borde y entrar por otro.
+const MOVE: f32 = 0.26;
+/// Lo que tarda la tarjeta en hundirse por su borde, y luego en salir por el otro.
+const SINK: f32 = 0.18;
 
 /// Una página del menú. `badge`: número de avisos (0 = nada).
 pub struct Item<'a> {
@@ -228,7 +232,22 @@ pub struct Dock {
     tabs_full: f32,
     /// Borde de arriba mientras se cambia el alto de una zona: quieto bajo el ratón.
     hold: Option<f32>,
+    /// Lo que se le reserva al menú de pie; al irse, conserva lo que medía.
+    side: f32,
+    /// Lado en el que se ve la tarjeta (al cambiarlo, antes se hunde en el que estaba) y si estaba abierta.
+    card_right: bool,
+    card_open: bool,
     seen: PanelView,
+}
+
+/// Cuánto hay del menú en ese sitio (de 0.0 a 1.0): al cambiarlo, sale por su borde mientras entra por el otro.
+fn there(ctx: &egui::Context, i: &Interface, place: MenuPlace) -> f32 {
+    theme::ease_in(ctx, Id::new(("menu_at", place as u8)), i.menu == place, MOVE)
+}
+
+/// Lo que se pulsa en el menú que se está yendo ya no vale: es el otro el que manda.
+fn page_id(here: bool, n: usize) -> Id {
+    Id::new((if here { "page" } else { "page_gone" }, n))
 }
 
 fn menu_layer() -> egui::LayerId {
@@ -252,6 +271,9 @@ impl Dock {
             tabs: Rect::NOTHING,
             tabs_full: 0.0,
             hold: None,
+            side: 0.0,
+            card_right: i.panel_right,
+            card_open: false,
             seen: i.panel,
         }
     }
@@ -278,32 +300,47 @@ impl Dock {
         self.look_around(ctx);
         self.tabs = Rect::NOTHING;
         let mut page = None;
-        let on_top = i.menu == MenuPlace::Top;
-        if bar.is_some() || on_top {
-            window_bar::show(ctx, bar, note, on_top.then_some(self.tabs_full), |ui, room| {
-                if on_top {
-                    page = self.tabs(ui, room, items, selected, i);
+        let (top, bottom) = (there(ctx, i, MenuPlace::Top), there(ctx, i, MenuPlace::Bottom));
+        if bar.is_some() || top > 0.0 {
+            // La barra de la ventana se queda; sin ella, la de arriba se va con el menú.
+            let (height, up) = if bar.is_some() { (window_bar::HEIGHT, 1.0 - top) } else { (window_bar::HEIGHT * top, 0.0) };
+            window_bar::show(ctx, bar, note, (i.menu == MenuPlace::Top).then_some(self.tabs_full), height, |ui, room| {
+                if top > 0.0 {
+                    let room = room.with_min_y(room.bottom() - window_bar::HEIGHT).translate(vec2(0.0, -up * window_bar::HEIGHT));
+                    page = self.tabs(ui, room, items, selected, i, MenuPlace::Top);
                 }
                 [self.tabs]
             });
         }
-        if i.menu == MenuPlace::Bottom {
-            egui::TopBottomPanel::bottom("menu_bar").exact_height(window_bar::HEIGHT).show_separator_line(false).frame(surface()).show(ctx, |ui| {
+        if bottom > 0.0 {
+            egui::TopBottomPanel::bottom("menu_bar").exact_height(window_bar::HEIGHT * bottom).show_separator_line(false).frame(surface()).show(ctx, |ui| {
                 let all = ui.max_rect();
+                let all = all.with_max_y(all.top() + window_bar::HEIGHT);
                 ui.painter().hline(all.x_range(), all.top(), line());
-                page = self.tabs(ui, all.shrink2(vec2(PAD, 0.0)), items, selected, i);
+                page = page.or(self.tabs(ui, all.shrink2(vec2(PAD, 0.0)), items, selected, i, MenuPlace::Bottom));
             });
         }
         self.body = ctx.available_rect();
         let f = fit(i, self.body.width(), self.away);
+        if i.menu.beside() {
+            self.side = egui::lerp(MENU_SHUT..=MENU_OPEN, theme::ease_in(ctx, Id::new("names_room"), f.names, ANIMATION));
+        }
+        // La página se estira hasta su nuevo sitio a la vez que se mueve lo que se lo deja.
+        let card = |right: bool| {
+            let room = Rect::from_min_max(pos2(0.0, 0.0), pos2(if right == i.panel_right { f.card } else { 0.0 }, 0.0));
+            motion::cross(ctx, Id::new(("card_room", right)), (i.panel as u8, i.panel_right, f.card_open, self.away), room).right()
+        };
         let reserve = |name: &'static str, right: bool, width: f32, frame: egui::Frame| {
             if width > 0.0 {
-                let panel = if right { egui::SidePanel::right(name) } else { egui::SidePanel::left(name) };
+                let id = Id::new((name, right));
+                let panel = if right { egui::SidePanel::right(id) } else { egui::SidePanel::left(id) };
                 panel.exact_width(width).resizable(false).show_separator_line(false).frame(frame).show(ctx, |ui| ui.allocate_space(ui.available_size()));
             }
         };
-        reserve("menu_room", i.menu == MenuPlace::Right, f.menu, surface());
-        reserve("card_room", i.panel_right, f.card, egui::Frame::none().fill(theme::colors().bg));
+        for (right, place) in [(false, MenuPlace::Left), (true, MenuPlace::Right)] {
+            reserve("menu_room", right, self.side * there(ctx, i, place), surface());
+            reserve("card_room", right, card(right), egui::Frame::none().fill(theme::colors().bg));
+        }
         page
     }
 
@@ -330,8 +367,9 @@ impl Dock {
         }
     }
 
-    /// El menú acostado, con las pestañas centradas.
-    fn tabs(&mut self, ui: &mut egui::Ui, room: Rect, items: &[Item], selected: usize, i: &Interface) -> Option<usize> {
+    /// El menú acostado, con las pestañas centradas. `place`: dónde está; si ya no es el elegido, se está yendo.
+    fn tabs(&mut self, ui: &mut egui::Ui, room: Rect, items: &[Item], selected: usize, i: &Interface, place: MenuPlace) -> Option<usize> {
+        let here = i.menu == place;
         let mid = room.center().y;
         let right = room.right();
         let font = egui::FontId::proportional(theme::SIZE_BODY);
@@ -344,17 +382,17 @@ impl Dock {
             .collect();
         self.tabs_full = full.iter().sum::<f32>() + GAP * (items.len() - 1) as f32;
         let fits = self.tabs_full <= right - room.left();
-        let open = fits && (i.names || self.attention.open == Some(Zone::Menu));
-        let part = theme::ease_in(ui.ctx(), Id::new("tabs_open"), open, ANIMATION);
+        let open = fits && (i.names || here && self.attention.open == Some(Zone::Menu));
+        let part = theme::ease_in(ui.ctx(), Id::new(("tabs_open", place as u8)), open, ANIMATION);
         let widths: Vec<f32> = full
             .iter()
             .enumerate()
             .map(|(n, w)| egui::lerp((if n == selected { *w } else { theme::CONTROL_H })..=*w, part))
             .collect();
-        if part == 0.0 && !open || i.names {
+        if here && (part == 0.0 && !open || i.names) {
             self.anchor = None;
         }
-        let place = |anchor| {
+        let spread = |anchor| {
             let mut x = tabs_start(&widths, anchor, ui.ctx().screen_rect().center().x, (room.left(), right));
             let rects: Vec<Rect> = widths
                 .iter()
@@ -366,20 +404,22 @@ impl Dock {
                 .collect();
             rects
         };
-        let mut rects = place(self.anchor);
-        if open && self.anchor.is_none() && !i.names {
+        let mut rects = spread(self.anchor);
+        if here && open && self.anchor.is_none() && !i.names {
             self.anchor = ui.ctx().pointer_hover_pos().and_then(|p| rects.iter().position(|r| r.contains(p))).map(|n| (n, rects[n].left()));
-            rects = place(self.anchor);
+            rects = spread(self.anchor);
         }
-        self.tabs = rects.iter().copied().reduce(Rect::union).unwrap_or(Rect::NOTHING);
+        if here {
+            self.tabs = rects.iter().copied().reduce(Rect::union).unwrap_or(Rect::NOTHING);
+        }
         let mut page = None;
         if let Some(rect) = rects.get(selected) {
-            nav_mark(ui, "tabs", selected, *rect);
+            nav_mark(ui, place, selected, *rect);
         }
         for (n, (it, rect)) in items.iter().zip(rects).enumerate() {
             let shown = if n == selected { 1.0 } else { part };
-            let resp = nav(ui, rect, Id::new(("page", n)), it, n == selected, shown);
-            if resp.clicked() {
+            let resp = nav(ui, rect, page_id(here, n), it, n == selected, shown);
+            if here && resp.clicked() {
                 page = Some(n);
             }
             resp.on_hover_text(if fits { it.keys.clone() } else { format!("{} ({})", it.name, it.keys) });
@@ -400,12 +440,21 @@ impl Dock {
         let mut out = Outcome::default();
         let before = lists.clone();
         let f = fit(i, self.body.width(), self.away);
-        let menu = self.side_menu(ctx, items, selected, i, f, &mut out);
-        match i.panel {
-            // Mientras se cierra, aún se dibuja.
-            PanelView::Hidden if !self.pinned && theme::ease_in(ctx, Id::new("card_open"), false, ANIMATION) <= 0.0 => {}
-            PanelView::Always if self.away => {}
-            _ => self.card(ctx, i, lists, forecast, menu, f, &mut out),
+        let menu = [MenuPlace::Left, MenuPlace::Right].map(|place| {
+            let (width, page) = self.side_menu(ctx, items, selected, i, f, place);
+            out.page = out.page.or(page);
+            width
+        });
+        // Mientras se va, aún se dibuja.
+        let gone = self.gone(i);
+        let up = |on: bool| theme::ease_in(ctx, Id::new("card_there"), on, SINK);
+        let mut there = up(!gone && self.card_right == i.panel_right);
+        if there <= 0.0 && self.card_right != i.panel_right {
+            self.card_right = i.panel_right;
+            there = up(!gone);
+        }
+        if !gone || there > 0.0 {
+            self.card(ctx, i, lists, forecast, menu, there, f, &mut out);
         }
         if (self.pinned || self.moving.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.put_away();
@@ -421,42 +470,61 @@ impl Dock {
         out
     }
 
-    /// Devuelve lo que ocupa ahora mismo el menú de pie.
-    fn side_menu(&mut self, ctx: &egui::Context, items: &[Item], selected: usize, i: &Interface, f: Fit, out: &mut Outcome) -> f32 {
-        if !i.menu.beside() {
-            return 0.0;
+    /// La tarjeta no debe verse.
+    fn gone(&self, i: &Interface) -> bool {
+        match i.panel {
+            PanelView::Hidden => !self.pinned,
+            PanelView::Always => self.away,
+            PanelView::Hover => false,
         }
-        let open = f.names || self.attention.open == Some(Zone::Menu);
-        let part = theme::ease_in(ctx, Id::new("menu_open"), open, ANIMATION);
+    }
+
+    /// El menú de pie de un lado. Devuelve lo que ocupa ahora mismo y la página que se pulsó.
+    fn side_menu(&mut self, ctx: &egui::Context, items: &[Item], selected: usize, i: &Interface, f: Fit, place: MenuPlace) -> (f32, Option<usize>) {
+        let there = there(ctx, i, place);
+        if there <= 0.0 {
+            return (0.0, None);
+        }
+        let here = i.menu == place;
+        let open = f.names || here && self.attention.open == Some(Zone::Menu);
+        let part = theme::ease_in(ctx, Id::new(("menu_open", place as u8)), open, ANIMATION);
         let width = egui::lerp(MENU_SHUT..=MENU_OPEN, part);
-        let right = i.menu == MenuPlace::Right;
-        let rect = beside(self.body, right, 0.0, width);
-        floating(ctx, menu_layer(), rect, |ui| {
+        let right = place == MenuPlace::Right;
+        let rect = beside(self.body, right, -width * (1.0 - there), width);
+        let layer = if here { menu_layer() } else { egui::LayerId::new(Order::Middle, Id::new("menu_gone")) };
+        let mut page = None;
+        floating(ctx, layer, rect, |ui| {
             ui.painter().rect_filled(rect, 0.0, theme::colors().surface);
             ui.painter().vline(if right { rect.left() } else { rect.right() }, rect.y_range(), line());
             let row = |n: usize| {
                 let top = rect.top() + PAD + n as f32 * (theme::CONTROL_H + GAP);
                 Rect::from_min_size(pos2(rect.left() + PAD, top), vec2(width - 2.0 * PAD, theme::CONTROL_H))
             };
-            nav_mark(ui, "menu", selected, row(selected));
+            nav_mark(ui, place, selected, row(selected));
             for (n, it) in items.iter().enumerate() {
-                let resp = nav(ui, row(n), Id::new(("page", n)), it, n == selected, part);
-                if resp.clicked() {
-                    out.page = Some(n);
+                let resp = nav(ui, row(n), page_id(here, n), it, n == selected, part);
+                if here && resp.clicked() {
+                    page = Some(n);
                 }
-                if resp.hovered() && part >= 1.0 {
+                if resp.hovered() && part >= 1.0 && there >= 1.0 {
                     key_tag(ctx, if right { rect.left() } else { rect.right() }, right, row(n).center().y, &it.keys);
                 }
             }
         });
-        width
+        (width * there, page)
     }
 
+    /// `menu`: lo que ocupa el menú a cada lado. `there`: cuánto ha salido de su borde.
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ctx: &egui::Context, i: &mut Interface, lists: &mut Lists, forecast: &[SpaceForecast], menu: f32, f: Fit, out: &mut Outcome) {
+    fn card(&mut self, ctx: &egui::Context, i: &mut Interface, lists: &mut Lists, forecast: &[SpaceForecast], menu: [f32; 2], there: f32, f: Fit, out: &mut Outcome) {
         const HEAD: f32 = theme::ROW_H;
-        let open = f.card_open || self.pinned || self.moving.is_some() || self.attention.open == Some(Zone::Card);
-        let part = theme::ease_in(ctx, Id::new("card_open"), open, ANIMATION);
+        // Se hunde como estaba, abierta o cerrada.
+        if !self.gone(i) {
+            self.card_open = f.card_open || self.pinned || self.moving.is_some() || self.attention.open == Some(Zone::Card);
+        }
+        let open = self.card_open;
+        // Si solo se ve con las teclas, no tiene forma cerrada: sale ya entera.
+        let part = if i.panel == PanelView::Hidden { f32::from(u8::from(open)) } else { theme::ease_in(ctx, Id::new("card_open"), open, ANIMATION) };
         // Al cerrarse, su borde va tapando lo de dentro, igual que lo descubrió.
         let whole = open || part > 0.0;
         let disks = self.disks.list().to_vec();
@@ -472,7 +540,7 @@ impl Dock {
                 drives::Look::Strip(if disks { stacked(drives::DISK_H) } else { drives::DISK_H }),
             ),
         };
-        let mut content = Inside { lists, disks: &disks, forecast, look, drives, flip: i.panel_right, still: true };
+        let mut content = Inside { lists, disks: &disks, forecast, look, drives, flip: self.card_right, still: true };
         let mut parts = self.parts(&mut content, i, inside, room - extra);
         // Al pasar de lista a cuadrícula, cada zona va poco a poco a su nuevo alto.
         let changing = [("shortcuts_grid", i.shortcuts_grid), ("drives_grid", i.drives_grid)].map(|(id, grid)| {
@@ -490,20 +558,23 @@ impl Dock {
             }
         }
         // Abierta y cerrada mide lo mismo de alto: solo se ensancha, y nada se mueve bajo el ratón.
-        let size = vec2(egui::lerp(if i.panel == PanelView::Hidden { 0.0 } else { CARD_SHUT }..=i.panel_width, part), (total(&parts) + extra).min(room));
-        let same_side = i.menu.beside() && i.panel_right == (i.menu == MenuPlace::Right);
-        let column = beside(self.body, i.panel_right, if same_side { menu } else { 0.0 } + PAD, size.x);
+        let size = vec2(egui::lerp(CARD_SHUT..=i.panel_width, part), (total(&parts) + extra).min(room));
+        let right = self.card_right;
+        let taken = menu[usize::from(right)];
+        let column = beside(self.body, right, taken + PAD - (1.0 - there) * (size.x + PAD), size.x);
         let top = self.held(size.y).unwrap_or(self.body.top() + PAD + i.panel_y * (room - size.y));
         let docked_at = pos2(column.left(), top);
-        let rect = Rect::from_min_size(self.moving.unwrap_or(docked_at), size);
-        let right = i.panel_right;
+        // Al soltarla, va desde ahí hasta su sitio.
+        let rect = motion::cross(ctx, Id::new("card_at"), self.moving.is_some(), Rect::from_min_size(self.moving.unwrap_or(docked_at), size));
         if self.moving.is_some() {
             // Señala el lado donde quedará.
             let side = docked(rect, self.body).0;
-            let mark = beside(self.body, side, if i.menu.beside() && side == (i.menu == MenuPlace::Right) { menu } else { 0.0 }, 4.0);
+            let mark = beside(self.body, side, menu[usize::from(side)], 4.0);
             ctx.layer_painter(egui::LayerId::new(Order::Middle, Id::new("card_mark"))).rect_filled(mark, 0.0, theme::colors().accent);
         }
         floating(ctx, card_layer(), rect, |ui| {
+            // Se hunde por detrás del menú, si lo tiene al lado.
+            ui.set_clip_rect(rect.intersect(beside(self.body, !right, 0.0, self.body.width() - taken)));
             let c = theme::colors();
             let edge = if self.moving.is_some() { c.accent_hover } else { c.border };
             ui.painter().rect(rect.shrink(0.5), theme::CARD_RADIUS, theme::mix(c.surface, c.control, part), Stroke::new(1.0_f32, edge));
@@ -556,6 +627,7 @@ impl Dock {
         if resp.drag_stopped() {
             if let Some(at) = self.moving.take() {
                 (i.panel_right, i.panel_y) = docked(Rect::from_min_size(at, card.size()), self.body);
+                self.card_right = i.panel_right;
                 save = true;
             }
         }
@@ -757,8 +829,8 @@ fn clicked_outside(ctx: &egui::Context, rect: Rect) -> bool {
 }
 
 /// La marca de la página abierta, por detrás de los nombres: se desliza de una a otra.
-fn nav_mark(ui: &egui::Ui, menu: &str, selected: usize, rect: Rect) {
-    let rect = motion::glide(ui.ctx(), Id::new(("nav", menu)), selected, rect);
+fn nav_mark(ui: &egui::Ui, place: MenuPlace, selected: usize, rect: Rect) {
+    let rect = motion::glide(ui.ctx(), Id::new(("nav", place as u8)), selected, rect);
     ui.painter().rect_filled(rect.shrink(0.75), theme::RADIUS, theme::colors().selected);
 }
 
@@ -1024,6 +1096,7 @@ mod tests {
         drag(&mut b, edge, edge + vec2(40.0, 0.0));
         assert_eq!(b.i.panel_width, 280.0);
         drag(&mut b, pos2(120.0, 30.0), pos2(900.0, 690.0));
+        b.wait(5);
         assert!(b.i.panel_right && b.i.panel_y > 0.9);
         assert_eq!(b.rect(card_layer()).right(), 992.0);
     }
@@ -1099,17 +1172,18 @@ mod tests {
     }
 
     #[test]
-    fn closing_covers_the_card_instead_of_emptying_it() {
+    fn closing_covers_the_card_or_sinks_it_whole() {
         let titles = |b: &mut Bench| b.frame(vec![]).iter().any(|t| t == "Atajos y discos");
-        for panel in [PanelView::Hover, PanelView::Hidden] {
+        for (panel, sinks) in [(PanelView::Hover, false), (PanelView::Hidden, true)] {
             let mut b = Bench::new(Interface { panel, ..aside() });
             b.dock.toggle(&b.i.clone());
             b.wait(20);
             assert!(titles(&mut b) && b.rect(card_layer()).width() == 240.0);
             b.dock.toggle(&b.i.clone());
             b.wait(2);
-            let width = b.rect(card_layer()).width();
-            assert!(titles(&mut b) && width > CARD_SHUT && width < 240.0, "{width}");
+            let card = b.rect(card_layer());
+            assert_eq!((card.width() == 240.0, card.left() < MENU_SHUT + PAD), (sinks, sinks), "{card:?}");
+            assert!(titles(&mut b) && card.width() > CARD_SHUT);
             b.wait(30);
             assert!(!titles(&mut b));
         }
@@ -1127,6 +1201,44 @@ mod tests {
         b.point(pos2(600.0, 500.0));
         b.point(at);
         assert_eq!(b.rect(card_layer()).width(), 240.0);
+    }
+
+    #[test]
+    fn the_menu_leaves_by_its_edge_and_comes_in_by_the_new_one() {
+        let mut b = Bench::new(aside());
+        b.i.menu = MenuPlace::Right;
+        b.wait(3);
+        let (new, old) = (b.rect(menu_layer()), b.rect(egui::LayerId::new(Order::Middle, Id::new("menu_gone"))));
+        assert!(new.right() > 1000.0 && new.left() < 1000.0, "entra por la derecha: {new:?}");
+        assert!(old.left() < 0.0 && old.right() > 0.0, "sale por la izquierda: {old:?}");
+        let card = b.rect(card_layer()).left();
+        assert!(card > PAD && card < 64.0, "la tarjeta va ocupando el sitio que queda: {card}");
+        assert_eq!(b.frame(vec![]).iter().filter(|t| *t == "x").count(), 6, "uno se va y el otro llega");
+        b.wait(20);
+        assert_eq!((b.rect(menu_layer()).right(), b.rect(card_layer()).left()), (1000.0, PAD));
+        assert_eq!(b.frame(vec![]).iter().filter(|t| *t == "x").count(), 3, "queda uno");
+    }
+
+    #[test]
+    fn the_card_sinks_into_its_edge_and_comes_out_of_the_other() {
+        let mut b = Bench::new(Interface { menu: MenuPlace::Top, ..aside() });
+        assert_eq!(b.rect(card_layer()).left(), PAD);
+        b.i.panel_right = true;
+        b.wait(3);
+        let mid = b.rect(card_layer());
+        assert!(mid.left() < 0.0, "se hunde por la izquierda: {mid:?}");
+        for _ in 0..20 {
+            b.wait(1);
+            let card = b.rect(card_layer());
+            assert!(card.left() < PAD || card.right() >= 992.0, "nunca cruza la página: {card:?}");
+        }
+        assert_eq!(b.rect(card_layer()).right(), 992.0);
+        b.i.panel = PanelView::Hidden;
+        b.wait(3);
+        let card = b.rect(card_layer());
+        assert!(card.width() == CARD_SHUT && card.right() > 992.0, "se hunde, no desaparece: {card:?}");
+        b.wait(20);
+        assert!(!b.frame(vec![]).iter().any(|t| t == "C:"));
     }
 
     #[test]

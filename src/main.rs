@@ -64,6 +64,14 @@ fn main() -> eframe::Result {
     .inspect_err(|e| alert::no_window(&e.to_string()))
 }
 
+/// RTSS (el de MSI Afterburner) mira esta marca y no se mete en la ventana: su límite de FPS, puesto para los juegos,
+/// frenaba también las animaciones. `build.rs` la deja a la vista en el .exe.
+#[cfg(windows)]
+#[no_mangle]
+#[used]
+#[allow(non_upper_case_globals)]
+pub static RTSSHooksCompatibility: u32 = 0;
+
 /// ¿Sigue conectado el monitor donde estaba la barra de título? Si no, la ventana
 /// se abriría donde no se ve.
 fn on_a_monitor(place: &WindowPlace) -> bool {

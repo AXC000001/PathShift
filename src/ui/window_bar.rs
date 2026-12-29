@@ -162,10 +162,10 @@ fn slot(bar: Rect, n: f32) -> Rect {
 
 /// La barra de arriba. `note`: aviso junto al nombre (modo experto). `tabs`: ancho del menú,
 /// si va aquí. `add` lo dibuja en el sitio libre y dice qué zonas se pulsan. Sin `bar`,
-/// la ventana conserva la barra de Windows y esta solo lleva el menú.
-pub fn show(ctx: &egui::Context, bar: Option<&WindowBar>, note: Option<&str>, tabs: Option<f32>, add: impl FnOnce(&mut egui::Ui, Rect) -> [Rect; 1]) {
+/// la ventana conserva la barra de Windows y esta solo lleva el menú. `height`: menos de `HEIGHT` mientras se va.
+pub fn show(ctx: &egui::Context, bar: Option<&WindowBar>, note: Option<&str>, tabs: Option<f32>, height: f32, add: impl FnOnce(&mut egui::Ui, Rect) -> [Rect; 1]) {
     let frame = egui::Frame::none().fill(theme::colors().surface);
-    egui::TopBottomPanel::top("window_bar").exact_height(HEIGHT).show_separator_line(false).frame(frame).show(ctx, |ui| {
+    egui::TopBottomPanel::top("window_bar").exact_height(height).show_separator_line(false).frame(frame).show(ctx, |ui| {
         let all = ui.max_rect();
         let mut room = all.shrink2(Vec2::new(8.0, 0.0));
         if let Some(bar) = bar {

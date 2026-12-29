@@ -305,6 +305,15 @@ pub fn spring(ctx: &Context, id: Id, target: f32, seconds: f32) -> f32 {
 /// Dónde dibujar la marca de lo elegido: al elegir otra cosa (`which`), se desliza hasta ella. Si
 /// solo se mueve la página, va pegada.
 pub fn glide(ctx: &Context, id: Id, which: impl Hash, target: Rect) -> Rect {
+    glide_with(ctx, id, which, target, back(ctx))
+}
+
+/// Como `glide`, sin pasarse nunca: para lo que cruza la ventana, que con el rebote se saldría de ella.
+pub fn cross(ctx: &Context, id: Id, which: impl Hash, target: Rect) -> Rect {
+    glide_with(ctx, id, which, target, 0.0)
+}
+
+fn glide_with(ctx: &Context, id: Id, which: impl Hash, target: Rect, back: f32) -> Rect {
     #[derive(Clone, Copy)]
     struct Glide {
         which: Id,
@@ -324,7 +333,7 @@ pub fn glide(ctx: &Context, id: Id, which: impl Hash, target: Rect) -> Rect {
     let known = ctx.data(|d| d.get_temp::<Glide>(id)).filter(|g| still_there(ctx, g.pass));
     let mut g = known.unwrap_or(rest);
     if g.which != which {
-        let (off, back) = ([g.shown.min - target.min, g.shown.max - target.max], back(ctx));
+        let off = [g.shown.min - target.min, g.shown.max - target.max];
         let of = |n: usize, d: usize| push(off[n][d], g.speed[n][d] * seconds, back);
         let push = [0, 1].map(|n| Vec2::new(of(n, 0), of(n, 1)));
         g = Glide { which, off, push, at: since(ctx, g.speed != [Vec2::ZERO; 2], g.seen), back, ..g };

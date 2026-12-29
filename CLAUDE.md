@@ -327,6 +327,10 @@ Una operación deshecha no reclama los respaldos de otra posterior
 - Texto que no cabe: `theme::slide` (se desliza bajo el ratón y enseña un recuadro con
   todo) y `theme::path_field`; `slide_quiet` si ya hay otro recuadro. No usar
   `Label::truncate`.
+- RTSS no se engancha a la ventana gracias a `RTSSHooksCompatibility` (`main.rs`, exportada en `build.rs`): su límite de
+  FPS frenaba las animaciones. Comprobado con `wglSwapBuffers` sin modificar en el proceso.
+- Letra: Noto Sans (OFL, `assets/fonts`), dentro del `.exe` y al 96 % (`theme::fonts`) para medir como Segoe UI, que queda solo de
+  respaldo para lo que Noto no tenga. Igual en Windows y Linux.
 - Iconos: fuente Phosphor (`egui-phosphor`), escritos `\u{E…}` en los textos. No
   usar emojis: egui no los dibuja bien.
 
@@ -356,7 +360,10 @@ Una operación deshecha no reclama los respaldos de otra posterior
   pulsó (`motion::toward`); las páginas, del lado de su pestaña mientras la anterior se va por el otro (`motion::turn`; con las flechas de un selector, del lado de la flecha; elegida en su lista, desde arriba o abajo; según el menú vaya acostado o de
   pie); el nombre de un selector, del lado de la flecha; la franja de abajo, hacia arriba. Y se cierra por donde salió,
   con lo de dentro a la vista hasta el final (`theme::unfold`, `help::notice` para un mensaje, `theme::strip` para una franja, `motion::swap` para una cosa que se cambia por otra; nunca un `if` que lo quite de golpe). Lo nuevo, igual.
-  Lo que cambia la ventana entera (colores, idioma, sitio del menú o de la tarjeta: `App::places`) se funde con
+  El menú y la tarjeta, al cambiar de sitio, se mueven de verdad (`dock.rs`: `there`, `card_room`): el menú sale por su
+  borde y entra por el nuevo; la tarjeta se hunde en el suyo y luego sale por el otro (no cruza: lo pidió el usuario),
+  también al ocultarla; y la página se estira a la vez. Fundirlos enseñaba dos interfaces
+  encimadas (al usuario no le gustó). Lo que cambia la ventana entera (colores, idioma) sí se funde con
   cómo se veía antes (`motion::finish` con `turns`; con los mismos colores, lo que no cambia no se toca, o se
   oscurecería a medias). Una página centrada que crece sube poco a poco (`theme::middle`).
   Al abrir algo, `theme::Trip` calcula al empezar

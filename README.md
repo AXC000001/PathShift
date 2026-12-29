@@ -166,3 +166,6 @@ versiones modificadas que distribuyas deben seguir siendo libres bajo la misma
 licencia.
 
 Se ofrece **sin ninguna garantía**. Ten copias de seguridad de lo importante.
+
+La letra es [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), de The Noto Project Authors, con licencia
+[SIL Open Font License 1.1](assets/fonts/OFL.txt).
