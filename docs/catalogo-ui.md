@@ -213,7 +213,7 @@ Lo de la web no se copia tal cual a Rust: se toma la fórmula o la idea.
 | L1 | Hay 43 espacios de 4 y 8 escritos a mano, y algunos sueltos de 9, 10, 12 y 14 | Darles nombre en `theme.rs` y quitar los raros | S |
 | L2 | Tres valores fuera del tema: rojo de cerrar, azul de la luz y la letra de «Suelta aquí» | Pasarlos a `theme.rs` | S |
 | L3 | «Trabajando…» se dibuja por separado en 10 sitios | Una sola pieza en `theme.rs` | S |
-| L4 | `manager.rs` y `move_link.rs` son muy largos, y `confirm_window` ronda las 200 líneas | Partirlos por pantalla | M |
+| L4 ✓ | `manager.rs` y `move_link.rs` son muy largos, y `confirm_window` ronda las 200 líneas | Partirlos por pantalla | M |
 | L5 | Las capturas de comprobación se hacen a mano | `egui_kittest`, después de A5 | M |
 
 ### 6.3 Agregar

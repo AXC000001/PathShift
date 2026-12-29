@@ -5,13 +5,14 @@
 
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
 
 use super::i18n::t;
 use super::journal::Stage;
 use super::busy::Busy;
+use super::place::{self, Drive, Plug};
 use super::{busy, count, detector, human_bytes, safe_fs, LinkKind};
 use crate::tr;
 
@@ -36,6 +37,11 @@ pub struct Scan {
     pub bytes: u64,
     pub files: u64,
     pub dirs: u64,
+    pub links: u64,
+    /// El archivo más grande.
+    pub largest: (u64, PathBuf),
+    /// Archivos que solo están en la nube.
+    pub online: u64,
 }
 
 /// Cada paso, en el orden en que van.
@@ -214,37 +220,7 @@ pub fn build_plan_until(
         return plan;
     }
 
-    let protected = protected_paths(opts);
-    let roots = program_roots();
-    for (role, path) in [(t("origen", "source"), &source), (t("destino", "destination"), &dest)] {
-        if let Some(hit) = protected_hit(path, &protected) {
-            plan.block(tr!(
-                "El {role} toca una carpeta protegida del sistema ({}). \
-                 Elige la carpeta concreta de una aplicación.",
-                "The {role} touches a protected system folder ({}). \
-                 Choose the specific folder of an application.",
-                hit.display()
-            ));
-        } else if let Some(hit) = windows_component(path, &roots) {
-            plan.block(tr!(
-                "El {role} es un componente de Windows ({}). Esto no se puede mover \
-                 ni en modo experto.",
-                "The {role} is a Windows component ({}). It cannot be moved, \
-                 not even in expert mode.",
-                hit.display()
-            ));
-        } else if opts.allow_program_dirs && roots.iter().any(|r| is_inside(path, r)) {
-            plan.warn(tr!(
-                "\u{E2DE} El {role} está en una carpeta de programas. Algunos programas, \
-                 actualizaciones o antivirus pueden fallar con un enlace ahí.",
-                "\u{E2DE} The {role} is in a program folder. Some programs, \
-                 updates or antivirus software may fail with a link there."
-            ));
-        }
-    }
-    if same_path(&source, &dest) || is_inside(&dest, &source) || is_inside(&source, &dest) {
-        plan.block(t("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.", "Source and destination cannot be the same folder or be inside each other."));
-    }
+    check_places(&mut plan, &source, &dest, opts);
 
     let source_ok = check_source(&mut plan, &source);
     if source_ok && !busy::may_rename(&source) {
@@ -260,6 +236,9 @@ pub fn build_plan_until(
     check_kind(&mut plan, kind);
 
     let same_volume = volume(&source) == volume(&dest);
+    let (from, to) = (Drive::of(&source), Drive::of(&dest).filter(|_| !same_volume));
+    check_drives(&mut plan, from.as_ref(), to.as_ref(), kind);
+    check_cloud(&mut plan, &source, &dest, &place::cloud_folders());
     if same_volume {
         plan.warn(t(
             "Origen y destino están en el mismo disco: se moverá al instante, \
@@ -274,16 +253,8 @@ pub fn build_plan_until(
     if source_ok && plan.can_execute() {
         let scan = scan_source(&mut plan, &source, same_volume, progress, stop);
         if let (false, Some(anchor)) = (same_volume, &dest_anchor) {
-            check_space(&mut plan, anchor, scan.bytes);
-            if let (Some(source_free), Some(dest_free)) = (free_space(&source), free_space(anchor)) {
-                plan.space = Some(SpaceForecast {
-                    source_drive: drive_label(&source),
-                    source_free,
-                    dest_drive: drive_label(&dest),
-                    dest_free,
-                    bytes: scan.bytes,
-                });
-            }
+            forecast(&mut plan, &source, &dest, anchor, scan.bytes);
+            check_copy(&mut plan, &scan, to.as_ref(), place::battery());
         }
         plan.scan = Some(scan);
     }
@@ -309,6 +280,147 @@ pub fn build_plan_until(
         });
     }
     plan
+}
+
+/// Lo que el disco de origen o el de destino (`None`: es el mismo) no admiten.
+fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Drive>, kind: LinkKind) {
+    if let Some(d) = from.filter(|d| !d.links) {
+        plan.block(tr!(
+            "En {} no se pueden crear enlaces: su formato es {}. Hace falta que ese disco sea NTFS.",
+            "Links cannot be created on {}: its format is {}. That drive has to be NTFS.",
+            d.name,
+            d.system
+        ));
+    }
+    let Some(to) = to else { return };
+    match to.plug {
+        Plug::Inside => {}
+        Plug::External => plan.warn(tr!(
+            "{} se puede desconectar. Mientras no esté, los programas que usen esta carpeta no la encontrarán. No lo quites con uno de ellos abierto.",
+            "{} can be unplugged. While it is not there, the programs that use this folder will not find it. Do not remove it with one of them open.",
+            to.name
+        )),
+        Plug::Network if kind == LinkKind::Junction => plan.block(tr!(
+            "{} es una unidad de red y una Junction no puede apuntar a ella. Elige un disco de esta PC.",
+            "{} is a network drive and a Junction cannot point to it. Choose a drive of this computer.",
+            to.name
+        )),
+        Plug::Network => plan.warn(tr!(
+            "{} es una unidad de red. Sin conexión, los programas que usen esta carpeta no la encontrarán, y algunos no admiten trabajar así.",
+            "{} is a network drive. Without a connection, the programs that use this folder will not find it, and some do not support working like this.",
+            to.name
+        )),
+    }
+    // De una unidad de red no se sabe bien qué guarda por debajo.
+    if !to.links && to.plug != Plug::Network {
+        plan.warn(tr!(
+            "{} tiene formato {}, no NTFS. No guarda los permisos de los archivos, y algunos programas pueden notarlo.",
+            "{} is formatted as {}, not NTFS. It does not keep file permissions, and some programs may notice.",
+            to.name,
+            to.system
+        ));
+    }
+}
+
+/// OneDrive no entra en los enlaces.
+fn check_cloud(plan: &mut Plan, source: &Path, dest: &Path, clouds: &[PathBuf]) {
+    if place::in_cloud(source, clouds) {
+        plan.warn(t(
+            "Esta carpeta está en OneDrive. OneDrive no sigue los enlaces: dejará de guardarla en la nube y puede quitarla de tus otros equipos.",
+            "This folder is in OneDrive. OneDrive does not follow links: it will stop saving it to the cloud and may remove it from your other devices.",
+        ));
+    } else if place::in_cloud(dest, clouds) {
+        plan.warn(t(
+            "El destino está en OneDrive. Subirá todo a la nube, gastará tu espacio de allí y puede dejar archivos solo en línea, que los programas tardan en abrir.",
+            "The destination is in OneDrive. It will upload everything to the cloud, use up your space there and may leave files online only, which programs are slow to open.",
+        ));
+    }
+}
+
+/// Lo que puede fallar al copiar a otro disco, según lo que hay dentro. `battery`: lo que queda, sin enchufar.
+fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, battery: Option<u8>) {
+    const LOW_BATTERY: u8 = 50;
+    if let Some(d) = to {
+        if d.too_big(scan.largest.0) {
+            plan.block(tr!(
+                "{} tiene formato FAT32 y no admite archivos de 4 GB o más. {} ocupa {}.",
+                "{} is formatted as FAT32 and does not take files of 4 GB or more. {} takes {}.",
+                d.name,
+                strip_verbatim(&scan.largest.1).display(),
+                human_bytes(scan.largest.0)
+            ));
+        }
+        if !d.links && scan.links > 0 && d.plug != Plug::Network {
+            plan.block(tr!(
+                "Dentro hay enlaces y {} no puede guardarlos: su formato es {}. Elige un disco NTFS.",
+                "There are links inside and {} cannot store them: its format is {}. Choose an NTFS drive.",
+                d.name,
+                d.system
+            ));
+        }
+    }
+    if scan.online > 0 {
+        plan.warn(tr!(
+            "Hay archivos que solo están en la nube: {}. Para copiarlos, Windows tiene que descargarlos antes. Hace falta internet y puede tardar.",
+            "Some files are only in the cloud: {}. To copy them, Windows has to download them first. It needs internet and may take a while.",
+            scan.online
+        ));
+    }
+    if let Some(left) = battery.filter(|b| *b < LOW_BATTERY) {
+        plan.warn(tr!(
+            "La PC no está enchufada y le queda un {left} % de batería. Conéctala antes de mover: si se apaga a medias, habrá que empezar otra vez.",
+            "The computer is not plugged in and has {left} % of battery left. Plug it in before moving: if it turns off halfway, you will have to start again."
+        ));
+    }
+}
+
+/// Que ninguno de los dos sitios sea de Windows, ni uno esté dentro del otro.
+fn check_places(plan: &mut Plan, source: &Path, dest: &Path, opts: Options) {
+    let protected = protected_paths(opts);
+    let roots = program_roots();
+    for (role, path) in [(t("origen", "source"), source), (t("destino", "destination"), dest)] {
+        if let Some(hit) = protected_hit(path, &protected) {
+            plan.block(tr!(
+                "El {role} toca una carpeta protegida del sistema ({}). \
+                 Elige la carpeta concreta de una aplicación.",
+                "The {role} touches a protected system folder ({}). \
+                 Choose the specific folder of an application.",
+                hit.display()
+            ));
+        } else if let Some(hit) = windows_component(path, &roots) {
+            plan.block(tr!(
+                "El {role} es un componente de Windows ({}). Esto no se puede mover \
+                 ni en modo experto.",
+                "The {role} is a Windows component ({}). It cannot be moved, \
+                 not even in expert mode.",
+                hit.display()
+            ));
+        } else if opts.allow_program_dirs && roots.iter().any(|r| is_inside(path, r)) {
+            plan.warn(tr!(
+                "\u{E2DE} El {role} está en una carpeta de programas. Algunos programas, \
+                 actualizaciones o antivirus pueden fallar con un enlace ahí.",
+                "\u{E2DE} The {role} is in a program folder. Some programs, \
+                 updates or antivirus software may fail with a link there."
+            ));
+        }
+    }
+    if same_path(source, dest) || is_inside(dest, source) || is_inside(source, dest) {
+        plan.block(t("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.", "Source and destination cannot be the same folder or be inside each other."));
+    }
+}
+
+/// Si cabe, y cómo quedarán los dos discos.
+fn forecast(plan: &mut Plan, source: &Path, dest: &Path, anchor: &Path, bytes: u64) {
+    check_space(plan, anchor, bytes);
+    if let (Some(source_free), Some(dest_free)) = (free_space(source), free_space(anchor)) {
+        plan.space = Some(SpaceForecast {
+            source_drive: drive_label(source),
+            source_free,
+            dest_drive: drive_label(dest),
+            dest_free,
+            bytes,
+        });
+    }
 }
 
 fn check_source(plan: &mut Plan, source: &Path) -> bool {
@@ -552,7 +664,12 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
         } else {
             scan.files += 1;
             let can_read = readable(entry.path()) || same_volume;
-            let size = entry.metadata().map(|m| m.len());
+            let meta = entry.metadata();
+            scan.online += u64::from(meta.as_ref().is_ok_and(|m| place::only_online(m.file_attributes())));
+            let size = meta.map(|m| m.len());
+            if size.as_ref().is_ok_and(|n| *n > scan.largest.0) {
+                scan.largest = (*size.as_ref().unwrap_or(&0), entry.path().to_path_buf());
+            }
             scan.bytes += size.as_ref().map_or(0, |n| *n);
             if size.is_err() || !can_read {
                 unreadable.push(strip_verbatim(entry.path()));
@@ -591,6 +708,7 @@ fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, progress: &Ato
             human_bytes(scan.bytes)
         ));
     }
+    scan.links = links.len() as u64;
     if let Some(first) = links.first() {
         plan.warn(tr!(
             "Contiene {} (p. ej. {}). Se copiarán como enlaces, sin copiar su contenido.", "It contains {} (e.g. {}). They will be copied as links, without copying their content.",
@@ -702,7 +820,12 @@ fn key(p: &Path) -> Vec<String> {
 }
 
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
-    key(&strip_verbatim(a)) == key(&strip_verbatim(b))
+    path_key(a) == path_key(b)
+}
+
+/// Dos rutas que son la misma dan lo mismo: para buscar entre muchas.
+pub(crate) fn path_key(p: &Path) -> Vec<String> {
+    key(&strip_verbatim(p))
 }
 
 /// `true` si `child` está estrictamente dentro de `parent` (por componentes).
@@ -934,6 +1057,45 @@ mod tests {
         plan.checks
             .iter()
             .any(|c| c.level == Level::Block && c.msg.contains(needle))
+    }
+
+    #[test]
+    fn what_a_drive_does_not_take_is_said_before_moving() {
+        let drive = |system: &str, plug| Drive { name: "E:".into(), system: system.into(), links: system == "NTFS", plug };
+        let run = |from: &Drive, to: Option<&Drive>, kind, scan: &Scan, battery| {
+            let mut plan = Plan::default();
+            check_drives(&mut plan, Some(from), to, kind);
+            check_copy(&mut plan, scan, to, battery);
+            plan
+        };
+        let (ntfs, fat) = (drive("NTFS", Plug::Inside), drive("FAT32", Plug::External));
+        let small = Scan { largest: (10, "a".into()), ..Default::default() };
+        let warned = |p: &Plan, s: &str| p.checks.iter().any(|c| c.level == Level::Warn && c.msg.contains(s));
+        // Todo normal: ni una palabra.
+        assert!(run(&ntfs, Some(&ntfs), LinkKind::Junction, &small, None).checks.is_empty());
+        assert!(run(&ntfs, None, LinkKind::Junction, &small, Some(90)).checks.is_empty());
+        assert!(blocked_with(&run(&fat, None, LinkKind::Junction, &small, None), "no se pueden crear enlaces"));
+        let usb = run(&ntfs, Some(&fat), LinkKind::Junction, &small, Some(20));
+        assert!(usb.can_execute() && warned(&usb, "desconectar") && warned(&usb, "no NTFS") && warned(&usb, "20 %"), "{:?}", usb.checks);
+        let huge = Scan { largest: (place::FAT32_LIMIT, "peli.mkv".into()), links: 1, online: 3, ..Default::default() };
+        let p = run(&ntfs, Some(&fat), LinkKind::Junction, &huge, None);
+        assert!(blocked_with(&p, "peli.mkv") && blocked_with(&p, "Dentro hay enlaces") && warned(&p, "solo están en la nube: 3"));
+        let net = drive("NTFS", Plug::Network);
+        assert!(blocked_with(&run(&ntfs, Some(&net), LinkKind::Junction, &small, None), "unidad de red"));
+        assert!(warned(&run(&ntfs, Some(&net), LinkKind::Symlink, &small, None), "unidad de red"));
+    }
+
+    #[test]
+    fn the_cloud_does_not_follow_links() {
+        let clouds = [PathBuf::from(r"C:\Users\X\OneDrive")];
+        let said = |from: &str, to: &str| {
+            let mut plan = Plan::default();
+            check_cloud(&mut plan, Path::new(from), Path::new(to), &clouds);
+            plan.checks.into_iter().map(|c| c.msg).collect::<String>()
+        };
+        assert!(said(r"C:\Users\X\OneDrive\Fotos", r"D:\Fotos").contains("Esta carpeta está en OneDrive"));
+        assert!(said(r"C:\Fotos", r"C:\Users\X\OneDrive\Fotos").contains("El destino está en OneDrive"));
+        assert!(said(r"C:\Fotos", r"D:\Fotos").is_empty());
     }
 
     #[test]

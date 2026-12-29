@@ -20,6 +20,7 @@ pub mod taskbar;
 pub mod theme;
 pub mod tray;
 mod unblock;
+mod unseen;
 pub mod window_bar;
 
 pub use move_link::ToLinks;

@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::core::keys::Act;
 use crate::core::journal::{Journal, Operation, Stage};
-use crate::core::settings::WindowPlace;
+use crate::core::settings::{Settings, WindowPlace};
 use crate::core::awake::Awake;
 use crate::core::{batch, clipboard, data_dir, instance, power, shell_menu};
 use crate::ui::taskbar::Taskbar;
@@ -47,6 +47,37 @@ struct TopNotice {
     closing: bool,
     pending: Vec<Operation>,
     message: Option<(egui::Color32, String)>,
+}
+
+/// Una operación a medias. Devuelve si se pidió revertirla.
+fn unfinished(ui: &mut egui::Ui, op: &Operation, can_revert: bool) -> bool {
+    let mut revert = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(
+            yellow(),
+            tr!(
+                "\u{E4E0} Operación a medias: {}  ->  {} (se quedó en «{}»).",
+                "\u{E4E0} Unfinished operation: {}  ->  {} (stopped at «{}»).",
+                op.source.display(),
+                op.dest.display(),
+                op.stage.label()
+            ),
+        );
+        let button = ui
+            .add_enabled(can_revert, ui::theme::button(t("\u{E08A} Revertir", "\u{E08A} Revert")))
+            .on_hover_text(t(
+                "Deja todo como estaba antes de empezar. No borra datos originales.",
+                "Puts everything back as it was before starting. Original data is not deleted.",
+            ));
+        revert = button.clicked();
+    });
+    if op.stage == Stage::RollbackFailed {
+        if let Some(err) = &op.error {
+            ui.colored_label(red(), tr!("   La reversión automática falló: {err}", "   The automatic revert failed: {err}"));
+            ui::help::why(ui, err);
+        }
+    }
+    revert
 }
 
 struct PowerOff {
@@ -118,6 +149,10 @@ pub struct PathShiftApp {
     off: Option<PowerOff>,
     /// Idioma con el que se escribieron los mensajes que hay en pantalla.
     lang: i18n::Lang,
+    /// Dónde quedó el archivo de ajustes si estaba dañado, hasta que se cierre el aviso.
+    damaged: Option<PathBuf>,
+    /// Lo que dice ese aviso mientras se va.
+    damaged_said: String,
     /// Carpetas que llegan de otra ventana que se intentó abrir.
     requests: mpsc::Receiver<Vec<PathBuf>>,
     taskbar: Option<Taskbar>,
@@ -132,6 +167,7 @@ impl PathShiftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, folder: Option<PathBuf>, data_dir: Option<PathBuf>) -> Self {
         ui::theme::apply(&cc.egui_ctx);
         // El idioma primero: hasta los errores al abrir salen en el correcto.
+        let damaged = Settings::default_path().and_then(|p| Settings::rescue(&p));
         let settings = ui::settings::SettingsState::load();
         cc.egui_ctx.set_zoom_factor(settings.scale());
         let lang = settings.get().lang();
@@ -169,6 +205,8 @@ impl PathShiftApp {
             close_blocked: false,
             off: None,
             lang,
+            damaged,
+            damaged_said: String::new(),
             requests: watch_requests(&cc.egui_ctx, data_dir),
             taskbar: window_id(cc).and_then(Taskbar::new),
             window_bar: window_id(cc).and_then(|id| WindowBar::new(&cc.egui_ctx, id)),
@@ -199,8 +237,8 @@ impl PathShiftApp {
         self.create_link.is_busy() || self.manager.is_busy() || self.revert.is_some()
     }
 
-    /// Aviso de operaciones que quedaron a medias, con botón para revertirlas.
-    fn pending_banner(&mut self, ctx: &egui::Context) {
+    /// Recoge cómo acabó la reversión.
+    fn poll_revert(&mut self) {
         if let Some(rx) = &self.revert {
             if let Ok(result) = rx.try_recv() {
                 self.revert = None;
@@ -211,7 +249,11 @@ impl PathShiftApp {
                 });
             }
         }
+    }
 
+    /// Aviso de operaciones que quedaron a medias, con botón para revertirlas.
+    fn pending_banner(&mut self, ctx: &egui::Context) {
+        self.poll_revert();
         let journal = match &self.journal {
             Ok(j) => j.clone(),
             Err(e) => {
@@ -251,34 +293,9 @@ impl PathShiftApp {
                 );
             }
             for op in &said.pending {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        yellow(),
-                        tr!(
-                            "\u{E4E0} Operación a medias: {}  ->  {} (se quedó en «{}»).",
-                            "\u{E4E0} Unfinished operation: {}  ->  {} (stopped at «{}»).",
-                            op.source.display(),
-                            op.dest.display(),
-                            op.stage.label()
-                        ),
-                    );
-                    let can_revert = !self.busy();
-                    let button = ui
-                        .add_enabled(can_revert, ui::theme::button(t("\u{E08A} Revertir", "\u{E08A} Revert")))
-                        .on_hover_text(t(
-                            "Deja todo como estaba antes de empezar. No borra datos originales.",
-                            "Puts everything back as it was before starting. Original data is not deleted.",
-                        ));
-                    if button.clicked() && open {
-                        self.revert_msg = None;
-                        self.revert = Some(start_revert(ctx, journal.clone(), op.id));
-                    }
-                });
-                if op.stage == Stage::RollbackFailed {
-                    if let Some(err) = &op.error {
-                        ui.colored_label(red(), tr!("   La reversión automática falló: {err}", "   The automatic revert failed: {err}"));
-                        ui::help::why(ui, err);
-                    }
+                if unfinished(ui, op, !self.busy()) && open {
+                    self.revert_msg = None;
+                    self.revert = Some(start_revert(ctx, journal.clone(), op.id));
                 }
             }
             if self.revert.is_some() {
@@ -306,6 +323,26 @@ impl PathShiftApp {
 }
 
 impl PathShiftApp {
+    /// Los ajustes volvieron a los de fábrica: si no se dice, parece que PathShift los olvidó.
+    fn damaged_banner(&mut self, ctx: &egui::Context) {
+        if let Some(aside) = &self.damaged {
+            self.damaged_said = tr!(
+                "\u{E4E0} No se pudieron leer tus ajustes y se usan los de fábrica. Tus carpetas y enlaces están bien. El archivo dañado quedó en {}.",
+                "\u{E4E0} Your settings could not be read and the defaults are in use. Your folders and links are fine. The damaged file was kept in {}.",
+                aside.display()
+            );
+        }
+        let mut dismiss = false;
+        ui::theme::strip(ctx, "damaged_settings", true, self.damaged.is_some(), |ui| {
+            ui.colored_label(yellow(), &self.damaged_said);
+            ui.horizontal(|ui| dismiss = ui.add(ui::theme::button(t("Entendido", "Got it"))).clicked());
+            ui::help::why(ui, &self.damaged_said);
+        });
+        if dismiss {
+            self.damaged = None;
+        }
+    }
+
     /// Arrastrar carpetas desde el Explorador: mientras se arrastran, aviso encima de todo;
     /// al soltarlas se añaden a «Mover carpeta», o a «Solo enlazar» si es la página abierta.
     /// Con una operación en curso no se hace nada.
@@ -760,6 +797,7 @@ impl PathShiftApp {
     }
 
     fn page(&mut self, ctx: &egui::Context) {
+        self.damaged_banner(ctx);
         self.pending_banner(ctx);
         self.health_banner(ctx);
         self.folder_drop(ctx);

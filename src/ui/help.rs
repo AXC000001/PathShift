@@ -342,6 +342,8 @@ mod tests {
         "Cancelada. No se movió nada.", "cancelada",
         // El informe que se copia, no un fallo.
         "PathShift {VERSION}", "sí",
+        // Se explican solos: salen cuando no hay ventana donde abrir la Ayuda.
+        "PathShift no pudo abrir su ventana", "PathShift tuvo un error",
         // Interfaz: cuentas y un botón apagado.
         "Desactivado: no se pudo abrir", "{bad} con problemas", "1 con problemas",
     ];

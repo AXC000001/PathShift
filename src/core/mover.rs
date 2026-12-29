@@ -6,6 +6,7 @@
 //! - Si un paso falla, se revierte todo lo anterior.
 //! - La copia solo se borra cuando el original está de vuelta en su sitio.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::durable::{self, FRESH, SHORT};
 use super::journal::{Journal, Operation, Stage};
-use super::preflight::{self, same_path, with_suffix, Level, BACKUP_SUFFIX};
+use super::preflight::{self, path_key, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
 use super::i18n::t;
 use super::{busy, copier::{self, Cancel}, count, human_bytes, scan, volume, LinkKind};
@@ -249,22 +250,19 @@ pub fn leftovers(op: &Operation) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// ¿Hay una operación POSTERIOR que usa las mismas carpetas? Entonces los
-/// `.bak` / copias que se ven en disco son de esa, no de esta.
-pub fn superseded(journal: &Journal, id: u64) -> bool {
-    let ops = journal.ops();
-    let Some(pos) = ops.iter().position(|o| o.id == id) else {
-        return false;
-    };
-    let op = &ops[pos];
-    ops[pos + 1..]
-        .iter()
-        .filter(|n| n.stage != Stage::RolledBack)
-        .any(|n| {
-            [&n.source, &n.dest]
-                .iter()
-                .any(|p| same_path(p, &op.source) || same_path(p, &op.dest))
-        })
+/// Las operaciones cuyas carpetas usa otra POSTERIOR: los `.bak` / copias que se ven en disco son de esa, no de ellas.
+pub fn superseded(ops: &[Operation]) -> HashSet<u64> {
+    let (mut later, mut old) = (HashSet::new(), HashSet::new());
+    for op in ops.iter().rev() {
+        let paths = [path_key(&op.source), path_key(&op.dest)];
+        if paths.iter().any(|p| later.contains(p)) {
+            old.insert(op.id);
+        }
+        if op.stage != Stage::RolledBack {
+            later.extend(paths);
+        }
+    }
+    old
 }
 
 /// «Liberar espacio»: manda a la Papelera el original apartado (`.bak`).
@@ -380,7 +378,7 @@ pub fn discard_leftovers(journal: &mut Journal, id: u64, permanent: bool) -> io:
             "solo se pueden descartar sobrantes de una operación deshecha", "leftovers can only be discarded from an undone operation",
         )));
     }
-    if superseded(journal, id) {
+    if superseded(journal.ops()).contains(&id) {
         return Err(io::Error::other(t(
             "una operación más reciente usa estas carpetas; sus copias se gestionan allí", "a newer operation uses these folders; its copies are managed there",
         )));
@@ -1135,8 +1133,7 @@ mod tests {
         perform(o2, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &no_fault).unwrap();
         assert!(is_real_dir(&bak), "el .bak ahora es de la operación 2");
 
-        assert!(superseded(&f.journal, id));
-        assert!(!superseded(&f.journal, 2));
+        assert_eq!(superseded(f.journal.ops()), [id].into());
         assert!(discard_leftovers(&mut f.journal, id, true).is_err());
         assert!(is_real_dir(&bak), "no se tocó el respaldo de la operación nueva");
         assert!(is_real_dir(&f.dst));

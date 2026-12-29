@@ -82,80 +82,13 @@ pub fn show<S, R, A: Copy>(
         (new.title, new.open) = (title, None);
     }
 
-    let c = theme::colors();
     let mut clicked = None;
     let used = if wide {
-        let n = now.buttons.len() as f32;
-        let buttons = if n > 0.0 { n * theme::CONTROL_H + (n - 1.0) * BUTTON_GAP + theme::GAP } else { 0.0 };
-        let natural = known.content + buttons + 2.0 * theme::PAD;
-        let height = natural.max(out.content_size.y).min(all.height());
-        let rect = Rect::from_min_size(pos2(all.right() - SIDE_W, all.top()), vec2(SIDE_W, height));
-        ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.border));
-        ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
-        let inner = rect.shrink(theme::PAD);
-        new.content = theme::scroll_in(ui, inner.with_max_y(inner.bottom() - buttons), ("guide", now.title), true, |ui| {
-            told(ui);
-            motion::swap(ui, "guide", (now.title, &now.short.1), |ui| {
-                ui.label(RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
-                body(ui, st, &result);
-            });
-        });
-        for (i, b) in now.buttons.iter().rev().enumerate() {
-            let bottom = inner.bottom() - i as f32 * (theme::CONTROL_H + BUTTON_GAP);
-            let at = Rect::from_min_max(pos2(inner.left(), bottom - theme::CONTROL_H), pos2(inner.right(), bottom));
-            theme::inside(ui, at, egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-                theme::appear(ui, ("guide button", i), &b.text);
-                if button(ui, b) {
-                    clicked = Some(b.action);
-                }
-            });
-        }
+        let (height, natural) = side_box(ui, id, all, out.content_size.y, &now, &mut new, &mut clicked, |ui| body(ui, st, &result));
         theme::set_hidden(ui, hidden.max(natural - all.height()));
         Rect::from_min_size(all.min, vec2(all.width(), height.max(out.content_size.y).min(all.height())))
     } else {
-        let open = new.open.unwrap_or(now.important);
-        let row = theme::CONTROL_H + 2.0 * STRIP_PAD;
-        // Crece hacia arriba: los botones no se mueven de abajo.
-        let part = theme::ease(ui, id.with("strip"), open, theme::OPENING);
-        let content = (known.content + theme::GAP).min(all.height() * 0.55) * part;
-        new.strip = row + content;
-        let rect = all.with_min_y(all.bottom() - new.strip);
-        ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.accent));
-        ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
-        let inner = rect.shrink2(vec2(theme::PAD, STRIP_PAD));
-        if content > theme::GAP + 1.0 {
-            let at = inner.with_max_y(inner.top() + content - theme::GAP);
-            new.content = theme::scroll_in(ui, at, ("strip", now.title), true, |ui| {
-                told(ui);
-                motion::swap(ui, "guide", (now.title, &now.short.1), |ui| body(ui, st, &result));
-            });
-        }
-        let line = inner.with_min_y(inner.bottom() - theme::CONTROL_H);
-        theme::inside(ui, line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for b in now.buttons.iter().rev() {
-                if button(ui, b) {
-                    clicked = Some(b.action);
-                }
-            }
-            let (glyph, tip) = if open { (icon::CARET_DOWN, t("Ver menos", "Show less")) } else { (icon::CARET_UP, t("Ver más", "Show more")) };
-            let caret = theme::button(RichText::new(glyph).size(theme::ICON)).min_size(egui::Vec2::splat(theme::CONTROL_H));
-            if ui.add(caret).on_hover_text(tip).clicked() {
-                new.open = Some(!open);
-            }
-            let text = ui.available_rect_before_wrap();
-            theme::inside(ui, text, egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                theme::appear(ui, "guide strip", (open, now.title, &now.short.1));
-                if open {
-                    // El resumen ya está contado arriba.
-                    ui.add_space(9.0);
-                    theme::slide(ui, RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
-                    return;
-                }
-                theme::slide(ui, RichText::new(&now.short.0).color(c.text));
-                theme::slide(ui, RichText::new(&now.short.1).size(theme::SIZE_SMALL).color(c.text_weak));
-            });
-        });
+        strip(ui, id, all, &now, &mut new, &mut clicked, |ui| body(ui, st, &result));
         all
     };
     ui.allocate_rect(used, Sense::hover());
@@ -164,6 +97,86 @@ pub fn show<S, R, A: Copy>(
         ui.ctx().request_discard("alto del recuadro");
     }
     (result, clicked)
+}
+
+/// El recuadro de la derecha. `left`: cuánto mide lo de la izquierda. Devuelve cuánto mide y cuánto haría falta.
+#[allow(clippy::too_many_arguments)]
+fn side_box<A: Copy>(ui: &mut egui::Ui, id: egui::Id, all: Rect, left: f32, now: &Now<A>, new: &mut Known, clicked: &mut Option<A>, body: impl FnOnce(&mut egui::Ui)) -> (f32, f32) {
+    let c = theme::colors();
+    let n = now.buttons.len() as f32;
+    let buttons = if n > 0.0 { n * theme::CONTROL_H + (n - 1.0) * BUTTON_GAP + theme::GAP } else { 0.0 };
+    let natural = new.content + buttons + 2.0 * theme::PAD;
+    let height = natural.max(left).min(all.height());
+    let rect = Rect::from_min_size(pos2(all.right() - SIDE_W, all.top()), vec2(SIDE_W, height));
+    ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.border));
+    ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
+    let inner = rect.shrink(theme::PAD);
+    new.content = theme::scroll_in(ui, inner.with_max_y(inner.bottom() - buttons), ("guide", now.title), true, |ui| {
+        told(ui);
+        motion::swap(ui, "guide", (now.title, &now.short.1), |ui| {
+            ui.label(RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
+            body(ui);
+        });
+    });
+    for (i, b) in now.buttons.iter().rev().enumerate() {
+        let bottom = inner.bottom() - i as f32 * (theme::CONTROL_H + BUTTON_GAP);
+        let at = Rect::from_min_max(pos2(inner.left(), bottom - theme::CONTROL_H), pos2(inner.right(), bottom));
+        theme::inside(ui, at, egui::Layout::top_down_justified(egui::Align::Center), |ui| {
+            theme::appear(ui, ("guide button", i), &b.text);
+            if button(ui, b) {
+                *clicked = Some(b.action);
+            }
+        });
+    }
+    (height, natural)
+}
+
+/// La franja de abajo, en una ventana estrecha.
+fn strip<A: Copy>(ui: &mut egui::Ui, id: egui::Id, all: Rect, now: &Now<A>, new: &mut Known, clicked: &mut Option<A>, body: impl FnOnce(&mut egui::Ui)) {
+    let c = theme::colors();
+    let open = new.open.unwrap_or(now.important);
+    let row = theme::CONTROL_H + 2.0 * STRIP_PAD;
+    // Crece hacia arriba: los botones no se mueven de abajo.
+    let part = theme::ease(ui, id.with("strip"), open, theme::OPENING);
+    let content = (new.content + theme::GAP).min(all.height() * 0.55) * part;
+    new.strip = row + content;
+    let rect = all.with_min_y(all.bottom() - new.strip);
+    ui.painter().rect(rect, theme::CARD_RADIUS, c.surface, Stroke::new(1.0_f32, c.accent));
+    ui.painter().add(motion::light(ui, id, rect, theme::CARD_RADIUS));
+    let inner = rect.shrink2(vec2(theme::PAD, STRIP_PAD));
+    if content > theme::GAP + 1.0 {
+        let at = inner.with_max_y(inner.top() + content - theme::GAP);
+        new.content = theme::scroll_in(ui, at, ("strip", now.title), true, |ui| {
+            told(ui);
+            motion::swap(ui, "guide", (now.title, &now.short.1), |ui| body(ui));
+        });
+    }
+    let line = inner.with_min_y(inner.bottom() - theme::CONTROL_H);
+    theme::inside(ui, line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        for b in now.buttons.iter().rev() {
+            if button(ui, b) {
+                *clicked = Some(b.action);
+            }
+        }
+        let (glyph, tip) = if open { (icon::CARET_DOWN, t("Ver menos", "Show less")) } else { (icon::CARET_UP, t("Ver más", "Show more")) };
+        let caret = theme::button(RichText::new(glyph).size(theme::ICON)).min_size(egui::Vec2::splat(theme::CONTROL_H));
+        if ui.add(caret).on_hover_text(tip).clicked() {
+            new.open = Some(!open);
+        }
+        let text = ui.available_rect_before_wrap();
+        theme::inside(ui, text, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            theme::appear(ui, "guide strip", (open, now.title, &now.short.1));
+            if open {
+                // El resumen ya está contado arriba.
+                ui.add_space(9.0);
+                theme::slide(ui, RichText::new(now.title).font(theme::strong_font(theme::SIZE_BODY)).color(c.text));
+                return;
+            }
+            theme::slide(ui, RichText::new(&now.short.0).color(c.text));
+            theme::slide(ui, RichText::new(&now.short.1).size(theme::SIZE_SMALL).color(c.text_weak));
+        });
+    });
 }
 
 /// Aire de lo que se cuenta: más junto que los controles de una página.

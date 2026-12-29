@@ -1,3 +1,4 @@
+pub mod alert;
 pub mod awake;
 pub mod batch;
 pub mod busy;
@@ -15,6 +16,7 @@ pub mod interface;
 pub mod journal;
 pub mod keys;
 pub mod mover;
+pub mod place;
 pub mod power;
 pub mod preflight;
 pub mod program;

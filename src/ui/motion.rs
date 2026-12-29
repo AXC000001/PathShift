@@ -35,6 +35,10 @@ fn state(ctx: &Context) -> State {
 /// Windows tiene puestas las animaciones (Accesibilidad > Efectos visuales).
 fn windows_on() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    // Las pruebas no dependen de la PC: en los servidores de GitHub están apagadas. Lo contrario se prueba con `pretend`.
+    if cfg!(test) {
+        return true;
+    }
     let mut on: i32 = 1;
     // SAFETY: Windows escribe un BOOL (32 bits) en `on`, que vive toda la llamada.
     let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
@@ -1273,6 +1277,21 @@ impl Leaving {
         }
         now.lines.push(Line { key, rect, off, shapes: Arc::new(shapes.unwrap_or_default()) });
         out
+    }
+
+    /// Solo el hueco de una fila que no se ve. `false`: se está moviendo, hay que dibujarla.
+    pub fn skip(&mut self, ui: &mut egui::Ui, key: Id, height: f32) -> bool {
+        if self.now.as_ref().is_some_and(|n| n.shuffle.is_some() || n.fresh.iter().any(|f| f.0 == key)) {
+            return false;
+        }
+        self.shrink(ui);
+        self.last = Some(key);
+        let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.cursor().top()..=ui.cursor().top() + height);
+        ui.allocate_space(rect.size());
+        if let Some(now) = &mut self.now {
+            now.lines.push(Line { key, rect, off: 0.0, shapes: Arc::default() });
+        }
+        true
     }
 
     /// Las que se están yendo justo aquí.

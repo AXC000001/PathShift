@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::core::elevate;
+use crate::core::{alert, elevate, i18n};
 use crate::core::instance::{self, Instance};
 use crate::core::settings::{Settings, WindowPlace};
 
 fn main() -> eframe::Result {
+    // Desde el principio: si algo falla antes de haber ventana, hay que poder decirlo.
+    let settings = Settings::default_path().map(|p| Settings::load(&p)).unwrap_or_default();
+    i18n::set(settings.lang());
+    alert::on_crash();
     // Carpeta que llega del clic derecho del Explorador.
     let folder = std::env::args_os().nth(1).map(PathBuf::from);
     // O se abre como administrador para seguir con lo de la otra ventana, que se está cerrando.
@@ -44,7 +48,7 @@ fn main() -> eframe::Result {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
     }
-    if let Some(place) = Settings::default_path().and_then(|p| Settings::load(&p).window) {
+    if let Some(place) = settings.window {
         viewport = viewport.with_inner_size(place.size).with_maximized(place.maximized);
         if on_a_monitor(&place) {
             viewport = viewport.with_position(place.pos);
@@ -57,6 +61,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(app::PathShiftApp::new(cc, folder, data_dir)))),
     )
+    .inspect_err(|e| alert::no_window(&e.to_string()))
 }
 
 /// ¿Sigue conectado el monitor donde estaba la barra de título? Si no, la ventana

@@ -205,6 +205,15 @@ impl Settings {
 
     /// Si no existe o está dañado se usan los valores por defecto (los más
     /// prudentes), sin sobrescribir el archivo dañado.
+    /// Si el archivo está dañado, guarda una copia aparte (el siguiente guardado lo pisaría) y dice dónde.
+    pub fn rescue(path: &Path) -> Option<PathBuf> {
+        let bytes = fs::read(path).ok()?;
+        serde_json::from_slice::<Self>(&bytes).err()?;
+        let aside = path.with_extension("json.bad");
+        durable::save(&aside, &bytes).ok()?;
+        Some(aside)
+    }
+
     pub fn load(path: &Path) -> Self {
         let mut s: Self = fs::read(path)
             .ok()
@@ -247,6 +256,19 @@ mod tests {
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(Settings::rescue(&path), None);
+        Settings::default().save(&path).unwrap();
+        assert_eq!(Settings::rescue(&path), None);
+        fs::write(&path, b"{ roto").unwrap();
+        let aside = Settings::rescue(&path).unwrap();
+        Settings::load(&path).save(&path).unwrap();
+        assert_eq!(fs::read(aside).unwrap(), b"{ roto");
     }
 
     #[test]
