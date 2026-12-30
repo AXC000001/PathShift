@@ -402,9 +402,12 @@ mod tests {
         None
     }
 
+    /// Los textos de `dir` y, si no es la raíz, también los de sus carpetas.
     fn sources(dir: &str) -> Vec<(String, String)> {
+        let depth = if dir.is_empty() { 1 } else { usize::MAX };
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(dir);
-        let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "rs"));
+        let files = walkdir::WalkDir::new(dir).max_depth(depth).into_iter().map(|e| e.unwrap().into_path());
+        let files = files.filter(|p| p.extension().is_some_and(|e| e == "rs") && p.file_name().is_some_and(|n| n != "tests.rs"));
         files.map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap())).collect()
     }
 

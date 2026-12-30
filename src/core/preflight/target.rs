@@ -1,0 +1,200 @@
+//! El sitio al que va: si vale, si cabe y si sus discos lo admiten.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::os::windows::ffi::OsStrExt;
+
+use crate::tr;
+use crate::core::{busy, detector, human_bytes, LinkKind, safe_fs};
+use crate::core::i18n::t;
+use crate::core::place::{Drive, Plug};
+use super::{Plan, Scan, SpaceForecast};
+use super::paths::{drive_label, free_dest, strip_verbatim, with_suffix};
+
+/// Lo que el disco de origen o el de destino (`None`: es el mismo) no admiten.
+pub(super) fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Drive>, kind: LinkKind) {
+    if let Some(d) = from.filter(|d| !d.links) {
+        plan.block(tr!(
+            "En {} no se pueden crear enlaces: su formato es {}. Hace falta que ese disco sea NTFS.",
+            "Links cannot be created on {}: its format is {}. That drive has to be NTFS.",
+            d.name,
+            d.system
+        ));
+    }
+    let Some(to) = to else { return };
+    match to.plug {
+        Plug::Inside => {}
+        Plug::External => plan.warn(tr!(
+            "{} se puede desconectar. Mientras no esté, los programas que usen esta carpeta no la encontrarán. No lo quites con uno de ellos abierto.",
+            "{} can be unplugged. While it is not there, the programs that use this folder will not find it. Do not remove it with one of them open.",
+            to.name
+        )),
+        Plug::Network if kind == LinkKind::Junction => plan.block(tr!(
+            "{} es una unidad de red y una Junction no puede apuntar a ella. Elige un disco de esta PC.",
+            "{} is a network drive and a Junction cannot point to it. Choose a drive of this computer.",
+            to.name
+        )),
+        Plug::Network => plan.warn(tr!(
+            "{} es una unidad de red. Sin conexión, los programas que usen esta carpeta no la encontrarán, y algunos no admiten trabajar así.",
+            "{} is a network drive. Without a connection, the programs that use this folder will not find it, and some do not support working like this.",
+            to.name
+        )),
+    }
+    // De una unidad de red no se sabe bien qué guarda por debajo.
+    if !to.links && to.plug != Plug::Network {
+        plan.warn(tr!(
+            "{} tiene formato {}, no NTFS. No guarda los permisos de los archivos, y algunos programas pueden notarlo.",
+            "{} is formatted as {}, not NTFS. It does not keep file permissions, and some programs may notice.",
+            to.name,
+            to.system
+        ));
+    }
+}
+
+/// Lo que puede fallar al copiar a otro disco, según lo que hay dentro. `battery`: lo que queda, sin enchufar.
+pub(super) fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, battery: Option<u8>) {
+    const LOW_BATTERY: u8 = 50;
+    if let Some(d) = to {
+        if d.too_big(scan.largest.0) {
+            plan.block(tr!(
+                "{} tiene formato FAT32 y no admite archivos de 4 GB o más. {} ocupa {}.",
+                "{} is formatted as FAT32 and does not take files of 4 GB or more. {} takes {}.",
+                d.name,
+                strip_verbatim(&scan.largest.1).display(),
+                human_bytes(scan.largest.0)
+            ));
+        }
+        if !d.links && scan.links > 0 && d.plug != Plug::Network {
+            plan.block(tr!(
+                "Dentro hay enlaces y {} no puede guardarlos: su formato es {}. Elige un disco NTFS.",
+                "There are links inside and {} cannot store them: its format is {}. Choose an NTFS drive.",
+                d.name,
+                d.system
+            ));
+        }
+    }
+    if scan.online > 0 {
+        plan.warn(tr!(
+            "Hay archivos que solo están en la nube: {}. Para copiarlos, Windows tiene que descargarlos antes. Hace falta internet y puede tardar.",
+            "Some files are only in the cloud: {}. To copy them, Windows has to download them first. It needs internet and may take a while.",
+            scan.online
+        ));
+    }
+    if let Some(left) = battery.filter(|b| *b < LOW_BATTERY) {
+        plan.warn(tr!(
+            "La PC no está enchufada y le queda un {left} % de batería. Conéctala antes de mover: si se apaga a medias, habrá que empezar otra vez.",
+            "The computer is not plugged in and has {left} % of battery left. Plug it in before moving: if it turns off halfway, you will have to start again."
+        ));
+    }
+}
+
+/// Si cabe, y cómo quedarán los dos discos.
+pub(super) fn forecast(plan: &mut Plan, source: &Path, dest: &Path, anchor: &Path, bytes: u64) {
+    check_space(plan, anchor, bytes);
+    if let (Some(source_free), Some(dest_free)) = (free_space(source), free_space(anchor)) {
+        plan.space = Some(SpaceForecast {
+            source_drive: drive_label(source),
+            source_free,
+            dest_drive: drive_label(dest),
+            dest_free,
+            bytes,
+        });
+    }
+}
+
+/// Devuelve la carpeta existente más cercana al destino (para medir espacio libre).
+pub(super) fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<PathBuf> {
+    if fs::symlink_metadata(dest).is_ok() {
+        plan.block(tr!(
+            "El destino {} ya existe. Indica una ruta nueva: la carpeta se creará.", "The destination {} already exists. Enter a new path: the folder will be created.",
+            dest.display()
+        ));
+        plan.free_dest = free_dest(source, dest);
+        return None;
+    }
+    let staging = with_suffix(dest, safe_fs::STAGING_SUFFIX);
+    if fs::symlink_metadata(&staging).is_ok() {
+        plan.block(tr!(
+            "Ya existe {} de una copia anterior. Revísalo antes de continuar.", "{} already exists from a previous copy. Check it before continuing.",
+            staging.display()
+        ));
+    }
+    let Some(anchor) = dest
+        .ancestors()
+        .skip(1)
+        .find(|a| fs::symlink_metadata(a).is_ok())
+    else {
+        plan.block(t("La unidad de destino no existe.", "The destination drive does not exist."));
+        return None;
+    };
+    if !anchor.is_dir() {
+        plan.block(tr!("{} no es una carpeta.", "{} is not a folder.", anchor.display()));
+        return None;
+    }
+    if !busy::may_create_in(anchor) {
+        plan.deny(tr!(
+            "Windows no te deja guardar en {}. Elige otro lugar o abre PathShift como administrador.",
+            "Windows does not let you save in {}. Choose another place or open PathShift as administrator.",
+            anchor.display()
+        ));
+        return None;
+    }
+    plan.ok(tr!("Destino: {} está libre.", "Destination: {} is free.", dest.display()));
+    Some(anchor.to_path_buf())
+}
+
+pub(super) fn check_kind(plan: &mut Plan, kind: LinkKind) {
+    match kind {
+        LinkKind::Hardlink => plan.block(t(
+            "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.", "Hardlink only works for single files. For folders use Symlink or Junction.",
+        )),
+        LinkKind::Symlink if !detector::can_create_symlinks() => plan.deny(t(
+            "Sin permiso para crear symlinks. Usa Junction, que no lo necesita, activa el Modo de desarrollador o abre PathShift como administrador.",
+            "No permission to create symlinks. Use Junction, which does not need it, turn on Developer Mode or open PathShift as administrator.",
+        )),
+        LinkKind::Symlink => plan.ok(t("Permiso para crear symlinks: sí.", "Permission to create symlinks: yes.")),
+        LinkKind::Junction => plan.ok(t("Junction: no requiere permisos especiales.", "Junction: no special permissions needed.")),
+    }
+}
+
+/// Espacio que se pide para copiar `bytes`: un 10 % de margen.
+pub fn space_needed(bytes: u64) -> u64 {
+    bytes.saturating_add(bytes / 10)
+}
+
+fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
+    let needed = space_needed(bytes);
+    match free_space(anchor) {
+        Some(free) if free >= needed => plan.ok(tr!(
+            "Espacio libre en destino: {} (se necesitan {}).", "Free space at destination: {} ({} needed).",
+            human_bytes(free),
+            human_bytes(needed)
+        )),
+        Some(free) => plan.block(tr!(
+            "Espacio insuficiente en destino: hay {}, se necesitan {}.", "Not enough space at destination: there is {}, {} needed.",
+            human_bytes(free),
+            human_bytes(needed)
+        )),
+        None => plan.warn(t("No se pudo comprobar el espacio libre del destino.", "Could not check the destination's free space.")),
+    }
+}
+
+fn free_space(path: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free = 0u64;
+    // SAFETY: `wide` es UTF-16 terminado en 0; los punteros de salida son válidos o nulos.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}

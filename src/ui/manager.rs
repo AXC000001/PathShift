@@ -367,6 +367,22 @@ fn show_rows(ui: &mut egui::Ui, st: &mut ManagerState, visible: &[&Row], ticks: 
     forget
 }
 
+/// Las operaciones, la última primero, y si otra posterior la reemplazó. `None`: el registro está ocupado, y se dice.
+fn operations(ui: &mut egui::Ui, st: &mut ManagerState, journal: &SharedJournal, order: LinksOrder) -> Option<Vec<(Operation, bool)>> {
+    let Ok(j) = journal.try_lock() else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(t("Hay otra operación en curso…", "Another operation is in progress…"));
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        motion::keep_lines(ui.ctx(), ("links", view(st, order)));
+        return None;
+    };
+    st.look(ui.ctx(), j.ops());
+    let old = st.seen.as_ref().map(|s| &s.superseded);
+    Some(j.ops().iter().rev().map(|o| (o.clone(), old.is_some_and(|s| s.contains(&o.id)))).collect())
+}
+
 /// Devuelve si hay que ir a otra página.
 pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJournal>, cfg: &Settings, order: &mut LinksOrder) -> Option<Go> {
     theme::header(ui, t("Mis enlaces", "My links"), "", |ui| {
@@ -398,22 +414,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut ManagerState, journal: Option<&SharedJou
     }
     help::notice(ui, "message", st.message.as_ref().map(|(c, m)| (*c, m.as_str(), *c != green())), (0.0, 8.0));
 
-    let ops: Vec<(Operation, bool)> = match journal.try_lock() {
-        Ok(j) => {
-            st.look(ui.ctx(), j.ops());
-            let old = st.seen.as_ref().map(|s| &s.superseded);
-            j.ops().iter().rev().map(|o| (o.clone(), old.is_some_and(|s| s.contains(&o.id)))).collect()
-        }
-        Err(_) => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(t("Hay otra operación en curso…", "Another operation is in progress…"));
-            });
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-            motion::keep_lines(ui.ctx(), ("links", view(st, *order)));
-            return None;
-        }
-    };
+    let ops = operations(ui, st, journal, *order)?;
     let (mut rows, history) = split(ops, |o| st.seen.as_ref().and_then(|s| s.left.get(&o.id)).cloned().unwrap_or_default());
     // Los que ya no existen no son enlaces: salen aparte, en un aviso.
     let mut gone = Vec::new();

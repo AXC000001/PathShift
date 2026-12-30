@@ -31,7 +31,10 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `move_link` es «Mover carpeta», `create_link` es «Solo enlazar».
 - Las páginas y piezas grandes van en una carpeta por tema: `theme/` (`palette`, `rows`, `slide`, `unfold`, `page`,
   `pieces`), `manager/` (`list`, `rows`, `totals`, `confirm`, `job`) y `move_link/` (`page`, `check`, `now`, `plan`,
-  `run`, `notes`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
+  `run`, `notes`), `motion/` (`clock`, `follow`, `press`, `page`, `floating`, `swap`, `lines`, `wheel`, `drawn`, `whole`),
+  `settings/` (un archivo por sección), `dock/` (`menu`, `card`, `room`, `attention`) y, en el motor, `core/preflight/`
+  (`source`, `target`, `places`, `paths`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
+  Las pruebas, en su `tests.rs`.
 - Cada archivo empieza con `//!` diciendo para qué es. Si pasa de unas 700 líneas o una función de 100, partirlo.
 
 ## Reglas de seguridad (invariantes, no negociables)
@@ -314,8 +317,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   escala de Windows, que egui ya obedece), Ctrl + / − / 0 propios (`zoom_with_keyboard` apagado), se guarda en
   `Settings.ui_scale`.
 - Medidas: el usuario pidió fidelidad a los bocetos; salen de ellos (letra base 13 px -> 16 aquí): esquinas 8
-  (controles) y 12 (recuadros), aire 4/8/16/24, altos 32 (filas de lista) y 40 (controles), letra 22/16/14. Letra:
-  Segoe UI leída de Windows al abrir (no se distribuye). Sin iconos en los botones principales.
+  (controles) y 12 (recuadros), aire 4/8/16/24, altos 32 (filas de lista) y 40 (controles), letra 22/16/14. Sin iconos en los botones principales.
 - Aire entre elementos: `theme::header` en TODAS las páginas, `theme::form` para filas
   de campos (14), `GAP` entre recuadros. «Buscar enlaces» sigue el orden de «Mover»:
   campos, recuadro de estado, botones a la derecha y filas de resultados.
@@ -395,7 +397,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   en `WM_NCCALCSIZE` y contesta `WM_NCHITTEST`, así Windows sigue moviendo, estirando,
   acomodando (`HTMAXBUTTON`) y poniendo sombra. Todo lo que se dibuje en esa franja
   arrastra la ventana, menos lo que `add` devuelve como zonas que se pulsan (`holes`). Si falla, queda la barra de Windows.
-- `motion.rs`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
+- `ui/motion/`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
 - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
 - egui: `allocate_new_ui` puede mover el cursor hacia atrás; para dibujar en un hueco ya
   reservado, `theme::inside`.
