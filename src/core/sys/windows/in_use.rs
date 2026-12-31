@@ -59,7 +59,7 @@ pub fn all_open(_root: &Path) -> Option<Vec<PathBuf>> {
 }
 
 /// Los que siguen abiertos, y qué procesos los tienen.
-pub fn who_has(mut paths: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u32>)> {
+pub fn who_has(_root: &Path, mut paths: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u32>)> {
     paths.retain(|p| access(p) == Access::Open);
     paths.into_iter().map(|p| (users_of(&p), p)).map(|(pids, p)| (p, pids)).collect()
 }

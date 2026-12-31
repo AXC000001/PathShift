@@ -118,14 +118,14 @@ pub fn is_open(path: &Path) -> bool {
     access(path) == Access::Open
 }
 
-/// De lo que parecía abierto, qué sigue abierto y quién lo tiene. Espera un
+/// De lo que parecía abierto en `root`, qué sigue abierto y quién lo tiene. Espera un
 /// momento antes: el antivirus o el indexador abren archivos solo un instante.
-pub fn confirm(open: Vec<PathBuf>) -> Option<Busy> {
+pub fn confirm(root: &Path, open: Vec<PathBuf>) -> Option<Busy> {
     if open.is_empty() {
         return None;
     }
     std::thread::sleep(Duration::from_millis(400));
-    let held = who_has(open);
+    let held = who_has(root, open);
     let mut busy = Busy {
         example: held.first()?.0.clone(),
         ..Default::default()
@@ -158,7 +158,7 @@ pub fn walk(root: &Path) -> WalkDir {
 /// Recorre `root` (sin entrar en enlaces) y dice quién la tiene abierta.
 pub fn find(root: &Path) -> Option<Busy> {
     if let Some(open) = all_open(root) {
-        return confirm(open);
+        return confirm(root, open);
     }
     let mut open = Vec::new();
     for entry in walk(&verbatim(root)).into_iter().filter_map(Result::ok) {
@@ -166,7 +166,7 @@ pub fn find(root: &Path) -> Option<Busy> {
             note(&mut open, entry.path());
         }
     }
-    confirm(open)
+    confirm(root, open)
 }
 
 /// Falla, diciendo quién, si alguien tiene algo abierto en `root`. Se llama antes de quitarla de su sitio y justo después,

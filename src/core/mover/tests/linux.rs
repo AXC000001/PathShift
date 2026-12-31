@@ -56,6 +56,12 @@ fn real_drives_there_and_back() {
             assert!(matches!(run(&mut f), Err(MoveError::Blocked(_))));
             assert!(!disk.join("Datos").exists());
             fs::rename(f.src.join("enlace-interno"), f.tmp.path().join("enlace")).unwrap();
+            // FAT quita el punto final: la copia no vale y todo vuelve.
+            fs::create_dir(f.src.join("R.E.M.")).unwrap();
+            let e = run(&mut f).unwrap_err();
+            assert!(matches!(&e, MoveError::Failed { rollback: Ok(()), error, .. } if error.contains("los mismos nombres")), "{e}");
+            assert!(!disk.join("Datos").exists() && f.src.join("R.E.M.").exists());
+            fs::rename(f.src.join("R.E.M."), f.tmp.path().join("R.E.M.")).unwrap();
             f.original = snapshot(&f.src);
         }
         let done = run(&mut f).unwrap();

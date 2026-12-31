@@ -429,7 +429,7 @@ fn copy_and_set_aside(op: &mut Operation, journal: &mut Journal, copied_bytes: &
     let (copied, seen) = copier::copy_tree(&src, &staging, copied_bytes, cancel).map_err(at(Stage::Copying))?;
 
     enter(op, journal, fault, Stage::Verifying)?;
-    let found = copier::tally_unless(&staging, cancel).map_err(at(Stage::Verifying))?;
+    let found = seen.tally(&staging, cancel).map_err(at(Stage::Verifying))?;
     if found != copied {
         return Err((
             Stage::Verifying,

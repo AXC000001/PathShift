@@ -52,28 +52,26 @@ fn allowed(path: &Path, want: Want) -> bool {
     !matches!(accessat(CWD, path, want, AtFlags::EACCESS), Err(Errno::ACCESS | Errno::PERM | Errno::ROFS))
 }
 
-/// Lo que hay abierto dentro de `root`, en un solo repaso a todos los procesos: unos pocos de cada uno bastan para
-/// nombrarlos a todos.
+/// Lo que hay abierto dentro de `root`.
 pub fn all_open(root: &Path) -> Option<Vec<PathBuf>> {
-    const EACH: usize = 3;
-    let root = real(root);
-    let mut all: Vec<PathBuf> = holders().flat_map(|pid| opened_by(pid).filter(|p| p.starts_with(&root) && !deleted(p)).take(EACH)).collect();
-    all.sort_unstable();
-    all.dedup();
-    Some(all)
+    Some(who_has(root, Vec::new()).into_iter().map(|(path, _)| path).collect())
 }
 
-/// Los que siguen abiertos, y qué procesos los tienen.
-pub fn who_has(paths: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u32>)> {
-    let mut all: Vec<(PathBuf, Vec<u32>)> = paths.into_iter().map(|p| (p, Vec::new())).collect();
+/// Qué hay abierto dentro de `root` y qué procesos lo tienen, en un solo repaso: unos pocos de cada uno bastan para
+/// nombrarlos a todos. No se mira solo lo visto antes: pudo ser cosa de un instante, y tapar lo que sigue abierto.
+pub fn who_has(root: &Path, _seen: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u32>)> {
+    const EACH: usize = 3;
+    let root = real(root);
+    let mut all: Vec<(PathBuf, Vec<u32>)> = Vec::new();
     for pid in holders() {
-        for open in opened_by(pid) {
-            if let Some((_, pids)) = all.iter_mut().find(|(p, _)| *p == open) {
-                pids.push(pid);
+        for open in opened_by(pid).filter(|p| p.starts_with(&root) && !deleted(p)).take(EACH) {
+            match all.iter_mut().find(|(p, _)| *p == open) {
+                Some((_, pids)) => pids.push(pid),
+                None => all.push((open, vec![pid])),
             }
         }
     }
-    all.retain(|(_, pids)| !pids.is_empty());
+    all.sort_unstable();
     all
 }
 
@@ -158,7 +156,7 @@ mod tests {
         assert_eq!(all_open(&dir).unwrap(), Vec::<PathBuf>::new());
         let held = fs::File::open(&file).unwrap();
         assert_eq!(all_open(&dir).unwrap(), std::slice::from_ref(&file));
-        assert_eq!(who_has(vec![dir.join("otro"), file.clone()]), [(file.clone(), vec![me])]);
+        assert_eq!(who_has(&dir, vec![dir.join("ya cerrado")]), [(file.clone(), vec![me])], "no solo lo que se vio antes");
         assert!(still_open(&file, &[me]) && !still_open(&file, &[SYSTEM_PID]));
         // La carpeta cambia de nombre y él sigue ahí: por eso hay que volver a mirar.
         let aside = tmp.path().join("aparte");

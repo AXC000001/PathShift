@@ -220,7 +220,7 @@ fn note_owner(scan: &mut Scan, path: &Path, meta: Option<Metadata>) {
 
 /// Lo que está abierto dentro (bloquea) o, si no hay nada, los programas de la carpeta en marcha (avisa).
 fn tell_busy(plan: &mut Plan, source: &Path, open: Vec<PathBuf>) {
-    if let Some(busy) = busy::confirm(open) {
+    if let Some(busy) = busy::confirm(source, open) {
         plan.block(busy.explain());
         plan.busy = Some(busy);
     } else {

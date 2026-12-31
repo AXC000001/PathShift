@@ -66,9 +66,11 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
   deja pasar; un fallo al escribir, nunca. Las carpetas se cierran al final: una de solo lectura no dejaría llenarla.
 - **Dueño:** sin ser administrador la copia sería siempre nuestra. Lo de `root` avisa; lo de otro usuario (contenedores) bloquea
   si hay que copiar.
+- **Nombres:** FAT32 y exFAT quitan el punto final. Se comprueba que la copia tenga los mismos nombres; si no, se revierte.
 - **Enlaces de dentro:** se copian tal cual. Los que buscan algo de fuera contando desde su sitio (`../..`) avisan.
 - **En uso:** `/proc` (archivos abiertos, carpeta de trabajo y archivos editados como memoria), discos guardados en un archivo y
-  memoria en disco. Con algo abierto se bloquea y se dice quién, pero PathShift no cierra programas en Linux.
+  memoria en disco. Se mira entero dos veces. Con algo abierto se bloquea y se dice quién, pero PathShift no cierra
+  programas en Linux.
 - **Apartar:** Linux deja, aunque esté en uso. Se mira justo antes y justo después; si algo cambió, se revierte. Lo mismo al deshacer.
 - **Respaldo:** al apartarlo se apunta cómo quedó (`Operation.backup_mark`). Si después cambió, «Liberar» se niega.
 - **Parecía el mismo disco y no lo era** (`EXDEV`): se copia, si cabe.

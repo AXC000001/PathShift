@@ -118,6 +118,18 @@ impl Seen {
         self.items.insert(self.hasher.hash_one(rel.as_os_str()), Self::stamp(meta));
     }
 
+    /// Cuenta la copia. Falla si algo quedó con otro nombre: hay discos que quitan el punto final, y al deshacer volvería así.
+    pub fn tally(&self, copy: &Path, cancel: &Cancel) -> io::Result<Tally> {
+        count_in(copy, cancel, |name| match self.items.contains_key(&self.hasher.hash_one(name.as_os_str())) {
+            true => Ok(()),
+            false => Err(io::Error::other(tr!(
+                "la copia no salió con los mismos nombres: el disco de destino cambió uno por «{}»",
+                "the copy did not keep the same names: the destination drive changed one to «{}»",
+                name.display()
+            ))),
+        })
+    }
+
     /// Lo primero de `root` que es nuevo o distinto de lo que se copió. Lo borrado no cuenta: está en la copia.
     pub fn changed(&self, root: &Path, cancel: &Cancel) -> io::Result<Option<PathBuf>> {
         let root = verbatim(root);
@@ -195,16 +207,19 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
 }
 
 /// Cuenta lo que hay en `root` sin seguir enlaces.
+#[cfg(test)]
 pub fn tally(root: &Path) -> io::Result<Tally> {
-    tally_unless(root, &Cancel::default())
+    count_in(root, &Cancel::default(), |_| Ok(()))
 }
 
-/// Lo mismo, pero se puede cancelar.
-pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
+/// Cuenta y pregunta por cada nombre, contado desde `root`.
+fn count_in(root: &Path, cancel: &Cancel, check: impl Fn(&Path) -> io::Result<()>) -> io::Result<Tally> {
     let mut tally = Tally::default();
-    for entry in WalkDir::new(verbatim(root)).follow_links(false).min_depth(1) {
+    let root = verbatim(root);
+    for entry in WalkDir::new(&root).follow_links(false).min_depth(1) {
         cancel.check()?;
         let entry = entry.map_err(io::Error::from)?;
+        check(entry.path().strip_prefix(&root).map_err(io::Error::other)?)?;
         let ft = entry.file_type();
         if ft.is_symlink() {
             tally.links += 1;
@@ -314,6 +329,19 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
         drop(file);
         assert_eq!(changed(), Some(src.join("sub").join("tres")));
+    }
+
+    #[test]
+    fn a_copy_with_another_name_is_not_good() {
+        let tmp = TempDir::new();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("Discos").join("R.E.M")).unwrap();
+        fs::write(src.join("Discos").join("lista.txt"), b"1").unwrap();
+        let (copied, seen) = copy_tree(&src, &dst, &AtomicU64::new(0), &Cancel::default()).unwrap();
+        assert_eq!(seen.tally(&dst, &Cancel::default()).unwrap(), copied);
+        fs::rename(dst.join("Discos").join("R.E.M"), dst.join("Discos").join("REM")).unwrap();
+        assert_eq!(tally(&dst).unwrap(), copied, "contando no se nota");
+        assert!(seen.tally(&dst, &Cancel::default()).unwrap_err().to_string().contains("REM"));
     }
 
     #[test]

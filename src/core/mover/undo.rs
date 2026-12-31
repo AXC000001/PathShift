@@ -71,7 +71,7 @@ fn undo_steps(op: &Operation, restore: &Path, copied_bytes: &AtomicU64, fault: F
 
     // Copiar de vuelta y verificar, con el enlace todavía en su sitio.
     let prepared = copier::copy_tree(dst, restore, copied_bytes, &Cancel::default()).and_then(|(copied, seen)| {
-        let found = copier::tally(restore)?;
+        let found = seen.tally(restore, &Cancel::default())?;
         if found != copied {
             return Err(io::Error::other(t(
                 "la copia de vuelta no coincide (¿alguna aplicación está escribiendo ahí?)", "the copy back does not match (is some application writing there?)",

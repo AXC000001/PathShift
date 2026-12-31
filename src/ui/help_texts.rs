@@ -517,6 +517,14 @@ pub const FAULTS: &[Fault] = &[
         cause: None,
     },
     Fault {
+        title: ("Ese disco cambia algunos nombres", "That drive changes some names"),
+        what: ("Los discos con formato FAT32 o exFAT quitan el punto del final de los nombres. Un programa ya no encontraría sus archivos.", "Drives formatted as FAT32 or exFAT remove the dot at the end of names. A program would no longer find its files."),
+        data: ("El original sigue en su sitio, con sus nombres.", "The original is still in its place, with its names."),
+        todo: ("Elige otro disco, o quita el punto final a ese nombre si es una carpeta tuya.", "Choose another drive, or remove the final dot from that name if it is a folder of yours."),
+        marks: &["no salió con los mismos nombres", "did not keep the same names"],
+        cause: None,
+    },
+    Fault {
         title: ("La copia no salió igual", "The copy did not match"),
         what: ("Se copiaron menos o más archivos de los que había. Suele ser un programa escribiendo dentro mientras se copiaba.", "Fewer or more files were copied than there were. Usually a program was writing inside during the copy."),
         data: ("El original sigue siendo el bueno y está en su sitio.", "The original is still the good one and is in its place."),
