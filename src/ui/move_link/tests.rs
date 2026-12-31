@@ -101,17 +101,11 @@ impl Bench {
     /// Espera a que se lea `text` y lo pulsa (si está dos veces, el de encima).
     fn press(&mut self, text: &str) {
         self.wait(text, |b| b.texts.iter().any(|(seen, _)| seen == text));
-        // Como cualquiera: cuando el botón deja de moverse.
-        let place = |b: &Self| b.texts.iter().rev().find(|(seen, _)| seen == text).map(|t| t.1);
-        let mut at = place(self);
-        for _ in 0..60 {
-            self.frame(vec![]);
-            let last = std::mem::replace(&mut at, place(self));
-            if at.is_some() && at == last {
-                break;
-            }
-        }
-        self.click(at.unwrap());
+        // Como cualquiera: cuando todo deja de moverse. Verlo quieto un momento no basta: el botón
+        // tarda unos fotogramas en echar a andar, y se pulsaría donde ya no está.
+        self.rest();
+        let at = self.texts.iter().rev().find(|(seen, _)| seen == text).unwrap().1;
+        self.click(at);
     }
 
     fn click(&mut self, at: egui::Pos2) {

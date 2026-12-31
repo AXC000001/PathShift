@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use crate::core::{LinkKind, safe_fs};
 use crate::core::cause::Cause;
+use crate::core::i18n::os;
 use crate::core::place::{self, Drive, Plug};
 use crate::core::safe_fs::test_util::{full, precious_dir, TempDir};
 use crate::core::sys::links::USUAL;
@@ -107,7 +108,7 @@ fn what_a_drive_does_not_take_is_said_before_moving() {
     assert!(run(&ntfs, None, USUAL, &small, Some(90)).checks.is_empty());
     assert!(blocked_with(&run(&fat, None, USUAL, &small, None), "no se pueden crear enlaces"));
     let usb = run(&ntfs, Some(&fat), USUAL, &small, Some(20));
-    assert!(usb.can_execute() && warned(&usb, "desconectar") && warned(&usb, "no NTFS") && warned(&usb, "20 %"), "{:?}", usb.checks);
+    assert!(usb.can_execute() && warned(&usb, "desconectar") && warned(&usb, os!("no NTFS", "no de Linux")) && warned(&usb, "20 %"), "{:?}", usb.checks);
     let huge = Scan { largest: (place::FAT32_LIMIT, "peli.mkv".into()), links: 1, online: 3, ..Default::default() };
     let p = run(&ntfs, Some(&fat), USUAL, &huge, None);
     assert!(blocked_with(&p, "peli.mkv") && blocked_with(&p, "Dentro hay enlaces") && warned(&p, "solo están en la nube: 3"));

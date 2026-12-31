@@ -103,7 +103,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          { grep -E '\.\.\. FAILED|^test result' salida.txt; grep -E '^error|panicked at' -A4 salida.txt | cut -c1-300; } > resumen.txt || true
+          { grep -E '\.\.\. FAILED|^test result' salida.txt; grep -E '^error|panicked at' -A4 salida.txt | cut -c1-1500; } > resumen.txt || true
           split -l 40 resumen.txt parte.
           for parte in parte.*; do
             echo "::error title=${{ matrix.name }}::$(sed 's/%/%25/g' "$parte" | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
