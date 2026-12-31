@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use crate::core::{LinkKind, safe_fs};
 use crate::core::cause::Cause;
 use crate::core::place::{self, Drive, Plug};
-use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+use crate::core::safe_fs::test_util::{full, precious_dir, TempDir};
 use crate::core::sys::links::USUAL;
 use crate::core::sys::paths::drive_label;
 use super::{build_plan, Level, Options, Plan, Scan, SpaceForecast};
@@ -19,7 +19,6 @@ fn plan(src: &Path, dst: &Path, kind: LinkKind) -> Plan {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn space_forecast_and_drive_labels() {
     let f = SpaceForecast {
         source_drive: "C:".into(),
@@ -30,8 +29,10 @@ fn space_forecast_and_drive_labels() {
     };
     assert_eq!((f.source_after(), f.dest_after()), (40, 70));
     assert_eq!(SpaceForecast { dest_free: 5, ..f }.dest_after(), 0);
-    assert_eq!(drive_label(Path::new(r"c:\Users\X")), "C:");
-    assert_eq!(drive_label(Path::new(r"\\?\D:\datos")), "D:");
+    if cfg!(windows) {
+        assert_eq!(drive_label(Path::new(r"c:\Users\X")), "C:");
+        assert_eq!(drive_label(Path::new(r"\\?\D:\datos")), "D:");
+    }
     assert_eq!(drive_label(Path::new("relativa")), "");
     // Mismo disco: no se libera nada, no hay previsión.
     let tmp = TempDir::new();
@@ -221,7 +222,6 @@ fn warns_about_browsers_and_anticheat_but_does_not_block() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn pasting_the_parent_folder_adds_the_name() {
     let tmp = TempDir::new();
     let (src, _) = precious_dir(tmp.path());
@@ -232,16 +232,15 @@ fn pasting_the_parent_folder_adds_the_name() {
     assert!(plan(&src, &inside, USUAL).can_execute());
     // Ruta nueva: se respeta tal cual.
     assert_eq!(dest_in_folder(&src, &inside), inside);
-    // Ya ocupada con ese nombre (sin importar mayúsculas): no se mete dentro.
-    let taken = apps.join("DATOS-reales");
+    // Ya ocupada con ese nombre (en Windows, sin importar mayúsculas): no se mete dentro.
+    let taken = apps.join(if cfg!(windows) { "DATOS-reales" } else { "datos-reales" });
     fs::create_dir(&taken).unwrap();
     assert_eq!(dest_in_folder(&src, &taken), taken);
-    assert_eq!(dest_in_folder(&src, Path::new(r"C:\")), Path::new(r"C:\datos-reales"));
+    assert_eq!(dest_in_folder(&src, &full("")), full("datos-reales"));
     assert_eq!(clean_path(" \"D:\\Mis datos\" "), r"D:\Mis datos");
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn existing_dest_suggests_a_free_name() {
     let tmp = TempDir::new();
     let (src, _) = precious_dir(tmp.path());
@@ -262,22 +261,21 @@ fn existing_dest_suggests_a_free_name() {
     assert!(ok.free_dest.is_none());
 
     // Sin nombre (raíz de disco) no hay propuesta.
-    assert!(free_dest(&src, Path::new(r"C:\")).is_none());
+    assert!(free_dest(&src, &full("")).is_none());
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn free_name_tells_where_the_folder_came_from() {
     let tmp = TempDir::new();
     let dest = tmp.path().join("Google");
-    let free = |src: &str| free_dest(Path::new(src), &dest).unwrap();
+    let free = |src: &str| free_dest(&full(src), &dest).unwrap();
     let named = |n: &str| tmp.path().join(n);
-    assert_eq!(free(r"C:\Program Files (x86)\Google"), named("Google (x86)"));
-    assert_eq!(free(r"C:\Users\X\AppData\Roaming\Google"), named("Google (Roaming)"));
-    assert_eq!(free(r"C:\Google"), named("Google (2)")); // sin carpeta padre con nombre
+    assert_eq!(free("Program Files (x86)/Google"), named("Google (x86)"));
+    assert_eq!(free("Users/X/AppData/Roaming/Google"), named("Google (Roaming)"));
+    assert_eq!(free("Google"), named("Google (2)")); // sin carpeta padre con nombre
     // Ese nombre también está ocupado: se pasa a los números.
     fs::create_dir(named("Google (x86)")).unwrap();
-    assert_eq!(free(r"C:\Program Files (x86)\Google"), named("Google (2)"));
+    assert_eq!(free("Program Files (x86)/Google"), named("Google (2)"));
 }
 
 #[test]

@@ -36,7 +36,7 @@ pub enum Asked {
     /// No tiene ninguna ventana (suele estar junto al reloj).
     NoWindow,
     /// Se abrió como administrador y PathShift no.
-    #[cfg_attr(not(windows), allow(dead_code))] // hasta la etapa 4
+    #[cfg_attr(not(windows), allow(dead_code))] // en Linux no se cierra ninguno
     Denied,
 }
 
@@ -60,6 +60,10 @@ impl Program {
 
     pub fn same(&self, other: &Program) -> bool {
         self.name == other.name && self.exe == other.exe
+    }
+
+    pub fn pids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.processes.iter().map(|p| p.pid)
     }
 
     /// ¿Se cerró alguno de sus procesos? (Si no se pueden mirar, no.)
@@ -117,13 +121,14 @@ pub fn merge(all: &mut Vec<Program>, one: Program) {
     }
 }
 
-#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};
     use crate::core::sys::processes::test_util::run_inside;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn windows_and_pathshift_are_never_closable() {
         // 4: «System». Y uno propio de Windows en esta misma sesión.
         let mut child = std::process::Command::new("cmd").stdin(std::process::Stdio::piped()).spawn().unwrap();
@@ -139,6 +144,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn a_program_is_closed_only_if_it_is_still_the_same() {
         let tmp = TempDir::new();
         let (dir, _) = precious_dir(tmp.path());
@@ -158,6 +164,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn another_pathshift_is_left_alone() {
         let tmp = TempDir::new();
         let (dir, _) = precious_dir(tmp.path());
@@ -179,7 +186,12 @@ mod tests {
         assert_eq!(all[0].processes.len(), 2);
         all[0].force_close().unwrap();
         for child in &mut both {
+            if cfg!(not(windows)) {
+                assert!(child.try_wait().unwrap().is_none(), "en Linux no se cierra nada");
+                child.kill().unwrap();
+            }
             child.wait().unwrap();
         }
+        assert!(all[0].changed());
     }
 }

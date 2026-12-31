@@ -7,9 +7,11 @@ use std::path::Path;
 
 use rustix::fs::{flock, renameat_with, syncfs, FlockOperation, RenameFlags, CWD};
 use rustix::io::Errno;
+use rustix::process::geteuid;
 
 use crate::core::cause::Cause;
 use crate::core::durable::failed;
+use crate::core::place::Owner;
 
 /// Lleva al disco lo que quede en memoria del disco entero donde está la carpeta, nombres incluidos. Se llama antes de
 /// quitar la otra copia. Uno a uno serían miles de esperas, y se saltaría lo que no se deja abrir.
@@ -37,6 +39,11 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// ¿Se negó a mover al instante porque para él son dos discos? Entonces hay que copiar.
+pub fn must_copy(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::CrossesDevices
+}
+
 /// Abre un archivo solo para nosotros. En Linux es un acuerdo entre quienes lo piden así: vale entre dos PathShift, no
 /// contra otros programas. Se suelta solo al cerrarlo, aunque la app se caiga.
 pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
@@ -49,6 +56,16 @@ pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
 pub fn stamp(meta: &Metadata) -> (u64, u64) {
     let nanos = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
     (meta.len(), nanos as u64)
+}
+
+/// De quién es. El administrador puede dejar cada cosa con su dueño: para él es como si todo fuera suyo.
+pub fn owner(meta: &Metadata) -> Owner {
+    let me = geteuid().as_raw();
+    match meta.uid() {
+        it if it == me || me == 0 => Owner::Me,
+        0 => Owner::System,
+        _ => Owner::Other,
+    }
 }
 
 /// En Linux no hay archivos a medias en la nube que se distingan de los demás.
@@ -72,6 +89,9 @@ mod tests {
         assert!(file.exists() && empty.exists());
         rename_new(&dir, &tmp.path().join("libre")).unwrap();
         assert!(!dir.exists() && tmp.path().join("libre/importante.txt").exists());
+        // A otro disco no se puede, y se sabe que es por eso.
+        let e = rename_new(&tmp.path().join("libre"), &TempDir::on_another_drive().path().join("x")).unwrap_err();
+        assert!(must_copy(&e), "{e}");
     }
 
     #[test]
@@ -83,6 +103,14 @@ mod tests {
         assert_eq!(Cause::of(&open().unwrap_err()), Some(Cause::InUse));
         drop(ours);
         open().unwrap();
+    }
+
+    #[test]
+    fn the_owner_is_told_apart() {
+        let tmp = TempDir::new();
+        assert_eq!(owner(&fs::metadata(tmp.path()).unwrap()), Owner::Me);
+        let system = owner(&fs::metadata("/etc").unwrap());
+        assert_eq!(system, if geteuid().is_root() { Owner::Me } else { Owner::System });
     }
 
     #[test]

@@ -72,6 +72,7 @@ mod tests {
             dest_volume: None,
             registered: false,
             in_master,
+            backup_mark: None,
         }
     }
 

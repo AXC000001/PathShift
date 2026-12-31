@@ -1,6 +1,7 @@
 //! Copiar un archivo como lo hace Windows, contando lo que lleva y pudiendo cortarlo a la mitad.
 
 use std::ffi::c_void;
+use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -12,6 +13,29 @@ use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, LPPROGRESS_ROUTINE_CA
 use super::paths::verbatim;
 use crate::core::copier::Cancel;
 
+/// La copia de una carpeta, en marcha. `CopyFileEx` ya lleva todo lo de cada archivo: no queda nada para el final.
+pub struct Copying;
+
+impl Copying {
+    /// Empieza a copiar en `to`, que no debe existir.
+    pub fn start(_from: &Path, to: &Path) -> io::Result<Self> {
+        fs::create_dir(to).map(|()| Self)
+    }
+
+    pub fn folder(&mut self, _from: &Path, to: &Path) -> io::Result<()> {
+        fs::create_dir(to)
+    }
+
+    /// Copia un archivo y dice cuánto ocupa.
+    pub fn file(&mut self, from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<u64> {
+        copy_file(from, to, copied_bytes, cancel)
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Lo que `CopyFileEx` va contando de un archivo.
 struct Going<'a> {
     copied_bytes: &'a AtomicU64,
@@ -21,7 +45,7 @@ struct Going<'a> {
 }
 
 /// Copia un archivo con `CopyFileEx`, como `fs::copy`: conserva atributos y fecha de modificación.
-pub fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<u64> {
+fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<u64> {
     unsafe extern "system" fn going(
         _size: i64, _moved: i64, _stream_size: i64, stream_moved: i64, stream: u32, _why: LPPROGRESS_ROUTINE_CALLBACK_REASON, _from: HANDLE, _to: HANDLE, data: *const c_void,
     ) -> u32 {

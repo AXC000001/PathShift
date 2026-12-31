@@ -27,7 +27,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn the_report_never_carries_paths_or_names() {
         let msg = r"Windows no dejó copiar C:\Users\Alguien\Privado (1).txt: Acceso denegado. (os error 5). Notas.exe lo tiene abierto (os error 32) (os error 5)";
         let out = text("Una causa", &[msg]);
@@ -35,7 +34,9 @@ mod tests {
             assert!(!out.contains(secret), "{out}");
         }
         assert!(out.contains("Código de Windows: 5, 32\n") && out.contains("Problema: Una causa\n"), "{out}");
-        assert!(out.starts_with(&format!("PathShift {VERSION}\nWindows 1")), "{out}");
+        let system = desktop::version();
+        assert!(system.starts_with("Windows 1") || cfg!(not(windows)) && !system.is_empty(), "{system}");
+        assert!(out.starts_with(&format!("PathShift {VERSION}\n{system}")), "{out}");
         assert!(text("x", &["sin código"]).contains("Windows: -\n"));
     }
 }

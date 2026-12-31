@@ -1,6 +1,6 @@
 //! Cómo borra y manda a la Papelera Windows. Solo lo usa `safe_fs`, después de comprobar que se puede.
 
-use std::fs::{self, Permissions};
+use std::fs::{self, Metadata};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -60,8 +60,12 @@ pub(super) fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Quita el «solo lectura», que en Windows no deja borrar.
-pub(super) fn unlock(path: &Path, mut permissions: Permissions) -> io::Result<()> {
+/// Quita el «solo lectura» de un archivo, que en Windows no deja borrarlo. En una carpeta no estorba.
+pub(super) fn unlock(path: &Path, meta: &Metadata) -> io::Result<()> {
+    let mut permissions = meta.permissions();
+    if meta.is_dir() || !permissions.readonly() {
+        return Ok(());
+    }
     #[allow(clippy::permissions_set_readonly_false)] // en Windows es solo el atributo
     permissions.set_readonly(false);
     fs::set_permissions(path, permissions)

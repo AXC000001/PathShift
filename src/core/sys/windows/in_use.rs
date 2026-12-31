@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Wdk::Storage::FileSystem::{FileProcessIdsUsingFileInformation, NtQueryInformationFile};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
@@ -13,6 +13,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::core::busy::Access;
+
+/// ¿Impide el sistema apartar una carpeta con algo abierto dentro? Windows sí.
+pub const BLOCKS_RENAME: bool = true;
 
 /// ¿Se puede leer `path`, y está libre? Se intenta abrir sin compartir: si otro ya lo
 /// tiene, Windows lo niega. Se cierra al instante y no se lee ni cambia nada.
@@ -50,8 +53,24 @@ fn allowed(path: &Path, permission: u32) -> bool {
         .is_err_and(|e| e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32))
 }
 
+/// Windows no lo dice de una vez: hay que probar cada cosa con `access`.
+pub fn all_open(_root: &Path) -> Option<Vec<PathBuf>> {
+    None
+}
+
+/// Los que siguen abiertos, y qué procesos los tienen.
+pub fn who_has(mut paths: Vec<PathBuf>) -> Vec<(PathBuf, Vec<u32>)> {
+    paths.retain(|p| access(p) == Access::Open);
+    paths.into_iter().map(|p| (users_of(&p), p)).map(|(pids, p)| (p, pids)).collect()
+}
+
+/// ¿Sigue abierto? Da igual por quién.
+pub fn still_open(path: &Path, _pids: &[u32]) -> bool {
+    access(path) == Access::Open
+}
+
 /// Procesos que tienen abierto `path` ahora mismo (vacío si no se puede saber).
-pub fn users_of(path: &Path) -> Vec<u32> {
+fn users_of(path: &Path) -> Vec<u32> {
     let Ok(file) = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)

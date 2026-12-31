@@ -31,6 +31,11 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(xdg("XDG_DATA_HOME", ".local/share")?.join("PathShift"))
 }
 
+/// La Papelera del usuario (`~/.local/share/Trash`). Solo sirve para lo de su mismo disco.
+pub fn trash() -> Option<PathBuf> {
+    Some(xdg("XDG_DATA_HOME", ".local/share")?.join("Trash"))
+}
+
 /// Las carpetas de OneDrive de este usuario (la del programa libre que lo trae a Linux).
 pub fn cloud_folders() -> Vec<PathBuf> {
     home().map(|h| h.join("OneDrive")).filter(|p| p.is_dir()).into_iter().collect()

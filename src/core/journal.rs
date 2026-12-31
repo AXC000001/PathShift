@@ -89,6 +89,10 @@ pub struct Operation {
     /// Se guardó dentro de una carpeta maestra: la que contiene a `dest`.
     #[serde(default)]
     pub in_master: bool,
+    /// Cómo quedó el respaldo (`copier::mark`), para no quitarlo si un programa siguió guardando ahí. En Windows no hace
+    /// falta: no deja apartar una carpeta en uso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_mark: Option<u64>,
 }
 
 impl Operation {
@@ -186,6 +190,7 @@ mod tests {
             dest_volume: None,
             registered: false,
             in_master: false,
+            backup_mark: None,
         }
     }
 

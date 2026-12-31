@@ -19,7 +19,6 @@ use super::busy::{self, Busy};
 use super::i18n::t;
 use super::journal::Stage;
 use super::place::{self, Drive};
-use super::sys;
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
 pub use super::safe_fs::BACKUP_SUFFIX;
@@ -58,6 +57,9 @@ pub struct Scan {
     pub largest: (u64, PathBuf),
     /// Archivos que solo están en la nube.
     pub online: u64,
+    /// El primero que es del administrador y el primero de otro usuario.
+    pub of_system: Option<PathBuf>,
+    pub of_other: Option<PathBuf>,
 }
 
 /// Cada paso, en el orden en que van.
@@ -233,17 +235,10 @@ pub fn build_plan_until(
         plan.block(t("El nombre de la carpeta tiene signos dañados y PathShift no puede apuntarlo. Cámbiale el nombre primero.", "The folder name has damaged characters and PathShift cannot write it down. Rename it first."));
         return plan;
     }
-    if !(sys::MOVES || cfg!(test)) {
-        plan.block(t("PathShift todavía no puede mover carpetas en Linux.", "PathShift cannot move folders on Linux yet."));
-    }
 
     check_places(&mut plan, &source, &dest, opts);
-    if let Some(inside) = sys::disks::mounted_inside(&source) {
-        plan.block(tr!(
-            "Hay otro disco conectado en {}. PathShift no mueve una carpeta con un disco dentro: desconéctalo antes.",
-            "There is another drive connected at {}. PathShift does not move a folder with a drive inside: disconnect it first.",
-            inside.display()
-        ));
+    if let Some(why) = place::drive_inside(&source) {
+        plan.block(why);
     }
 
     let source_ok = check_source(&mut plan, &source);

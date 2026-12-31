@@ -4,8 +4,12 @@
 //! archivo, una subcarpeta o la «carpeta de trabajo» de un programa), y ese es
 //! justo el paso «apartar original». Se busca en dos fases porque preguntar por
 //! los procesos cuesta ~9 ms por elemento: primero una prueba rápida a todo
-//! (`is_open`) y solo de lo ocupado se pregunta quién lo tiene (`users_of`).
+//! (`is_open`) y solo de lo ocupado se pregunta quién lo tiene (`who_has`).
+//!
+//! Linux sí deja, y ahí el peligro es otro: el programa seguiría escribiendo en la carpeta apartada. Se mira de una vez
+//! lo que tiene abierto cada proceso (`all_open`), antes y después de apartarla (`must_be_free`).
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,8 +18,9 @@ use walkdir::WalkDir;
 use super::i18n::t;
 use super::program::Program;
 use super::preflight::{strip_verbatim, verbatim};
-pub use super::sys::in_use::{access, may_create_in, may_rename};
-use super::sys::in_use::users_of;
+pub use super::sys::in_use::{access, all_open, may_create_in, may_rename};
+use super::sys::in_use::{still_open, who_has, BLOCKS_RENAME};
+use super::sys::paths::holds;
 use super::sys::processes::{exe_of, running, SYSTEM_PID};
 use crate::tr;
 
@@ -36,7 +41,8 @@ pub struct Busy {
 impl Busy {
     /// ¿Se cerró algún programa, o lo que estaba abierto?
     fn changed(&self) -> bool {
-        self.programs.iter().any(Program::changed) || (!self.example.as_os_str().is_empty() && !is_open(&self.example))
+        let pids = || self.programs.iter().flat_map(Program::pids).chain(self.system.then_some(SYSTEM_PID)).collect::<Vec<_>>();
+        self.programs.iter().any(Program::changed) || (!self.example.as_os_str().is_empty() && !still_open(&self.example, &pids()))
     }
 
     /// Qué pasa y qué hacer, en una frase o dos.
@@ -114,17 +120,17 @@ pub fn is_open(path: &Path) -> bool {
 
 /// De lo que parecía abierto, qué sigue abierto y quién lo tiene. Espera un
 /// momento antes: el antivirus o el indexador abren archivos solo un instante.
-pub fn confirm(mut open: Vec<PathBuf>) -> Option<Busy> {
+pub fn confirm(open: Vec<PathBuf>) -> Option<Busy> {
     if open.is_empty() {
         return None;
     }
     std::thread::sleep(Duration::from_millis(400));
-    open.retain(|p| is_open(p));
+    let held = who_has(open);
     let mut busy = Busy {
-        example: open.first()?.clone(),
+        example: held.first()?.0.clone(),
         ..Default::default()
     };
-    let mut pids: Vec<u32> = open.iter().flat_map(|p| users_of(p)).collect();
+    let mut pids: Vec<u32> = held.into_iter().flat_map(|(_, pids)| pids).collect();
     pids.sort_unstable();
     pids.dedup();
     busy.system = pids.contains(&SYSTEM_PID);
@@ -151,6 +157,9 @@ pub fn walk(root: &Path) -> WalkDir {
 
 /// Recorre `root` (sin entrar en enlaces) y dice quién la tiene abierta.
 pub fn find(root: &Path) -> Option<Busy> {
+    if let Some(open) = all_open(root) {
+        return confirm(open);
+    }
     let mut open = Vec::new();
     for entry in walk(&verbatim(root)).into_iter().filter_map(Result::ok) {
         if !entry.file_type().is_symlink() && is_open(entry.path()) {
@@ -160,20 +169,29 @@ pub fn find(root: &Path) -> Option<Busy> {
     confirm(open)
 }
 
+/// Falla, diciendo quién, si alguien tiene algo abierto en `root`. Se llama antes de quitarla de su sitio y justo después,
+/// cuando ya no la puede abrir nadie más. En Windows no hace falta: no deja quitarla.
+pub fn must_be_free(root: &Path) -> io::Result<()> {
+    if BLOCKS_RENAME {
+        return Ok(());
+    }
+    find(root).map_or(Ok(()), |busy| Err(io::Error::other(busy.explain())))
+}
+
 /// Programas en marcha cuyo .exe está dentro de `root`. No impiden mover la
 /// carpeta por sí solos, pero pueden estar escribiendo en ella.
 pub fn running_inside(root: &Path) -> Vec<Program> {
     let mut pids = running();
-    pids.retain(|pid| exe_of(*pid).is_some_and(|exe| super::preflight::is_inside(&exe, root)));
+    pids.retain(|pid| exe_of(*pid).is_some_and(|exe| super::preflight::is_inside(&exe, root) || holds(root, &exe)));
     Program::group(pids)
 }
 
-#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};
-    use std::process::{Command, Stdio};
+    use crate::core::sys::processes::test_util::run_inside;
 
     #[test]
     fn many_subfolders_do_not_hide_the_open_file() {
@@ -220,28 +238,32 @@ mod tests {
     fn program_running_inside_is_named() {
         let tmp = TempDir::new();
         let (dir, _) = precious_dir(tmp.path());
-        let exe = dir.join("miapp.exe");
-        let windir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        fs::copy(windir.join(r"System32\cmd.exe"), &exe).unwrap();
-        let mut child = Command::new(&exe)
-            .current_dir(&dir)
-            .stdin(Stdio::piped()) // espera órdenes: sigue vivo hasta matarlo
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = run_inside(&dir, "miapp.exe");
         // Recién lanzado aún no ha entrado en su carpeta de trabajo.
         let start = std::time::Instant::now();
-        while !is_open(&dir) && start.elapsed() < Duration::from_secs(10) {
+        while all_open(&dir).map_or_else(|| !is_open(&dir), |open| open.is_empty()) && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (busy, inside) = (find(&dir), running_inside(&dir));
         let renamed = fs::rename(&dir, tmp.path().join("otra"));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(renamed.is_err(), "Windows no debe dejar renombrarla");
+        assert_eq!(renamed.is_err(), BLOCKS_RENAME, "Windows no debe dejar renombrarla");
         let busy = busy.expect("la carpeta de trabajo cuenta como abierta");
         assert!(busy.programs.iter().any(|p| p.name.contains("miapp.exe")), "{busy:?}");
         assert!(inside.iter().any(|p| p.name.contains("miapp.exe")), "{inside:?}");
+    }
+
+    /// La página pregunta cada segundo si ya se puede: solo cuando se cierra algo.
+    #[test]
+    fn closing_the_file_is_noticed() {
+        let tmp = TempDir::new();
+        let (dir, file) = precious_dir(tmp.path());
+        let held = fs::File::open(&file).unwrap();
+        let busy = find(&dir).unwrap();
+        assert!(!busy.changed());
+        drop(held);
+        assert!(busy.changed());
     }
 
     /// Medición a mano: PATHSHIFT_PROBE=<carpeta> cargo test probe -- --ignored --nocapture

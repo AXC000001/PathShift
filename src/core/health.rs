@@ -281,6 +281,8 @@ pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
     }
     let aside = free_aside(&op.source)
         .ok_or_else(|| io::Error::other(t("hay demasiadas carpetas apartadas", "there are too many set-aside folders")))?;
+    // En Linux se podría apartar igual, y lo que guardara el programa no llegaría a tus datos.
+    busy::must_be_free(&op.source)?;
     durable::rename(&op.source, &aside, SHORT).map_err(|e| match busy::find(&op.source) {
         Some(b) => io::Error::other(b.explain().trim_end_matches('.').to_owned()),
         None => e,
@@ -353,6 +355,7 @@ mod tests {
             }),
             registered: false,
             in_master: false,
+            backup_mark: None,
         };
         let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
         journal.put(&op).unwrap();
@@ -448,7 +451,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn relink_refuses_healthy_links_missing_data_and_open_folders() {
         let mut s = moved();
         assert!(relink_replaced(&mut s.journal, 7).is_err(), "el enlace está bien");
@@ -583,6 +585,7 @@ mod tests {
             dest_volume: volume::volume_of(&dest),
             registered: false,
             in_master: false,
+            backup_mark: None,
         };
         assert!(is_gone(&op, &[]));
         for left in [&source, &dest, &with_suffix(&source, BACKUP_SUFFIX), &with_suffix(&source, STAGING_SUFFIX), &with_suffix(&dest, OLD_SUFFIX), &with_suffix(&source, REPLACED_SUFFIX)] {

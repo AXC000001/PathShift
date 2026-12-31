@@ -179,7 +179,7 @@ fn origin(source: &Path) -> String {
         Some(n) if n.eq_ignore_ascii_case("Program Files") => "PF".to_owned(),
         Some(n) if n.eq_ignore_ascii_case("Program Files (x86)") => "x86".to_owned(),
         Some(n) => n,
-        None => preflight::drive_label(parent).trim_end_matches(':').to_owned(),
+        None => preflight::drive_label(parent).trim_end_matches([':', '/']).to_owned(),
     }
 }
 
@@ -200,15 +200,21 @@ pub fn targets(items: &[Item], root: &Path) -> Vec<PathBuf> {
         let (dir, name) = (folder(item), item.label());
         // Dentro de «Google», otra «Google» a secas no diría cuál es.
         let echo = item.master.as_ref().is_some_and(|m| m.name.trim().to_lowercase() == name.to_lowercase());
-        let twin = echo || items.iter().enumerate().any(|(k, o)| k != n && same_path(&folder(o).join(o.label()), &dir.join(&name)));
-        let tagged = format!("{name} {}", origin(&item.source));
+        let twin = echo || items.iter().enumerate().any(|(k, o)| k != n && same_name(&folder(o).join(o.label()), &dir.join(&name)));
+        let tagged = format!("{name} {}", origin(&item.source)).trim_end().to_owned();
         let numbered = (2..=99).map(|k: u32| format!("{tagged} {k}"));
         let free = (!twin).then(|| name.clone()).into_iter().chain([tagged.clone()]).chain(numbered).map(|n| dir.join(n.trim_end())).find(|p| {
-            !out.iter().any(|o| same_path(o, p)) && !homes.iter().any(|h| same_path(&h.1, p)) && !taken(p)
+            !out.iter().any(|o| same_name(o, p)) && !homes.iter().any(|h| same_path(&h.1, p)) && !taken(p)
         });
         out[n] = free.unwrap_or_else(|| dir.join(name));
     }
     out
+}
+
+/// ¿Se estorbarían? «Datos» y «datos» son dos carpetas en Linux, pero no si el disco es de los de Windows.
+fn same_name(a: &Path, b: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    same_path(&low(a), &low(b))
 }
 
 /// ¿Ya hay algo con ese nombre? Solo rutas con letra: una de red podría tardar segundos.
@@ -238,7 +244,7 @@ fn clash(trips: &[Trip], n: usize) -> Option<String> {
             Some(tr!("Contiene a {other}, que también está en la lista. Quita una de las dos.", "It contains {other}, which is also on the list. Remove one of them."))
         } else if [&o.source, &o.dest].iter().any(|p| is_inside(&me.dest, p)) || is_inside(&me.source, &o.dest) {
             Some(tr!("Su destino se cruza con el de {other}. Elige otro lugar para una de las dos.", "Its destination overlaps with {other}. Choose another place for one of them."))
-        } else if k < n && same_path(&me.dest, &o.dest) {
+        } else if k < n && same_name(&me.dest, &o.dest) {
             Some(tr!("Quedaría con el mismo nombre que {other}. Ponle otro nombre.", "It would have the same name as {other}. Give it another name."))
         } else {
             None
@@ -414,41 +420,39 @@ pub fn take_pending(path: &Path) -> Option<Left> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::safe_fs::test_util::TempDir;
+    use crate::core::safe_fs::test_util::{full, TempDir};
+    use crate::core::sys::links::USUAL;
     use std::cell::RefCell;
 
     fn items(sources: &[&str]) -> Vec<Item> {
-        sources.iter().map(Item::new).collect()
-    }
-
-    fn names(items: &[Item], root: &str) -> Vec<String> {
-        targets(items, Path::new(root)).iter().map(|p| p.display().to_string()).collect()
+        sources.iter().map(|s| Item::new(full(s))).collect()
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn folders_with_the_same_name_say_where_they_come_from() {
         let mut list = items(&[
-            r"C:\Program Files\Google",
-            r"C:\Program Files (x86)\Google",
-            r"C:\Users\X\AppData\Roaming\Google",
-            r"C:\Users\X\AppData\Local\google",
-            r"C:\Juegos\Discord",
-            r"C:\Google",
+            "Program Files/Google",
+            "Program Files (x86)/Google",
+            "Users/X/AppData/Roaming/Google",
+            "Users/X/AppData/Local/google",
+            "Juegos/Discord",
+            "Google",
         ]);
-        let root = r"Q:\inventado";
-        let at = |n: &str| format!(r"{root}\{n}");
-        assert_eq!(names(&list, root), ["Google PF", "Google x86", "Google Roaming", "google Local", "Discord", "Google C"].map(at));
+        let root = full("inventado");
+        let at = |n: &str| root.join(n);
+        // La última no está en ninguna carpeta: en Linux no hay ni letra que decir.
+        let bare = if cfg!(windows) { "Google C" } else { "Google" };
+        assert_eq!(targets(&list, &root), ["Google PF", "Google x86", "Google Roaming", "google Local", "Discord", bare].map(at));
         // En otro sitio no hay con quién confundirla; un nombre elegido manda.
-        list[2].folder = Some(r"R:\Otro".into());
+        list[2].folder = Some(full("Otro"));
         list[4].name = Some(" Chat ".into());
-        let out = names(&list, root);
-        assert_eq!((out[2].as_str(), out[4].clone()), (r"R:\Otro\Google", at("Chat")));
+        let out = targets(&list, &root);
+        assert_eq!((&out[2], &out[4]), (&full("Otro/Google"), &at("Chat")));
         // Nadie pisa un nombre elegido a mano.
         list[4].name = Some("Google PF".into());
-        assert_eq!(names(&list, root)[0], at("Google PF 2"));
+        assert_eq!(targets(&list, &root)[0], at("Google PF 2"));
         list[4].name = Some("  ".into());
-        assert_eq!(names(&list, root)[4], at("Discord"));
+        assert_eq!(targets(&list, &root)[4], at("Discord"));
     }
 
     /// `alike` + `new_master`, como al pulsar «Juntar».
@@ -459,27 +463,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_master_folder_keeps_the_ones_with_the_same_name() {
         let tmp = TempDir::new();
-        let mut list = items(&[r"C:\Program Files\Google", r"C:\X\Roaming\google", r"C:\X\Roaming\Discord", r"C:\X\Local\Google"]);
+        let mut list = items(&["Program Files/Google", "X/Roaming/google", "X/Roaming/Discord", "X/Local/Google"]);
         list[3].folder = Some(tmp.path().join("otro"));
         join(&mut list);
         assert!(alike(&list).is_empty() && list[2].master.is_none() && list[3].master.is_none(), "solo esas");
         let at = |n: &str| tmp.path().join(n);
-        assert_eq!(targets(&list, tmp.path()), [at(r"Google\Google PF"), at(r"Google\google Roaming"), at("Discord"), at(r"otro\Google")]);
+        assert_eq!(targets(&list, tmp.path()), [at("Google/Google PF"), at("Google/google Roaming"), at("Discord"), at("otro/Google")]);
         // Una suelta que se llama como la maestra no ocupa su sitio.
         list[3].folder = None;
         assert_eq!(targets(&list, tmp.path())[3], at("Google Local"));
         // Lo que ya haya ahí es de otro: la maestra busca un nombre libre, salvo que se elija ese.
         fs::create_dir(at("Google")).unwrap();
-        assert_eq!(targets(&list, tmp.path())[0], at(r"Google\Google PF"), "vacía no estorba");
-        fs::write(at(r"Google\dato.txt"), "x").unwrap();
-        assert_eq!(targets(&list, tmp.path())[0], at(r"Carpetas de Google\Google PF"));
+        assert_eq!(targets(&list, tmp.path())[0], at("Google/Google PF"), "vacía no estorba");
+        fs::write(at("Google/dato.txt"), "x").unwrap();
+        assert_eq!(targets(&list, tmp.path())[0], at("Carpetas de Google/Google PF"));
         for i in &mut list[..2] {
             i.master.as_mut().unwrap().fixed = true;
         }
-        assert_eq!(targets(&list, tmp.path())[0], at(r"Google\Google PF"));
+        assert_eq!(targets(&list, tmp.path())[0], at("Google/Google PF"));
         assert_eq!((masters(&list).len(), new_master(&list, "Otra").id), (1, 2));
     }
 
@@ -489,25 +492,24 @@ mod tests {
         let tmp = TempDir::new();
         let data = make(&tmp, "Google");
         let trips = [Trip { source: make(&tmp, "a"), dest: data.join("Google PF"), master: true }];
-        let plans = check(&trips, std::slice::from_ref(&data), LinkKind::Junction, Options::default(), &AtomicU64::new(0), &AtomicBool::new(false));
+        let plans = check(&trips, std::slice::from_ref(&data), USUAL, Options::default(), &AtomicU64::new(0), &AtomicBool::new(false));
         assert!(blocks(&plans[0]).contains("los datos de otra"));
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_name_in_use_is_not_taken() {
         let tmp = TempDir::new();
         fs::create_dir(tmp.path().join("Discord")).unwrap();
-        let list = items(&[r"C:\Users\X\AppData\Roaming\Discord"]);
+        let list = items(&["Users/X/AppData/Roaming/Discord"]);
         assert_eq!(targets(&list, tmp.path()), [tmp.path().join("Discord Roaming")]);
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn the_same_folder_is_added_once_and_names_are_cleaned() {
         let mut list = Vec::new();
-        for p in [r"C:\a\Uno", r"c:\A\uno", r"C:\a\Dos"] {
-            add(&mut list, Path::new(p));
+        let again = if cfg!(windows) { PathBuf::from(r"c:\A\uno") } else { full("a/Uno/") };
+        for p in [full("a/Uno"), again, full("a/Dos")] {
+            add(&mut list, &p);
         }
         assert_eq!(list.len(), 2);
         assert_eq!(clean_name("a\\b:c*?\n d"), "abc d");
@@ -525,24 +527,22 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn folders_that_get_in_each_others_way_are_refused() {
         let tmp = TempDir::new();
-        let (a, inner, b) = (make(&tmp, "a"), make(&tmp, r"a\dentro"), make(&tmp, "b"));
+        let (a, inner, b) = (make(&tmp, "a"), make(&tmp, "a/dentro"), make(&tmp, "b"));
         let to = |source: &Path, dest: &str| Trip { source: source.to_path_buf(), dest: tmp.path().join(dest), master: false };
-        let check = |trips: &[Trip]| check(trips, &[], LinkKind::Junction, Options::default(), &AtomicU64::new(0), &AtomicBool::new(false));
+        let check = |trips: &[Trip]| check(trips, &[], USUAL, Options::default(), &AtomicU64::new(0), &AtomicBool::new(false));
         let plans = check(&[to(&a, "x"), to(&inner, "y"), to(&b, "z")]);
         assert!(blocks(&plans[0]).contains("Contiene a") && blocks(&plans[1]).contains("Está dentro"));
         assert!(plans[2].can_execute() && plans[2].spec.is_some() && plans[0].spec.is_none());
         let plans = check(&[to(&a, "x"), to(&b, "X")]);
         assert!(plans[0].can_execute() && blocks(&plans[1]).contains("mismo nombre"), "la primera tiene el sitio");
-        let plans = check(&[to(&a, "x"), to(&b, r"x\b")]);
+        let plans = check(&[to(&a, "x"), to(&b, "x/b")]);
         assert!(!blocks(&plans[1]).is_empty(), "una dentro de la otra no se puede deshacer por separado");
     }
 
     /// Una falla en medio: vuelve a su sitio, las demás se mueven y lo pendiente se olvida.
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn one_failure_does_not_stop_the_others() {
         let tmp = TempDir::new();
         let sources = ["uno", "dos", "tres"].map(|n| make(&tmp, n));
@@ -561,7 +561,7 @@ mod tests {
             }
             Event::Done(n, r) => seen.borrow_mut().push((n, r.is_ok())),
         };
-        run(&trips, &[], LinkKind::Junction, Options::default(), &journal, &Watch::default(), Some(&pending), &|_| {}, &event);
+        run(&trips, &[], USUAL, Options::default(), &journal, &Watch::default(), Some(&pending), &|_| {}, &event);
         assert_eq!(*seen.borrow(), [(0, true), (1, false), (2, true)]);
         assert!(safe_fs::is_link(&sources[0]).unwrap() && safe_fs::is_link(&sources[2]).unwrap());
         assert!(!safe_fs::is_link(&sources[1]).unwrap() && sources[1].join("dato.txt").exists());
@@ -575,19 +575,17 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn stopping_leaves_the_rest_untouched() {
         let tmp = TempDir::new();
         let trips = ["uno", "dos"].map(|n| Trip { source: make(&tmp, n), dest: tmp.path().join("sitio").join(n), master: false });
         let journal = Mutex::new(Journal::open(tmp.path().join("journal.json")).unwrap());
         let watch = Watch::default();
         let event = |e| if matches!(e, Event::Start(_)) { watch.stop.store(true, Ordering::Relaxed) };
-        run(&trips, &[], LinkKind::Junction, Options::default(), &journal, &watch, None, &|_| {}, &event);
+        run(&trips, &[], USUAL, Options::default(), &journal, &watch, None, &|_| {}, &event);
         assert!(safe_fs::is_link(&trips[0].source).unwrap() && !safe_fs::is_link(&trips[1].source).unwrap());
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn cancelling_one_leaves_it_and_the_rest_in_place() {
         let tmp = TempDir::new();
         let trips = ["uno", "dos", "tres"].map(|n| Trip { source: make(&tmp, n), dest: tmp.path().join("sitio").join(n), master: false });
@@ -599,7 +597,7 @@ mod tests {
         };
         // Están en el mismo disco, donde no se copia: se pide al empezar.
         let step = |s: Option<Stage>| if at.get() == 1 && s == Some(Stage::CreatingParent) { assert!(watch.cancel.ask()) };
-        run(&trips, &[], LinkKind::Junction, Options::default(), &journal, &watch, Some(&file), &step, &event);
+        run(&trips, &[], USUAL, Options::default(), &journal, &watch, Some(&file), &step, &event);
         assert_eq!(ends.into_inner(), [(0, false), (1, true)]);
         assert_eq!(trips.each_ref().map(|t| safe_fs::is_link(&t.source).unwrap()), [true, false, false]);
         assert!(take_pending(&file).is_none(), "no se quedó a medias: se quiso así");
@@ -613,15 +611,15 @@ mod tests {
         let (moved, left) = (tmp.path().join("movida"), make(&tmp, "falta"));
         crate::core::safe_fs::test_util::link(&left, &moved).unwrap();
         let trips = [moved, left.clone()].map(|source| Trip { source, dest: r"Q:\x".into(), master: false });
-        save_pending(&path, LinkKind::Junction, &trips).unwrap();
+        save_pending(&path, USUAL, &trips).unwrap();
         let again = take_pending(&path).unwrap();
-        assert_eq!((again.kind, again.trips.len(), &again.trips[0].source, again.handed), (LinkKind::Junction, 1, &left, false));
+        assert_eq!((again.kind, again.trips.len(), &again.trips[0].source, again.handed), (USUAL, 1, &left, false));
         assert!(take_pending(&path).is_none());
         // Pasada a otra ventana; y si al final no se abrió, no queda nada.
-        hand_over(&path, LinkKind::Junction, &trips).unwrap();
+        hand_over(&path, USUAL, &trips).unwrap();
         assert!(take_pending(&path).unwrap().handed);
-        hand_over(&path, LinkKind::Junction, &trips).unwrap();
-        hand_over(&path, LinkKind::Junction, &[]).unwrap();
+        hand_over(&path, USUAL, &trips).unwrap();
+        hand_over(&path, USUAL, &[]).unwrap();
         assert!(take_pending(&path).is_none());
     }
 }

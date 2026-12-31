@@ -34,6 +34,7 @@ fn op(id: u64, source: &str, bytes: u64) -> Operation {
         dest_volume: None,
         registered: false,
         in_master: false,
+        backup_mark: None,
     }
 }
 

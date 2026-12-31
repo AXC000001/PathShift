@@ -231,7 +231,7 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::core::interface::MenuPlace;
-    use crate::core::safe_fs::test_util::TempDir;
+    use crate::core::safe_fs::test_util::{full, TempDir};
 
     #[test]
     fn saves_and_loads() {
@@ -321,20 +321,18 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_shortcut_is_named_after_its_folder() {
-        assert_eq!(Shortcut::new(r"D:\Mis juegos".into()).name, "Mis juegos");
-        assert_eq!(Shortcut::new(r"D:\".into()).name, r"D:\");
+        assert_eq!(Shortcut::new(full("Mis juegos")).name, "Mis juegos");
+        assert_eq!(Shortcut::new(full("")).name, full("").display().to_string());
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn suggest_dest_joins_folder_name() {
         let mut s = Settings::default();
-        let src = Path::new(r"C:\Users\X\AppData\Roaming\Discord");
-        assert_eq!(s.suggest_dest(src), None);
-        s.default_dest = r"D:\AppData ".into();
-        assert_eq!(s.suggest_dest(src), Some(PathBuf::from(r"D:\AppData\Discord")));
+        let src = full("Users/X/AppData/Roaming/Discord");
+        assert_eq!(s.suggest_dest(&src), None);
+        s.default_dest = format!("{} ", full("AppData").display());
+        assert_eq!(s.suggest_dest(&src), Some(full("AppData/Discord")));
     }
 
     #[test]

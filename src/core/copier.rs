@@ -7,12 +7,14 @@ use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
 use super::cause::Cause;
 use super::preflight::{strip_verbatim, verbatim};
-use super::sys::{copy::copy_file, files, links};
+use super::place;
+use super::sys::{copy::Copying, files, links};
 use crate::tr;
 
 /// Si se puede cancelar una copia, y si ya se pidió. Lo comparten quien copia y quien mira: lo que
@@ -54,7 +56,8 @@ impl Cancel {
         self.0.store(Self::OPEN, Ordering::SeqCst);
     }
 
-    fn check(&self) -> io::Result<()> {
+    /// Falla si se pidió cancelar.
+    pub fn check(&self) -> io::Result<()> {
         if self.asked() { Err(Cause::Cancelled.into()) } else { Ok(()) }
     }
 }
@@ -133,12 +136,36 @@ impl Seen {
     }
 }
 
+/// Un número que cambia si cambia algo de `root`: nombres, tamaños o fechas. Se guarda en el registro: no cambiar cómo se
+/// calcula. Se suma lo de cada cosa (FNV-1a), así que da igual en qué orden salgan.
+pub fn mark(root: &Path) -> io::Result<u64> {
+    let add = |hash: u64, bytes: &[u8]| bytes.iter().fold(hash, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3));
+    let root = verbatim(root);
+    let mut sum = 0u64;
+    for entry in WalkDir::new(&root).follow_links(false).min_depth(1) {
+        let entry = entry.map_err(io::Error::from)?;
+        let rel = entry.path().strip_prefix(&root).map_err(io::Error::other)?;
+        let meta = entry.metadata().map_err(io::Error::from)?;
+        let mut hash = add(0xcbf2_9ce4_8422_2325, rel.as_os_str().as_encoded_bytes());
+        // De una carpeta solo importa que esté: lo de dentro se mira aparte.
+        if !meta.is_dir() {
+            let when = meta.modified()?.duration_since(UNIX_EPOCH).unwrap_or_else(|before| before.duration());
+            hash = add(add(hash, &meta.len().to_le_bytes()), &when.as_nanos().to_le_bytes());
+        }
+        sum = sum.wrapping_add(hash);
+    }
+    Ok(sum)
+}
+
 /// Copia `src` en `dst` (que no debe existir). Devuelve lo copiado, contado en el origen, y cómo estaba.
 /// `copied_bytes` avanza a medida que se copia (para la barra de progreso). Con `cancel` se corta, también a
 /// mitad de un archivo grande; lo copiado hasta entonces lo quita quien llama.
 pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<(Tally, Seen)> {
     let (src, dst) = (&verbatim(src), &verbatim(dst));
-    fs::create_dir(dst)?;
+    if let Some(why) = place::drive_inside(src) {
+        return Err(io::Error::other(why));
+    }
+    let mut copying = Copying::start(src, dst)?;
     let (mut tally, mut seen) = (Tally::default(), Seen::default());
     for entry in WalkDir::new(src).follow_links(false).min_depth(1) {
         cancel.check()?;
@@ -155,14 +182,15 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
             links::copy(entry.path(), &target).map_err(not_copied(entry.path()))?;
             tally.links += 1;
         } else if ft.is_dir() {
-            fs::create_dir(&target).map_err(not_copied(entry.path()))?;
+            copying.folder(entry.path(), &target).map_err(not_copied(entry.path()))?;
             tally.dirs += 1;
         } else {
-            let n = copy_file(entry.path(), &target, copied_bytes, cancel).map_err(not_copied(entry.path()))?;
+            let n = copying.file(entry.path(), &target, copied_bytes, cancel).map_err(not_copied(entry.path()))?;
             tally.files += 1;
             tally.bytes += n;
         }
     }
+    copying.finish()?;
     Ok((tally, seen))
 }
 
@@ -190,7 +218,7 @@ pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
     Ok(tally)
 }
 
-#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::preflight::same_path;
@@ -199,20 +227,21 @@ mod tests {
     #[test]
     fn a_big_file_stops_in_the_middle_and_leaves_no_piece() {
         let tmp = TempDir::new();
-        let (src, dst) = (tmp.path().join("grande.bin"), tmp.path().join("copia.bin"));
+        let (src, dst) = (tmp.path().join("grande.bin"), tmp.path().join("copia").join("grande.bin"));
         fs::write(&src, vec![7u8; 64 << 20]).unwrap();
         let (copied, cancel) = (AtomicU64::new(0), Cancel::default());
+        let mut copying = Copying::start(tmp.path(), dst.parent().unwrap()).unwrap();
         let result = std::thread::scope(|s| {
-            let copy = s.spawn(|| copy_file(&src, &dst, &copied, &cancel));
+            let copy = s.spawn(|| copying.file(&src, &dst, &copied, &cancel));
             while copied.load(Ordering::Relaxed) == 0 && !copy.is_finished() {
                 std::hint::spin_loop();
             }
             assert!(cancel.ask());
             copy.join().unwrap()
         });
-        // En un PC muy rápido puede acabar antes: entonces está entera.
+        // En un PC muy rápido puede acabar antes: entonces está entera. En Linux el trozo lo quita quien llama.
         match result {
-            Err(e) => assert!(cause(&e) == Some(Cause::Cancelled) && !dst.exists(), "{e}"),
+            Err(e) => assert!(cause(&e) == Some(Cause::Cancelled) && !(cfg!(windows) && dst.exists()), "{e}"),
             Ok(n) => assert_eq!(n, 64 << 20),
         }
         assert_eq!(fs::metadata(&src).unwrap().len(), 64 << 20);
@@ -285,6 +314,31 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
         drop(file);
         assert_eq!(changed(), Some(src.join("sub").join("tres")));
+    }
+
+    #[test]
+    fn the_mark_says_if_anything_changed() {
+        let tmp = TempDir::new();
+        let root = tmp.path().join("respaldo");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        for name in ["uno", "dos", "sub/tres"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let first = mark(&root).unwrap();
+        fs::rename(&root, tmp.path().join("otro nombre")).unwrap();
+        let root = tmp.path().join("otro nombre");
+        assert_eq!(mark(&root).unwrap(), first, "dónde esté da igual");
+        fs::create_dir(root.join("nueva")).unwrap();
+        assert_ne!(mark(&root).unwrap(), first);
+        fs::rename(root.join("nueva"), tmp.path().join("fuera")).unwrap();
+        fs::rename(root.join("uno"), root.join("UNO!")).unwrap();
+        assert_ne!(mark(&root).unwrap(), first);
+        fs::rename(root.join("UNO!"), root.join("uno")).unwrap();
+        assert_eq!(mark(&root).unwrap(), first);
+        // Mismo tamaño, otra fecha.
+        let file = fs::File::options().write(true).open(root.join("sub/tres")).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        assert_ne!(mark(&root).unwrap(), first);
     }
 
     #[test]

@@ -25,6 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::i18n::t;
+use super::place;
 use super::preflight::{strip_verbatim, verbatim};
 #[cfg(target_os = "linux")]
 use linux::{recycle, refused_by_recycle_bin, remove_entry_no_follow, unlock};
@@ -108,8 +109,14 @@ pub fn remove_staging(path: &Path) -> Result<(), SafeFsError> {
     if !is_staging || is_link(path)? {
         return Err(SafeFsError::NotStaging(path.to_path_buf()));
     }
+    check_no_drive_inside(path)?;
     remove_tree_no_follow(&verbatim(path))?;
     Ok(())
+}
+
+/// Con otro disco conectado dentro no se quita nada: se borraría también lo suyo.
+fn check_no_drive_inside(path: &Path) -> Result<(), SafeFsError> {
+    place::drive_inside(path).map_or(Ok(()), |why| Err(SafeFsError::Io(io::Error::other(why))))
 }
 
 /// Solo los respaldos propios (`*.pathshift-bak` / `*.pathshift-old`), nunca un enlace.
@@ -121,7 +128,7 @@ fn check_owned_backup(path: &Path) -> Result<(), SafeFsError> {
     if !owned || is_link(path)? {
         return Err(SafeFsError::NotStaging(path.to_path_buf()));
     }
-    Ok(())
+    check_no_drive_inside(path)
 }
 
 /// Se deshace de un respaldo propio: a la Papelera, o borrado definitivo si
@@ -165,17 +172,17 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
 
 /// Borrado recursivo que nunca entra en enlaces: los quita como entradas.
 /// Solo se usa sobre copias temporales propias, así que puede quitar el
-/// atributo de solo lectura de los archivos copiados para poder borrarlos.
+/// «solo lectura» de lo copiado para poder borrarlo.
 fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
-    let is_link = meta.file_type().is_symlink();
-    if meta.is_dir() && !is_link {
-        for entry in fs::read_dir(path)? {
-            remove_tree_no_follow(&entry?.path())?;
+    // Nunca sobre un enlace: lo seguiría.
+    if !meta.file_type().is_symlink() {
+        unlock(path, &meta)?;
+        if meta.is_dir() {
+            for entry in fs::read_dir(path)? {
+                remove_tree_no_follow(&entry?.path())?;
+            }
         }
-    } else if !is_link && meta.permissions().readonly() {
-        // Nunca sobre un enlace: lo seguiría.
-        unlock(path, meta.permissions())?;
     }
     remove_entry_no_follow(path)
 }
@@ -190,9 +197,20 @@ pub(crate) mod test_util {
         std::fs::remove_dir(dir).unwrap();
     }
 
+    /// Quita un archivo, como si lo hubieran borrado desde fuera.
+    #[cfg(target_os = "linux")]
+    pub fn remove_file(file: &std::path::Path) {
+        std::fs::remove_file(file).unwrap();
+    }
+
     /// Un enlace de carpeta de los que no piden permiso.
     pub fn link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
         crate::core::mover::create_link(crate::core::sys::links::USUAL, link.as_ref(), target.as_ref())
+    }
+
+    /// Una ruta completa que no existe: `a/b` es `C:\a\b` en Windows y `/a/b` en Linux.
+    pub fn full(parts: &str) -> PathBuf {
+        if cfg!(windows) { format!(r"C:\{}", parts.replace('/', r"\")).into() } else { Path::new("/").join(parts) }
     }
 
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).
@@ -200,8 +218,18 @@ pub(crate) mod test_util {
 
     impl TempDir {
         pub fn new() -> Self {
+            Self::inside(&std::env::temp_dir())
+        }
+
+        /// En `/dev/shm`, que es memoria y está siempre: para Linux, otro disco.
+        #[cfg(target_os = "linux")]
+        pub fn on_another_drive() -> Self {
+            Self::inside(Path::new("/dev/shm"))
+        }
+
+        pub fn inside(place: &Path) -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
-            let p = std::env::temp_dir().join(format!(
+            let p = place.join(format!(
                 "pathshift-test-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)

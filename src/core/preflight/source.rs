@@ -1,6 +1,6 @@
 //! La carpeta que se mueve: si se puede leer, qué lleva dentro y qué riesgos tiene.
 
-use std::fs;
+use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -8,8 +8,10 @@ use crate::tr;
 use crate::core::{count, detector, human_bytes, place};
 use crate::core::busy::{self, Busy};
 use crate::core::i18n::t;
+use crate::core::place::Owner;
 use crate::core::safe_fs::BACKUP_SUFFIX;
-use crate::core::sys::files::only_online;
+use crate::core::sys::files::{only_online, owner};
+use crate::core::sys::links::leaves;
 use crate::core::sys::paths::{strip_verbatim, verbatim};
 use super::{Plan, Scan};
 use super::paths::with_suffix;
@@ -170,10 +172,12 @@ pub(super) fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, pro
         } else if ft.is_dir() {
             scan.dirs += 1;
             readable(entry.path());
+            note_owner(&mut scan, entry.path(), entry.metadata().ok());
         } else {
             scan.files += 1;
             let can_read = readable(entry.path()) || same_volume;
             let meta = entry.metadata();
+            note_owner(&mut scan, entry.path(), meta.as_ref().ok().cloned());
             scan.online += u64::from(meta.as_ref().is_ok_and(only_online));
             let size = meta.map(|m| m.len());
             if size.as_ref().is_ok_and(|n| *n > scan.largest.0) {
@@ -187,11 +191,31 @@ pub(super) fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, pro
         }
     }
 
+    // Donde se puede saber todo de una vez.
+    open.extend(busy::all_open(source).unwrap_or_default());
     warn_risks(plan, &risks);
     tell_busy(plan, source, open);
     scan.links = links.len() as u64;
     tell_contents(plan, &scan, &links, &unreadable);
+    let lost = |link: &&PathBuf| link.strip_prefix(source).is_ok_and(|inside| fs::read_link(link).is_ok_and(|to| leaves(inside, &to)));
+    if let Some(link) = links.iter().find(lost) {
+        plan.warn(tr!(
+            "Hay enlaces que buscan algo de fuera a partir de su sitio (p. ej. {}). En otro lugar no lo encontrarán. Si un programa falla, usa «Deshacer» en Mis enlaces.",
+            "Some links look for something outside starting from their own place (e.g. {}). They will not find it from another one. If a program fails, use «Undo» in My links.",
+            link.display()
+        ));
+    }
     scan
+}
+
+/// Lo que no es nuestro: sin ser administrador, su copia sí lo sería.
+fn note_owner(scan: &mut Scan, path: &Path, meta: Option<Metadata>) {
+    let first = match meta.as_ref().map(owner) {
+        Some(Owner::System) => &mut scan.of_system,
+        Some(Owner::Other) => &mut scan.of_other,
+        _ => return,
+    };
+    first.get_or_insert_with(|| strip_verbatim(path));
 }
 
 /// Lo que está abierto dentro (bloquea) o, si no hay nada, los programas de la carpeta en marcha (avisa).

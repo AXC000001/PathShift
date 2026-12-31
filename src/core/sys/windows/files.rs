@@ -12,6 +12,7 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::paths::verbatim;
 use crate::core::durable::failed;
+use crate::core::place::Owner;
 
 /// Vacía al disco lo que Windows guarde en memoria de este archivo.
 fn flush(file: &File) -> io::Result<()> {
@@ -60,6 +61,11 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+/// ¿Se negó a mover al instante porque son dos discos? Aquí no pasa: la letra ya lo dice.
+pub fn must_copy(_e: &io::Error) -> bool {
+    false
+}
+
 /// Abre un archivo sin compartirlo: mientras siga abierto, nadie más puede.
 pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
     how.share_mode(0).open(path)
@@ -68,6 +74,11 @@ pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
 /// Tamaño y fecha del último cambio.
 pub fn stamp(meta: &Metadata) -> (u64, u64) {
     (meta.file_size(), meta.last_write_time())
+}
+
+/// La copia toma los permisos de donde va, no los del original: de quién fuera da igual.
+pub fn owner(_meta: &Metadata) -> Owner {
+    Owner::Me
 }
 
 /// El archivo está solo en la nube: leerlo lo descarga.

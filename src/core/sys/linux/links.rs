@@ -2,7 +2,7 @@
 
 use std::fs::{self, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::core::LinkKind;
 
@@ -32,7 +32,39 @@ pub fn made_by_system(_link: &Metadata) -> bool {
     false
 }
 
+/// ¿Busca algo de fuera de la carpeta contando desde su propio sitio (`../../otra`)? Al moverla dejaría de encontrarlo.
+/// `inside`: dónde está el enlace, dentro de la carpeta.
+pub fn leaves(inside: &Path, target: &Path) -> bool {
+    let mut depth = inside.components().count().saturating_sub(1);
+    !target.is_absolute()
+        && target.components().any(|part| match part {
+            Component::ParentDir if depth == 0 => true,
+            Component::ParentDir => {
+                depth -= 1;
+                false
+            }
+            Component::Normal(_) => {
+                depth += 1;
+                false
+            }
+            _ => false,
+        })
+}
+
 /// Recrea el enlace `link` en `new_link`, apuntando al mismo sitio.
 pub fn copy(link: &Path, new_link: &Path) -> io::Result<()> {
     symlink_dir(&fs::read_link(link)?, new_link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_links_that_go_out_are_affected_by_moving() {
+        let leaves = |inside: &str, target: &str| leaves(Path::new(inside), Path::new(target));
+        assert!(leaves("enlace", "../otra") && leaves("a/enlace", "../../otra") && leaves("a/enlace", "b/../../../otra") && leaves("enlace", ".."));
+        assert!(!leaves("a/enlace", "../b/archivo") && !leaves("enlace", "archivo") && !leaves("a/b/enlace", "./../../x"));
+        assert!(!leaves("enlace", "/home/ana/otra"), "uno completo sigue valiendo");
+    }
 }

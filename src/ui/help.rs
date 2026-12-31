@@ -337,7 +337,7 @@ mod tests {
         "completada", "revertida", "reversión fallida", "deshacer", "deshecha",
         "Flexible; puede pedir permiso", "La recomendada para carpetas", "Solo archivos del mismo disco", "Enlace simbólico: ", "Junction: ", "Hardlink: ",
         "archivo", "archivos", "elemento", "elementos", "enlace interno", "enlaces internos", "origen", "destino",
-        "Origen y destino están en el mismo disco", "Origen y destino son partes del mismo disco", "PathShift todavía no ", "Origen: {} es una carpeta real.", "Destino: {} está libre.", "Permiso para crear symlinks: sí.",
+        "Origen y destino están en el mismo disco", "Origen y destino son partes del mismo disco", "Origen: {} es una carpeta real.", "Destino: {} está libre.", "Permiso para crear symlinks: sí.",
         "Se pudo leer todo", "Contiene {} (p. ej.", "Espacio libre en destino", "Crear la carpeta", "Mover la carpeta, sin copiar", "Copiar {} ({})", "Comprobar la copia", "Mismos archivos y mismo tamaño.",
         "Apartar el original", "Poner el enlace ({})", "Comprobar el enlace", "Si falla, todo vuelve a su lugar.", "Borrar el original", "Para siempre, sin Papelera.",
         "Mandar el original a la Papelera", "Al vaciarla recuperas el espacio.", "Dejar el original de respaldo", "Hasta que pulses «Liberar».", "Mover con PathShift", "español",
@@ -347,6 +347,8 @@ mod tests {
         "Cancelada. No se movió nada.", "cancelada",
         // El informe que se copia, no un fallo.
         "PathShift {VERSION}", "sí",
+        // Lo que lee Linux sobre por qué no puede suspender la PC.
+        "Está moviendo una carpeta",
         // Se explican solos: salen cuando no hay ventana donde abrir la Ayuda.
         "PathShift no pudo abrir su ventana", "PathShift tuvo un error",
         // Interfaz: cuentas y un botón apagado.

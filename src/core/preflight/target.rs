@@ -80,6 +80,19 @@ pub(super) fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, batte
             ));
         }
     }
+    if let Some(path) = &scan.of_other {
+        plan.block(tr!(
+            "Hay archivos de otro usuario (p. ej. {}). En la copia serían tuyos, y lo que los usa, que suele ser un contenedor, dejaría de funcionar. Deja esta carpeta donde está o muévela dentro del mismo disco.",
+            "There are files of another user (e.g. {}). In the copy they would be yours, and what uses them, usually a container, would stop working. Leave this folder where it is or move it within the same drive.",
+            path.display()
+        ));
+    } else if let Some(path) = &scan.of_system {
+        plan.warn(tr!(
+            "Hay archivos del administrador (p. ej. {}). En la copia serán tuyos. Casi ningún programa lo nota.",
+            "There are files of the administrator (e.g. {}). In the copy they will be yours. Almost no program notices.",
+            path.display()
+        ));
+    }
     if scan.online > 0 {
         plan.warn(tr!(
             "Hay archivos que solo están en la nube: {}. Para copiarlos, Windows tiene que descargarlos antes. Hace falta internet y puede tardar.",

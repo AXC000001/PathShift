@@ -19,11 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows, os: windows-latest, shell: pwsh, ready: true }
-          # Compila, pero aún no mueve carpetas (docs/linux.md). Al terminar la etapa 4, `ready: true`: desde ahí también bloquea.
-          - { name: Linux, os: ubuntu-latest, shell: bash, ready: false }
+          - { name: Windows, os: windows-latest, shell: pwsh }
+          - { name: Linux, os: ubuntu-latest, shell: bash }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ !matrix.ready }}
     timeout-minutes: 30
     # En Windows, no `bash`: abierto como administrador se salta los permisos, y las pruebas que los miran fallan.
     defaults:
@@ -43,6 +41,28 @@ jobs:
 
       - name: Pruebas
         run: cargo test --locked 2>&1 | tee salida.txt
+
+      # Archivos que Linux conecta como si fueran discos: mover, deshacer, liberar y la Papelera de cada uno.
+      - name: Pruebas con otros discos
+        if: matrix.name == 'Linux'
+        run: |
+          sudo apt-get install -y btrfs-progs dosfstools > /dev/null
+          for tipo in ext4 btrfs vfat; do
+            truncate -s 300M "$RUNNER_TEMP/$tipo.img"
+            "/usr/sbin/mkfs.$tipo" "$RUNNER_TEMP/$tipo.img" > /dev/null
+            sudo mkdir -p "/mnt/pathshift/$tipo"
+            # FAT no guarda dueños: se le dice de quién es todo.
+            [ "$tipo" = vfat ] && dueño=",uid=$(id -u),gid=$(id -g)" || dueño=
+            sudo mount -o "loop$dueño" "$RUNNER_TEMP/$tipo.img" "/mnt/pathshift/$tipo"
+            [ "$tipo" = vfat ] || sudo chown "$(id -u):$(id -g)" "/mnt/pathshift/$tipo"
+          done
+          export PATHSHIFT_DISKS=/mnt/pathshift/ext4:/mnt/pathshift/btrfs:/mnt/pathshift/vfat
+          export PATHSHIFT_INSIDE=/mnt/pathshift/ext4/App.pathshift-partial/dentro
+          mkdir -p "$PATHSHIFT_INSIDE"
+          sudo mount -t tmpfs -o "uid=$(id -u),gid=$(id -g)" ajeno "$PATHSHIFT_INSIDE"
+          sudo udevadm settle
+          # Con otra casa, para no usar la Papelera de verdad.
+          XDG_DATA_HOME=/tmp/pathshift-casa cargo test --locked core::mover::tests::linux -- --include-ignored --nocapture 2>&1 | tee salida.txt
 
       # Lo que falló, en la portada: sin esto hay que buscarlo en el registro entero.
       - name: Qué falló
