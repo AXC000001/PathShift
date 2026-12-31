@@ -301,8 +301,8 @@ fn check_backup(op: &Operation, bak: &Path) -> io::Result<()> {
     busy::must_be_free(bak)?;
     match op.backup_mark {
         Some(mark) if copier::mark(bak)? != mark => Err(io::Error::other(tr!(
-            "Algo cambió en {} después de mover: puede que un programa siga guardando ahí. No se borró nada.",
-            "Something changed in {} after moving: a program may still be saving there. Nothing was deleted.",
+            "Algo cambió en {} después de mover: puede que un programa siga guardando ahí",
+            "Something changed in {} after moving: a program may still be saving there",
             bak.display()
         ))),
         _ => Ok(()),
@@ -399,6 +399,8 @@ fn run_steps(
                 cancel.reset();
                 let free = dst.parent().and_then(disks::free_space);
                 if free.is_some_and(|free| free < preflight::space_needed(op.bytes)) {
+                    // Aún no hay copia: lo que haya en el destino no es nuestro.
+                    op.stage = Stage::Copying;
                     return Err((Stage::Moving, Cause::Full.into()));
                 }
             }

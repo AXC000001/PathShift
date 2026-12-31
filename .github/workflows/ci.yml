@@ -51,9 +51,9 @@ jobs:
             truncate -s 300M "$RUNNER_TEMP/$tipo.img"
             "/usr/sbin/mkfs.$tipo" "$RUNNER_TEMP/$tipo.img" > /dev/null
             sudo mkdir -p "/mnt/pathshift/$tipo"
-            # FAT no guarda dueños: se le dice de quién es todo.
-            [ "$tipo" = vfat ] && dueño=",uid=$(id -u),gid=$(id -g)" || dueño=
-            sudo mount -o "loop$dueño" "$RUNNER_TEMP/$tipo.img" "/mnt/pathshift/$tipo"
+            # FAT no guarda dueños: se le dice de quién es todo. (Sin eñes en los nombres: bash no las admite.)
+            [ "$tipo" = vfat ] && opciones=",uid=$(id -u),gid=$(id -g)" || opciones=
+            sudo mount -o "loop$opciones" "$RUNNER_TEMP/$tipo.img" "/mnt/pathshift/$tipo"
             [ "$tipo" = vfat ] || sudo chown "$(id -u):$(id -g)" "/mnt/pathshift/$tipo"
           done
           export PATHSHIFT_DISKS=/mnt/pathshift/ext4:/mnt/pathshift/btrfs:/mnt/pathshift/vfat

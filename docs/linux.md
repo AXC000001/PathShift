@@ -16,7 +16,7 @@ Cada una termina con clippy y pruebas sin avisos, y se enseña antes de seguir. 
 | 1. Separar | Lo de Windows, en `core/sys`, `core/safe_fs/` y `ui/sys`; los errores, por causa; `windows-sys` y `junction`, solo en Windows | Hecha |
 | 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`) | Hecha |
 | 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Hecha |
-| 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Hecha; falta probarla en una PC |
+| 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Hecha; falta ver pasar las pruebas con otros discos y probarla en una PC |
 | 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Pendiente |
 | 6. Entrega | Revisión final, AppImage y `.tar.gz` | Pendiente |
 
