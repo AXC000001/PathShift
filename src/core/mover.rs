@@ -18,6 +18,7 @@ use super::durable::{self, FRESH, SHORT};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, path_key, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
+use super::sys::links;
 use super::i18n::t;
 use super::{busy, copier::{self, Cancel}, count, human_bytes, scan, volume, LinkKind};
 use crate::tr;
@@ -557,8 +558,8 @@ fn run_steps(
 
 pub(crate) fn create_link(kind: LinkKind, link: &Path, target: &Path) -> io::Result<()> {
     match kind {
-        LinkKind::Symlink => std::os::windows::fs::symlink_dir(target, link),
-        LinkKind::Junction => junction::create(target, link),
+        LinkKind::Symlink => links::symlink_dir(target, link),
+        LinkKind::Junction => links::junction(target, link),
         LinkKind::Hardlink => Err(io::Error::other(t("un hardlink no sirve para carpetas", "a hardlink does not work for folders"))),
     }
 }
@@ -712,7 +713,7 @@ mod tests {
         let mut perms = fs::metadata(&ro).unwrap().permissions();
         perms.set_readonly(true);
         fs::set_permissions(&ro, perms).unwrap();
-        junction::create(&outside, src.join("enlace-interno")).unwrap();
+        crate::core::safe_fs::test_util::link(&outside, src.join("enlace-interno")).unwrap();
 
         let dst = tmp.path().join("OtroDisco").join("Datos").join("App");
         let journal = Journal::open(tmp.path().join("journal.json")).unwrap();
@@ -975,7 +976,7 @@ mod tests {
         let mut f = fixture();
         let elsewhere = f.tmp.path().join("otra-cosa");
         fs::rename(&f.src, &elsewhere).unwrap();
-        junction::create(&elsewhere, &f.src).unwrap();
+        crate::core::safe_fs::test_util::link(&elsewhere, &f.src).unwrap();
         let mut o = op(&f, false);
         o.stage = Stage::Linking;
         f.journal.put(&o).unwrap();
@@ -1170,7 +1171,7 @@ mod tests {
         let tmp = TempDir::new();
         let (data, file) = precious_dir(tmp.path());
         let link = tmp.path().join("Ajeno");
-        junction::create(&data, &link).unwrap();
+        crate::core::safe_fs::test_util::link(&data, &link).unwrap();
         let mut journal = Journal::open(tmp.path().join("j.json")).unwrap();
 
         let id = register(&mut journal, &link, &data, LinkKind::Junction).unwrap();

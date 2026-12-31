@@ -3,6 +3,7 @@
 use eframe::egui::{self, Context, Id, Vec2};
 
 use crate::core::effects::Fx;
+use crate::core::sys::desktop::wheel_lines;
 use super::of;
 
 /// Lo que avanza una línea de la rueda, en puntos. Windows trae 3 por giro.
@@ -75,19 +76,6 @@ impl Wheel {
 
 pub(super) fn wheel_id() -> Id {
     Id::new("wheel")
-}
-
-/// Líneas por giro elegidas en Windows. `None`: una pantalla entera.
-pub(super) fn wheel_lines() -> Option<f32> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLLINES};
-    let mut lines: u32 = 3;
-    // SAFETY: Windows escribe un UINT (32 bits) en `lines`, que vive toda la llamada.
-    let read = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0) };
-    match lines {
-        _ if read == 0 => Some(3.0),
-        u32::MAX => None,
-        n => Some(n.min(100) as f32),
-    }
 }
 
 /// Antes de cada fotograma: cambia los saltos de la rueda por pasos pequeños. Vale para todo lo que se

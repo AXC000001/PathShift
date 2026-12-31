@@ -5,17 +5,13 @@ use std::fmt;
 use std::fs::{self, Metadata};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use walkdir::WalkDir;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE};
 
 use super::preflight::{strip_verbatim, verbatim};
+use super::sys::{copy::copy_file, files, links};
 use crate::tr;
 
 /// Si se puede cancelar una copia, y si ya se pidió. Lo comparten quien copia y quien mira: lo que
@@ -114,7 +110,7 @@ pub struct Seen {
 impl Seen {
     fn stamp(meta: &Metadata) -> (u64, u64) {
         // De una carpeta solo importa que esté: lo de dentro se mira aparte.
-        if meta.is_dir() { (0, 0) } else { (meta.file_size(), meta.last_write_time()) }
+        if meta.is_dir() { (0, 0) } else { files::stamp(meta) }
     }
 
     fn note(&mut self, rel: &Path, meta: &Metadata) {
@@ -158,7 +154,7 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
         seen.note(rel, &fs::symlink_metadata(entry.path()).map_err(not_copied(entry.path()))?);
         let ft = entry.file_type();
         if ft.is_symlink() {
-            copy_link(entry.path(), &target).map_err(not_copied(entry.path()))?;
+            links::copy(entry.path(), &target).map_err(not_copied(entry.path()))?;
             tally.links += 1;
         } else if ft.is_dir() {
             fs::create_dir(&target).map_err(not_copied(entry.path()))?;
@@ -170,41 +166,6 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
         }
     }
     Ok((tally, seen))
-}
-
-/// Lo que `CopyFileEx` va contando de un archivo.
-struct Going<'a> {
-    copied_bytes: &'a AtomicU64,
-    cancel: &'a Cancel,
-    /// Bytes copiados del contenido principal.
-    done: u64,
-}
-
-/// Copia un archivo con `CopyFileEx`, como `fs::copy`: conserva atributos y fecha de modificación.
-fn copy_file(from: &Path, to: &Path, copied_bytes: &AtomicU64, cancel: &Cancel) -> io::Result<u64> {
-    unsafe extern "system" fn going(
-        _size: i64, _moved: i64, _stream_size: i64, stream_moved: i64, stream: u32, _why: LPPROGRESS_ROUTINE_CALLBACK_REASON, _from: HANDLE, _to: HANDLE, data: *const c_void,
-    ) -> u32 {
-        let going = &mut *data.cast_mut().cast::<Going>();
-        // Los demás son datos sueltos que Windows guarda junto al archivo.
-        if stream == 1 {
-            let now = u64::try_from(stream_moved).unwrap_or(0);
-            going.copied_bytes.fetch_add(now.saturating_sub(going.done), Ordering::Relaxed);
-            going.done = now;
-        }
-        if going.cancel.asked() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
-    }
-    let (from, to) = (long(from), long(to));
-    let mut state = Going { copied_bytes, cancel, done: 0 };
-    // SAFETY: rutas acabadas en cero y `state` viven hasta que vuelve la llamada, que no devuelve antes
-    // de la última llamada a `going`.
-    let ok = unsafe { CopyFileExW(from.as_ptr(), to.as_ptr(), Some(going), (&raw mut state).cast::<c_void>(), std::ptr::null_mut(), 0) };
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(state.done) }
-}
-
-/// La ruta para Windows, acabada en cero.
-fn long(path: &Path) -> Vec<u16> {
-    verbatim(path).as_os_str().encode_wide().chain([0]).collect()
 }
 
 /// Cuenta lo que hay en `root` sin seguir enlaces.
@@ -229,20 +190,6 @@ pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
         }
     }
     Ok(tally)
-}
-
-/// Recrea el enlace `link` en `new_link`, apuntando al mismo sitio.
-fn copy_link(link: &Path, new_link: &Path) -> io::Result<()> {
-    if junction::exists(link)? {
-        return junction::create(strip_verbatim(&junction::get_target(link)?), new_link);
-    }
-    let target = fs::read_link(link)?;
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-    if fs::symlink_metadata(link)?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        std::os::windows::fs::symlink_dir(&target, new_link)
-    } else {
-        std::os::windows::fs::symlink_file(&target, new_link)
-    }
 }
 
 #[cfg(test)]
@@ -358,7 +305,7 @@ mod tests {
         fs::create_dir_all(src.join("a").join("b")).unwrap();
         fs::write(src.join("raiz.txt"), b"hola").unwrap();
         fs::write(src.join("a").join("b").join("hondo.bin"), [7u8; 1000]).unwrap();
-        junction::create(&outside, src.join("a").join("enlace")).unwrap();
+        crate::core::safe_fs::test_util::link(&outside, src.join("a").join("enlace")).unwrap();
 
         let dst = tmp.path().join("dst");
         let progress = AtomicU64::new(0);

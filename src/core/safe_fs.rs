@@ -10,17 +10,22 @@
 //!   que Windows lo pregunte.
 //! - `delete_owned` (modo experto) borra para siempre, pero solo esos mismos
 //!   respaldos propios y sin entrar en enlaces.
+//!
+//! Aquí se decide qué se puede borrar; `safe_fs/` solo sabe cómo lo hace cada sistema, y nadie más puede llamarlo.
 #![allow(clippy::disallowed_methods)]
+
+#[cfg(windows)]
+mod windows;
 
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::i18n::t;
 use super::preflight::{strip_verbatim, verbatim};
+#[cfg(windows)]
+use windows::{recycle, refused_by_recycle_bin, remove_entry_no_follow, unlock};
 use crate::tr;
 
 /// Sufijo de las copias en curso; solo esas carpetas puede borrar `remove_staging`.
@@ -144,7 +149,7 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
             strip_verbatim(&odd).display()
         ))));
     }
-    shell_recycle(path)?;
+    recycle(path)?;
     if fs::symlink_metadata(path).is_ok() {
         return Err(SafeFsError::Io(io::Error::other(t(
             "no se envió a la Papelera (¿se canceló?)",
@@ -152,58 +157,6 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
         ))));
     }
     Ok(())
-}
-
-/// Lo primero cuyo nombre no admite la Papelera. Windows enseñaría «ya no está ubicado en…», que confunde.
-fn refused_by_recycle_bin(root: &Path) -> Option<PathBuf> {
-    walkdir::WalkDir::new(verbatim(root))
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .find(|e| matches!(e.file_name().encode_wide().last(), Some(0x20 | 0x2E)))
-        .map(walkdir::DirEntry::into_path)
-}
-
-fn shell_recycle(path: &Path) -> io::Result<()> {
-    use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, FO_DELETE,
-        SHFILEOPSTRUCTW,
-    };
-    // Lista terminada en doble 0, como exige la API.
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    from.extend([0, 0]);
-    // SAFETY: estructura C simple; todo a cero es un valor válido (punteros nulos).
-    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.as_ptr();
-    // ALLOWUNDO = Papelera. WANTNUKEWARNING = si no cabe, Windows pregunta antes
-    // de borrar definitivamente (anula NOCONFIRMATION para ese caso).
-    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING) as _;
-    // SAFETY: `op` está inicializada y `from` vive hasta después de la llamada.
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code != 0 {
-        return Err(io::Error::other(tr!(
-            "la Papelera rechazó la operación (código {code})",
-            "the Recycle Bin refused the operation (code {code})"
-        )));
-    }
-    if op.fAnyOperationsAborted != 0 {
-        return Err(io::Error::other(t("operación cancelada", "operation cancelled")));
-    }
-    Ok(())
-}
-
-/// Borra una sola entrada. Si es un enlace, borra solo el enlace.
-fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
-    // Ojo: `Metadata::is_dir()` es `false` para symlinks/junctions de carpeta,
-    // así que se mira el atributo de Windows directamente.
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-    if fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        // Para symlinks de carpeta y junctions, RemoveDirectory quita solo el enlace.
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
-    }
 }
 
 /// Borrado recursivo que nunca entra en enlaces: los quita como entradas.
@@ -217,11 +170,8 @@ fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
             remove_tree_no_follow(&entry?.path())?;
         }
     } else if !is_link && meta.permissions().readonly() {
-        // Nunca sobre un enlace: set_permissions seguiría el enlace.
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // en Windows es solo el atributo
-        perms.set_readonly(false);
-        fs::set_permissions(path, perms)?;
+        // Nunca sobre un enlace: lo seguiría.
+        unlock(path, meta.permissions())?;
     }
     remove_entry_no_follow(path)
 }
@@ -234,6 +184,11 @@ pub(crate) mod test_util {
     /// Quita una carpeta vacía, como si la hubieran borrado desde fuera.
     pub fn remove_empty(dir: &std::path::Path) {
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Un enlace de carpeta de los que no piden permiso.
+    pub fn link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+        crate::core::sys::links::junction(target.as_ref(), link.as_ref())
     }
 
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).
@@ -297,7 +252,7 @@ mod tests {
         let tmp = TempDir::new();
         let (dir, file) = precious_dir(tmp.path());
         let link = tmp.path().join("enlace");
-        junction::create(&dir, &link).unwrap();
+        test_util::link(&dir, &link).unwrap();
         assert!(is_link(&link).unwrap());
         assert!(link.join("importante.txt").exists());
 
@@ -321,7 +276,7 @@ mod tests {
         let (dir, file) = precious_dir(tmp.path());
         assert!(matches!(recycle_owned(&dir), Err(SafeFsError::NotStaging(_))));
         let link = tmp.path().join(format!("x{BACKUP_SUFFIX}"));
-        junction::create(&dir, &link).unwrap();
+        test_util::link(&dir, &link).unwrap();
         assert!(matches!(recycle_owned(&link), Err(SafeFsError::NotStaging(_))));
         assert!(file.exists());
     }
@@ -333,14 +288,14 @@ mod tests {
         // Carpeta ajena y enlace con sufijo: se niega.
         assert!(matches!(delete_owned(&dir), Err(SafeFsError::NotStaging(_))));
         let link = tmp.path().join(format!("x{BACKUP_SUFFIX}"));
-        junction::create(&dir, &link).unwrap();
+        test_util::link(&dir, &link).unwrap();
         assert!(matches!(delete_owned(&link), Err(SafeFsError::NotStaging(_))));
 
         // Respaldo propio con un enlace dentro: se borra, sin entrar en el enlace.
         let bak = tmp.path().join(format!("App{BACKUP_SUFFIX}"));
         fs::create_dir(&bak).unwrap();
         fs::write(bak.join("viejo.txt"), b"copia").unwrap();
-        junction::create(&dir, bak.join("enlace-interno")).unwrap();
+        test_util::link(&dir, bak.join("enlace-interno")).unwrap();
         dispose_owned(&bak, true).unwrap();
         assert!(fs::symlink_metadata(&bak).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"no me borres");
@@ -373,7 +328,7 @@ mod tests {
         let tmp = TempDir::new();
         let (dir, file) = precious_dir(tmp.path());
         let link = tmp.path().join(format!("x{STAGING_SUFFIX}"));
-        junction::create(&dir, &link).unwrap();
+        test_util::link(&dir, &link).unwrap();
         assert!(matches!(remove_staging(&link), Err(SafeFsError::NotStaging(_))));
         assert!(file.exists());
     }
@@ -402,7 +357,7 @@ mod tests {
         fs::create_dir_all(staging.join("sub")).unwrap();
         fs::write(staging.join("sub").join("copia.bin"), b"copia").unwrap();
         // Un enlace dentro de la copia que apunta a datos reales de fuera.
-        junction::create(&dir, staging.join("sub").join("trampa")).unwrap();
+        test_util::link(&dir, staging.join("sub").join("trampa")).unwrap();
 
         remove_staging(&staging).unwrap();
 

@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, Context, Id, LayerId, pos2, Pos2, Rect, Shape,
 use eframe::egui::epaint::ClippedShape;
 
 use crate::core::effects::{Fx, Preset};
+use crate::core::sys::desktop::wheel_lines;
 use super::{of, set, state, State, time};
 use super::clock::{now, STEP, tick_at};
 use super::floating::{ghosts, list, list_times, origin, toward, window_pose};
@@ -12,7 +13,7 @@ use super::lines::leaving;
 use super::page::{by_arrow, by_list, shove, turn};
 use super::press::blot;
 use super::swap::swap;
-use super::wheel::{LINE, wheel, wheel_lines};
+use super::wheel::{LINE, wheel};
 use super::whole::{finish, over, resize_now, watch_zoom};
 
 /// Pone unos efectos como si Windows tuviera, o no, las animaciones.

@@ -9,7 +9,7 @@ use super::folder_list::{self, Aims, ListUi, Mark, Places, Row};
 use super::move_visual::{self, name_of, Head, Trip};
 use super::shortcuts::{drop_on, Side};
 use super::taskbar::Progress;
-use super::{help, motion, theme, green, red, yellow};
+use super::{help, motion, sys, theme, green, red, yellow};
 use egui_phosphor::regular as icon;
 use crate::app::SharedJournal;
 use crate::core::batch::{self, Item};
@@ -218,7 +218,7 @@ fn pick(title: &str, near: &str, ask: impl FnOnce(rfd::FileDialog) -> Option<Vec
         dialog = dialog.set_directory(dir);
     }
     // Con dueña, el diálogo no se queda detrás de la ventana ni esta guarda clics.
-    if let Some(owner) = Owner::current() {
+    if let Some(owner) = sys::window::Owner::current() {
         dialog = dialog.set_parent(&owner);
     }
     let picked = ask(dialog).unwrap_or_default();
@@ -226,31 +226,6 @@ fn pick(title: &str, near: &str, ask: impl FnOnce(rfd::FileDialog) -> Option<Vec
         *g = Some(first.clone());
     }
     picked
-}
-
-/// La ventana de PathShift, como dueña de un diálogo.
-struct Owner(std::num::NonZeroIsize);
-
-impl Owner {
-    fn current() -> Option<Self> {
-        // SAFETY: solo pregunta por la ventana activa de este hilo.
-        let hwnd = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
-        std::num::NonZeroIsize::new(hwnd as isize).map(Self)
-    }
-}
-
-impl raw_window_handle::HasWindowHandle for Owner {
-    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-        let raw = raw_window_handle::Win32WindowHandle::new(self.0);
-        // SAFETY: es la ventana de la app, que sigue abierta mientras dura el diálogo.
-        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw.into()) })
-    }
-}
-
-impl raw_window_handle::HasDisplayHandle for Owner {
-    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
-        Ok(raw_window_handle::DisplayHandle::windows())
-    }
 }
 
 fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {

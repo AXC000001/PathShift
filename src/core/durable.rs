@@ -3,15 +3,13 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
-use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::preflight::{strip_verbatim, verbatim};
+use super::sys::files::{flush, sync};
 use crate::tr;
 
 /// Lo recién copiado: nadie más lo usa, así que si está ocupado es de paso.
@@ -73,29 +71,11 @@ fn failed(path: &Path, e: &io::Error) -> io::Error {
     io::Error::other(tr!("el disco no terminó de guardar {}: {e}", "the drive did not finish saving {}: {e}", strip_verbatim(path).display()))
 }
 
-fn flush(file: &File) -> io::Result<()> {
-    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
-    // SAFETY: estructura de solo datos, válida a ceros.
-    let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    // SAFETY: el archivo sigue abierto durante la llamada, que no lleva parámetros.
-    let code = unsafe { NtFlushBuffersFileEx(file.as_raw_handle().cast(), FLUSH_FLAGS_NO_SYNC, std::ptr::null(), 0, &mut status) };
-    // Los discos que no son NTFS pueden no admitirlo: ahí, lo normal.
-    if code >= 0 { Ok(()) } else { sync(file) }
-}
-
-fn sync(file: &File) -> io::Result<()> {
-    match file.sync_all() {
-        // ERROR_INVALID_FUNCTION y ERROR_NOT_SUPPORTED: ese disco no sabe hacerlo.
-        Err(e) if matches!(e.raw_os_error(), Some(1 | 50)) => Ok(()),
-        done => done,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::safe_fs::test_util::TempDir;
-    use std::os::windows::fs::OpenOptionsExt;
+    use crate::core::sys::files::open_alone;
 
     #[test]
     fn a_save_replaces_the_file_and_leaves_nothing_behind() {
@@ -114,7 +94,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("a.txt"), "a").unwrap();
         // Como el antivirus: sin compartir, y lo suelta solo.
-        let open = || OpenOptions::new().read(true).share_mode(0).open(dir.join("a.txt")).unwrap();
+        let open = || open_alone(OpenOptions::new().read(true), &dir.join("a.txt")).unwrap();
         let held = open();
         assert!(rename(&dir, &to, Duration::from_millis(150)).is_err());
         let thread = std::thread::spawn(move || {

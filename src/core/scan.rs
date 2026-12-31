@@ -2,18 +2,14 @@
 //! carpeta. SOLO LECTURA: no entra en los enlaces ni toca nada.
 
 use std::fs;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use walkdir::WalkDir;
 
 use super::preflight::{same_path, strip_verbatim};
+use super::sys::links;
 use super::LinkKind;
-
-const ATTR_HIDDEN: u32 = 0x2;
-const ATTR_SYSTEM: u32 = 0x4;
-const ATTR_DIRECTORY: u32 = 0x10;
 
 #[derive(Debug, Clone)]
 pub struct FoundLink {
@@ -64,18 +60,18 @@ pub fn find_links(
             continue;
         }
         let path = entry.path();
-        let attrs = match fs::symlink_metadata(path) {
-            Ok(m) => m.file_attributes(),
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
             Err(_) => {
                 out.unreadable += 1;
                 continue;
             }
         };
-        if attrs & ATTR_HIDDEN != 0 && attrs & ATTR_SYSTEM != 0 {
+        if links::made_by_system(&meta) {
             out.system_skipped += 1;
             continue;
         }
-        if attrs & ATTR_DIRECTORY == 0 {
+        if !links::of_folder(&meta) {
             out.file_links += 1;
             continue;
         }
@@ -83,7 +79,7 @@ pub fn find_links(
             out.unreadable += 1;
             continue;
         };
-        let kind = if junction::exists(path).unwrap_or(false) {
+        let kind = if links::is_junction(path).unwrap_or(false) {
             LinkKind::Junction
         } else {
             LinkKind::Symlink
@@ -125,8 +121,8 @@ mod tests {
         let root = tmp.path().join("Roaming");
         fs::create_dir_all(root.join("App1")).unwrap();
         fs::create_dir_all(root.join("App2").join("sub")).unwrap();
-        junction::create(&data, root.join("App1").join("Cache")).unwrap();
-        junction::create(&data, root.join("App2").join("sub").join("Datos")).unwrap();
+        crate::core::safe_fs::test_util::link(&data, root.join("App1").join("Cache")).unwrap();
+        crate::core::safe_fs::test_util::link(&data, root.join("App2").join("sub").join("Datos")).unwrap();
 
         let r = scan(&root, &[]);
         assert_eq!(r.links.len(), 2, "{:?}", r.links);
@@ -142,7 +138,7 @@ mod tests {
         let root = tmp.path().join("R");
         fs::create_dir(&root).unwrap();
         let link = root.join("App");
-        junction::create(&data, &link).unwrap();
+        crate::core::safe_fs::test_util::link(&data, &link).unwrap();
 
         let r = scan(&root, std::slice::from_ref(&link));
         assert_eq!(r.links.len(), 1);
@@ -156,7 +152,7 @@ mod tests {
         let root = tmp.path().join("R");
         fs::create_dir(&root).unwrap();
         let link = root.join("Application Data");
-        junction::create(&data, &link).unwrap();
+        crate::core::safe_fs::test_util::link(&data, &link).unwrap();
         let ok = std::process::Command::new("attrib")
             .args(["+h", "+s", "/l"])
             .arg(&link)

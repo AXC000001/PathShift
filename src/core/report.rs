@@ -1,11 +1,9 @@
 //! Un informe de error que se puede pegar en internet: la causa y los códigos de Windows. Nunca
 //! lleva el mensaje tal cual, porque dentro van rutas y nombres.
 
-use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-
 use super::detector;
 use super::i18n::{is_en, t};
+use super::sys::desktop;
 use super::update::VERSION;
 use crate::tr;
 
@@ -18,7 +16,7 @@ pub fn text(cause: &str, msgs: &[&str]) -> String {
     tr!(
         "PathShift {VERSION}\n{} ({})\nAdministrador: {admin}\nProblema: {cause}\nCódigo de Windows: {codes}\n",
         "PathShift {VERSION}\n{} ({})\nAdministrator: {admin}\nProblem: {cause}\nWindows code: {codes}\n",
-        windows(),
+        desktop::version(),
         if is_en() { "en" } else { "es" }
     )
 }
@@ -26,17 +24,6 @@ pub fn text(cause: &str, msgs: &[&str]) -> String {
 /// Los «(os error 5)» de un mensaje.
 fn codes(msg: &str) -> impl Iterator<Item = u32> + '_ {
     msg.split("(os error ").skip(1).filter_map(|rest| rest.split(')').next()?.parse().ok())
-}
-
-fn windows() -> String {
-    // SAFETY: estructura de solo datos, válida a ceros; Windows pide su tamaño.
-    let mut v: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
-    v.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
-    // SAFETY: puntero válido a la estructura de arriba.
-    unsafe { RtlGetVersion(&mut v) };
-    // Windows 11 sigue diciendo que es el 10: se distingue por la compilación.
-    let name = if v.dwBuildNumber >= 22000 { 11 } else { v.dwMajorVersion };
-    format!("Windows {name} ({})", v.dwBuildNumber)
 }
 
 #[cfg(test)]

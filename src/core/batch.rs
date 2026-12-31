@@ -602,7 +602,7 @@ mod tests {
         let path = tmp.path().join(PENDING);
         assert!(take_pending(&path).is_none());
         let (moved, left) = (tmp.path().join("movida"), make(&tmp, "falta"));
-        junction::create(&left, &moved).unwrap();
+        crate::core::safe_fs::test_util::link(&left, &moved).unwrap();
         let trips = [moved, left.clone()].map(|source| Trip { source, dest: r"Q:\x".into(), master: false });
         save_pending(&path, LinkKind::Junction, &trips).unwrap();
         let again = take_pending(&path).unwrap();

@@ -1,5 +1,6 @@
+//! El motor. No sabe nada de la interfaz; lo que cambia de un sistema a otro está en `sys`.
+
 pub mod alert;
-pub mod awake;
 pub mod batch;
 pub mod busy;
 pub mod clipboard;
@@ -8,7 +9,6 @@ pub mod data_dir;
 pub mod detector;
 pub mod durable;
 pub mod effects;
-pub mod elevate;
 pub mod health;
 pub mod i18n;
 pub mod instance;
@@ -17,17 +17,18 @@ pub mod journal;
 pub mod keys;
 pub mod mover;
 pub mod place;
-pub mod power;
 pub mod preflight;
 pub mod program;
 pub mod report;
 pub mod safe_fs;
 pub mod scan;
 pub mod settings;
-pub mod shell_menu;
 pub mod symlink;
+pub mod sys;
 pub mod update;
 pub mod volume;
+
+pub use sys::{awake, elevate, power, shell_menu};
 
 use std::fmt;
 use std::io;

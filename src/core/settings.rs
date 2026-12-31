@@ -12,6 +12,7 @@ use super::effects::Effects;
 use super::i18n::{self, Lang};
 use super::interface::Interface;
 use super::keys::{Act, Keys};
+use super::sys::places::shortcuts;
 use super::LinkKind;
 
 /// Orden de «Mis enlaces». Lo que necesita atención va arriba con cualquiera.
@@ -114,7 +115,7 @@ pub struct Settings {
     #[serde(default)]
     pub effects: Effects,
     /// Atajos: de dónde se suelen sacar cosas.
-    #[serde(default = "appdata")]
+    #[serde(default = "shortcuts")]
     pub shortcuts_from: Vec<Shortcut>,
     /// Dónde se suelen guardar.
     #[serde(default)]
@@ -135,14 +136,6 @@ fn default_kind() -> LinkKind {
     LinkKind::Junction
 }
 
-/// Atajos de fábrica: las dos carpetas de AppData.
-fn appdata() -> Vec<Shortcut> {
-    [("Roaming", "APPDATA"), ("Local", "LOCALAPPDATA")]
-        .iter()
-        .filter_map(|(name, var)| Some(Shortcut { name: (*name).to_owned(), path: std::env::var_os(var)?.into() }))
-        .collect()
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -160,7 +153,7 @@ impl Default for Settings {
             interface: Interface::default(),
             keys: Keys::default(),
             effects: Effects::default(),
-            shortcuts_from: appdata(),
+            shortcuts_from: shortcuts(),
             shortcuts_to: Vec::new(),
             colors: ColorMode::default(),
             close_to_tray: false,

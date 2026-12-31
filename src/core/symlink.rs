@@ -1,3 +1,5 @@
+//! Crear un symlink de carpeta suelto («Solo enlazar»), comprobándolo antes y después.
+
 use std::fs;
 use std::path::Path;
 
@@ -26,7 +28,7 @@ pub fn create_dir_symlink(link: &Path, target: &Path) -> Result<(), LinkError> {
 
     // Ruta absoluta para que el enlace no dependa del directorio actual.
     let target = std::path::absolute(target)?;
-    std::os::windows::fs::symlink_dir(&target, link)?;
+    super::sys::links::symlink_dir(&target, link)?;
 
     // Verificar leyendo a través del enlace.
     if let Err(e) = fs::read_dir(link) {

@@ -23,10 +23,13 @@ use super::place::{self, Drive};
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
 pub use super::safe_fs::BACKUP_SUFFIX;
 
-pub use paths::{clean_path, dest_in_folder, drive_label};
-pub(crate) use paths::{is_inside, path_key, same_path, strip_verbatim, verbatim, with_suffix};
-use paths::{full_path, volume};
+pub use paths::{clean_path, dest_in_folder};
+pub(crate) use paths::{is_inside, path_key, same_path, with_suffix};
+pub use super::sys::paths::drive_label;
+pub(crate) use super::sys::paths::{strip_verbatim, verbatim};
+use super::sys::paths::{full_path, same_disk};
 use places::check_places;
+pub(crate) use places::Protected;
 use source::{check_cloud, check_source, permission_advice, scan_source};
 pub use target::space_needed;
 use target::{check_copy, check_dest, check_drives, check_kind, forecast};
@@ -239,7 +242,7 @@ pub fn build_plan_until(
     let dest_anchor = check_dest(&mut plan, &source, &dest);
     check_kind(&mut plan, kind);
 
-    let same_volume = volume(&source) == volume(&dest);
+    let same_volume = same_disk(&source, &dest);
     let (from, to) = (Drive::of(&source), Drive::of(&dest).filter(|_| !same_volume));
     check_drives(&mut plan, from.as_ref(), to.as_ref(), kind);
     check_cloud(&mut plan, &source, &dest, &place::cloud_folders());

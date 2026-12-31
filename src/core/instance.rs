@@ -5,12 +5,16 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::sys::files::open_alone;
+pub use super::sys::places::data_dir;
+
+/// Lo que recibe la ventana que se abre como administrador: que espere a que se cierre la vieja.
+pub const TAKE_OVER: &str = "--take-over";
 const LOCK: &str = "pathshift.lock";
 const REQUEST: &str = "open-request.json";
 const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -23,14 +27,9 @@ pub enum Instance {
     AlreadyOpen,
 }
 
-/// Carpeta de datos (`%LOCALAPPDATA%\PathShift`).
-pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PathShift"))
-}
-
 pub fn acquire(dir: &Path) -> Instance {
     let lock = fs::create_dir_all(dir)
-        .and_then(|()| OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join(LOCK)));
+        .and_then(|()| open_alone(OpenOptions::new().write(true).create(true).truncate(false), &dir.join(LOCK)));
     match lock {
         Ok(file) => Instance::First(Some(file)),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Instance::AlreadyOpen,
@@ -69,7 +68,7 @@ fn now() -> u64 {
 fn requests(dir: &Path) -> io::Result<File> {
     let limit = Instant::now() + Duration::from_secs(10);
     loop {
-        match OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(dir.join(REQUEST)) {
+        match open_alone(OpenOptions::new().read(true).write(true).create(true).truncate(false), &dir.join(REQUEST)) {
             Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) && Instant::now() < limit => {
                 std::thread::sleep(Duration::from_millis(5));
             }

@@ -242,7 +242,7 @@ fn a_program_in_the_way_is_closed_from_the_page() {
     for many in [false, true] {
         let tmp = TempDir::new();
         let (source, place) = (folder(&tmp, "Origen"), tmp.path().join("Sitio"));
-        let mut child = crate::core::program::test_util::run_inside(&source, "estorba.exe");
+        let mut child = crate::core::sys::processes::test_util::run_inside(&source, "estorba.exe");
         let mut b = Bench::new(&tmp, WIDE, MoveState::default());
         b.st.use_shortcut(Side::To, &place);
         b.st.add_sources(&[source]);

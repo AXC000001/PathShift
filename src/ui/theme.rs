@@ -128,7 +128,7 @@ fn fonts() -> egui::FontDefinitions {
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     fonts.font_data.insert("noto".into(), noto(include_bytes!("../../assets/fonts/NotoSans-Regular.ttf")));
     fonts.font_data.insert("noto-strong".into(), noto(include_bytes!("../../assets/fonts/NotoSans-Bold.ttf")));
-    let segoe = std::env::var_os("SystemRoot").and_then(|r| std::fs::read(std::path::Path::new(&r).join(r"Fonts\segoeui.ttf")).ok());
+    let segoe = crate::core::sys::desktop::spare_font();
     let mut strong = fonts.families[&FontFamily::Proportional].clone();
     let normal = fonts.families.entry(FontFamily::Proportional).or_default();
     normal.insert(0, "noto".into());

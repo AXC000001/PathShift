@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 
-use super::i18n::t;
+use crate::core::i18n::t;
 
 /// Única clave que se crea o se quita (con sus subclaves).
 const KEY: &str = r"Software\Classes\Directory\shell\PathShift";

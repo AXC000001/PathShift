@@ -332,7 +332,7 @@ mod tests {
         let tmp = TempDir::new();
         let (dest, file) = precious_dir(tmp.path());
         let source = tmp.path().join("App");
-        junction::create(&dest, &source).unwrap();
+        crate::core::safe_fs::test_util::link(&dest, &source).unwrap();
         let op = Operation {
             id: 7,
             source,
@@ -469,7 +469,7 @@ mod tests {
             let (source, dest) = (tmp.path().join(format!("enlace {id}")), tmp.path().join("Google").join(name));
             fs::create_dir_all(&dest).unwrap();
             fs::write(dest.join("dato.txt"), name).unwrap();
-            junction::create(&dest, &source).unwrap();
+            crate::core::safe_fs::test_util::link(&dest, &source).unwrap();
             let op = Operation { id, source, dest, in_master: true, created_dirs: vec![tmp.path().join("Google")], dest_volume: None, ..moved().op };
             journal.put(&op).unwrap();
         }

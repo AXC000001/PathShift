@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::sys::desktop::language as system;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Lang {
     Es,
@@ -50,23 +52,6 @@ fn pick<T>(english: bool, es: T, en: T) -> T {
     }
 }
 
-/// Idioma de Windows: español si la interfaz del sistema está en español,
-/// inglés en cualquier otro caso.
-pub fn system() -> Lang {
-    // SAFETY: función sin parámetros que solo lee la configuración del usuario.
-    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    from_langid(id)
-}
-
-/// LANG_SPANISH = 0x0A en los 10 bits bajos del identificador de idioma.
-fn from_langid(id: u16) -> Lang {
-    if id & 0x3ff == 0x0a {
-        Lang::Es
-    } else {
-        Lang::En
-    }
-}
-
 /// Texto con valores en el idioma actual: `tr!("Hola {name}", "Hi {name}")`.
 /// Las dos plantillas deben usar los mismos valores.
 #[macro_export]
@@ -85,16 +70,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picks_by_language_and_detects_spanish_variants() {
+    fn picks_by_language() {
         assert_eq!(pick(false, "hola", "hi"), "hola");
         assert_eq!(pick(true, "hola", "hi"), "hi");
-        // es-ES (0x0C0A), es-MX (0x080A), es-419 (0x580A): español.
-        for id in [0x0C0A, 0x080A, 0x580A] {
-            assert_eq!(from_langid(id), Lang::Es);
-        }
-        // en-US (0x0409), pt-BR (0x0416), fr-FR (0x040C): inglés.
-        for id in [0x0409, 0x0416, 0x040C] {
-            assert_eq!(from_langid(id), Lang::En);
-        }
     }
 }

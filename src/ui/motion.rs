@@ -20,6 +20,7 @@ pub mod tests;
 use eframe::egui::{self, Context, Id};
 
 use crate::core::effects::{Effects, Fx};
+use crate::core::sys::desktop;
 
 pub use clock::{now, tick};
 pub use drawn::{bend, mark, scale};
@@ -55,15 +56,8 @@ fn state(ctx: &Context) -> State {
 
 /// Windows tiene puestas las animaciones (Accesibilidad > Efectos visuales).
 fn windows_on() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
     // Las pruebas no dependen de la PC: en los servidores de GitHub están apagadas. Lo contrario se prueba con `pretend`.
-    if cfg!(test) {
-        return true;
-    }
-    let mut on: i32 = 1;
-    // SAFETY: Windows escribe un BOOL (32 bits) en `on`, que vive toda la llamada.
-    let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-    read == 0 || on != 0
+    cfg!(test) || desktop::animations()
 }
 
 /// Al empezar cada fotograma: lo elegido y lo que diga Windows ahora (puede cambiar con la app

@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::core::{alert, elevate, i18n};
+use crate::core::{alert, i18n};
 use crate::core::instance::{self, Instance};
-use crate::core::settings::{Settings, WindowPlace};
+use crate::core::settings::Settings;
+use crate::ui::sys::window;
 
 fn main() -> eframe::Result {
     // Desde el principio: si algo falla antes de haber ventana, hay que poder decirlo.
@@ -21,18 +22,14 @@ fn main() -> eframe::Result {
     // Carpeta que llega del clic derecho del Explorador.
     let folder = std::env::args_os().nth(1).map(PathBuf::from);
     // O se abre como administrador para seguir con lo de la otra ventana, que se está cerrando.
-    let take_over = folder.as_deref() == Some(Path::new(elevate::TAKE_OVER));
+    let take_over = folder.as_deref() == Some(Path::new(instance::TAKE_OVER));
     let folder = folder.filter(|_| !take_over);
     let data_dir = instance::data_dir();
     // Se conserva hasta cerrar: mientras exista, no se abre otra ventana.
     let _lock = match data_dir.as_deref().map(if take_over { instance::take_over } else { instance::acquire }) {
         Some(Instance::AlreadyOpen) => {
             if let Some(dir) = &data_dir {
-                // SAFETY: sin punteros; deja que la ventana abierta se ponga delante.
-                unsafe {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
-                    AllowSetForegroundWindow(ASFW_ANY);
-                }
+                window::let_others_in_front();
                 let _ = instance::ask_open(dir, folder.as_deref());
             }
             return Ok(());
@@ -50,7 +47,7 @@ fn main() -> eframe::Result {
     }
     if let Some(place) = settings.window {
         viewport = viewport.with_inner_size(place.size).with_maximized(place.maximized);
-        if on_a_monitor(&place) {
+        if window::on_a_monitor(&place) {
             viewport = viewport.with_position(place.pos);
         }
     }
@@ -71,13 +68,3 @@ fn main() -> eframe::Result {
 #[used]
 #[allow(non_upper_case_globals)]
 pub static RTSSHooksCompatibility: u32 = 0;
-
-/// ¿Sigue conectado el monitor donde estaba la barra de título? Si no, la ventana
-/// se abriría donde no se ve.
-fn on_a_monitor(place: &WindowPlace) -> bool {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
-    let [x, y] = place.title_px;
-    // SAFETY: se pasa por valor; solo consulta.
-    !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_null()
-}

@@ -1,18 +1,9 @@
 //! Avisos de Windows para cuando no hay ventana de PathShift donde decirlo. Sin ellos, el programa
 //! no abre o desaparece sin explicar nada.
 
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
-
 use super::i18n::t;
+use super::sys::alert::show;
 use crate::tr;
-
-/// Muestra el aviso y espera a que se cierre.
-fn show(text: &str) {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("PathShift"));
-    // SAFETY: cadenas terminadas en 0, válidas durante la llamada; sin ventana dueña.
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
-}
 
 /// La ventana no se pudo crear: casi siempre falta el driver de la tarjeta de video.
 pub fn no_window(why: &str) {

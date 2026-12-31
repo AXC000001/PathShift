@@ -134,7 +134,7 @@ impl Bench {
             let (source, dest) = (tmp.path().join(home).join(name), tmp.path().join("Datos").join(format!("{home}-{name}")));
             std::fs::create_dir_all(&dest).unwrap();
             std::fs::create_dir_all(with_suffix(&source, BACKUP_SUFFIX)).unwrap();
-            junction::create(&dest, &source).unwrap();
+            crate::core::safe_fs::test_util::link(&dest, &source).unwrap();
             journal.put(&Operation { source, dest, ..op(n as u64 + 1, "", 1 << 30) }).unwrap();
         }
         let ctx = egui::Context::default();

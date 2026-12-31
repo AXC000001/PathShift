@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use crate::core::{LinkKind, safe_fs};
 use crate::core::place::{self, Drive, Plug};
 use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+use crate::core::sys::paths::drive_label;
 use super::{build_plan, Level, Options, Plan, Scan, SpaceForecast};
-use super::paths::{clean_path, dest_in_folder, drive_label, free_dest, is_inside, same_path, with_suffix};
+use super::paths::{clean_path, dest_in_folder, free_dest, is_inside, same_path, with_suffix};
 use super::places::{Protected, protected_hit};
 use super::source::{check_cloud, scan_source};
 use super::target::{check_copy, check_drives};
@@ -273,7 +274,7 @@ fn blocks_source_that_is_already_a_link() {
     let tmp = TempDir::new();
     let (dir, _) = precious_dir(tmp.path());
     let link = tmp.path().join("enlace");
-    junction::create(&dir, &link).unwrap();
+    crate::core::safe_fs::test_util::link(&dir, &link).unwrap();
     let pl = plan(&link, &tmp.path().join("nuevo"), LinkKind::Junction);
     assert!(blocked_with(&pl, "ya es un enlace"));
 }
@@ -302,7 +303,7 @@ fn valid_plan_is_read_only_and_complete() {
     fs::create_dir_all(src.join("sub")).unwrap();
     fs::write(src.join("a.txt"), b"12345").unwrap();
     fs::write(src.join("sub").join("b.bin"), b"678").unwrap();
-    junction::create(&outside, src.join("sub").join("enlace")).unwrap();
+    crate::core::safe_fs::test_util::link(&outside, src.join("sub").join("enlace")).unwrap();
     let dst = tmp.path().join("nuevo").join("App");
 
     let pl = plan(&src, &dst, LinkKind::Junction);

@@ -3,15 +3,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::os::windows::fs::MetadataExt;
 
 use crate::tr;
 use crate::core::{count, detector, human_bytes, place};
 use crate::core::busy::{self, Busy};
 use crate::core::i18n::t;
 use crate::core::safe_fs::BACKUP_SUFFIX;
+use crate::core::sys::files::only_online;
+use crate::core::sys::paths::{strip_verbatim, verbatim};
 use super::{Plan, Scan};
-use super::paths::{strip_verbatim, verbatim, with_suffix};
+use super::paths::with_suffix;
 
 /// OneDrive no entra en los enlaces.
 pub(super) fn check_cloud(plan: &mut Plan, source: &Path, dest: &Path, clouds: &[PathBuf]) {
@@ -173,7 +174,7 @@ pub(super) fn scan_source(plan: &mut Plan, source: &Path, same_volume: bool, pro
             scan.files += 1;
             let can_read = readable(entry.path()) || same_volume;
             let meta = entry.metadata();
-            scan.online += u64::from(meta.as_ref().is_ok_and(|m| place::only_online(m.file_attributes())));
+            scan.online += u64::from(meta.as_ref().is_ok_and(only_online));
             let size = meta.map(|m| m.len());
             if size.as_ref().is_ok_and(|n| *n > scan.largest.0) {
                 scan.largest = (*size.as_ref().unwrap_or(&0), entry.path().to_path_buf());

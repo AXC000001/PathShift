@@ -1,26 +1,20 @@
 //! Buscar una versión nueva en GitHub. Solo se conecta si el usuario lo pide.
 
-use std::os::windows::process::CommandExt;
-use std::path::Path;
-use std::process::Command;
-
 use super::i18n::t;
+use super::sys::tools;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/AXC000001/PathShift";
 /// Página de la última versión: se abre en el navegador, la app no descarga nada.
 pub const DOWNLOAD_URL: &str = "https://github.com/AXC000001/PathShift/releases/latest";
 const API_URL: &str = "https://api.github.com/repos/AXC000001/PathShift/releases/latest";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `Some("0.5.0")` si hay una más nueva que esta. Tarda: llamar en otro hilo.
 pub fn check() -> Result<Option<String>, String> {
     let no_answer = || t("no se pudo consultar GitHub; ¿hay internet?", "GitHub could not be reached; is there an internet connection?").to_owned();
-    // El `curl` que trae Windows, por su ruta completa.
-    let root = std::env::var_os("SystemRoot").ok_or_else(no_answer)?;
-    let out = Command::new(Path::new(&root).join(r"System32\curl.exe"))
+    let out = tools::curl()
+        .ok_or_else(no_answer)?
         .args(["--silent", "--fail", "--proto", "=https", "--max-time", "15", API_URL])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|_| no_answer())?;
     if !out.status.success() {

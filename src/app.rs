@@ -9,8 +9,7 @@ use crate::core::journal::{Journal, Operation, Stage};
 use crate::core::settings::{Settings, WindowPlace};
 use crate::core::awake::Awake;
 use crate::core::{batch, clipboard, data_dir, instance, power, shell_menu};
-use crate::ui::taskbar::Taskbar;
-use crate::ui::tray::Tray;
+use crate::ui::sys::{taskbar::Taskbar, tray::Tray, window};
 use crate::ui::window_bar::WindowBar;
 use crate::core::i18n::{self, t};
 use crate::core::{count, mover};
@@ -190,7 +189,7 @@ impl PathShiftApp {
         if place.is_some_and(|p| p.maximized) {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
-        ui::popup::set_owner(window_id(cc));
+        ui::popup::set_owner(window::id(cc));
         Self {
             tab: Tab::Move,
             dock: ui::dock::Dock::new(&settings.get().interface),
@@ -208,9 +207,9 @@ impl PathShiftApp {
             damaged,
             damaged_said: String::new(),
             requests: watch_requests(&cc.egui_ctx, data_dir),
-            taskbar: window_id(cc).and_then(Taskbar::new),
-            window_bar: window_id(cc).and_then(|id| WindowBar::new(&cc.egui_ctx, id)),
-            tray: window_id(cc).and_then(|id| Tray::new(&cc.egui_ctx, id)),
+            taskbar: window::id(cc).and_then(Taskbar::new),
+            window_bar: window::id(cc).and_then(|id| WindowBar::new(&cc.egui_ctx, id)),
+            tray: window::id(cc).and_then(|id| Tray::new(&cc.egui_ctx, id)),
             place,
         }
     }
@@ -358,7 +357,7 @@ impl PathShiftApp {
         });
         let linking = self.tab == Tab::LinkOnly;
         // Mientras se arrastra desde el Explorador, Windows no le cuenta a la ventana dónde va el ratón.
-        let at = (hovering || !dropped.is_empty()).then(|| mouse_in(ctx)).flatten();
+        let at = (hovering || !dropped.is_empty()).then(|| window::mouse(ctx)).flatten();
         let onto = at.filter(|_| self.tab == Tab::Move).and_then(|at| self.create_link.master_at(at));
         if !dropped.is_empty() {
             if linking {
@@ -445,19 +444,6 @@ impl PathShiftApp {
             });
         });
     }
-}
-
-/// Dónde está el ratón dentro de la ventana, preguntado a Windows.
-fn mouse_in(ctx: &egui::Context) -> Option<egui::Pos2> {
-    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
-    let mut p = POINT { x: 0, y: 0 };
-    // SAFETY: Windows escribe el punto en `p`, que vive toda la llamada.
-    if unsafe { GetCursorPos(&raw mut p) } == 0 {
-        return None;
-    }
-    let window = ctx.input(|i| i.viewport().inner_rect)?;
-    let scale = ctx.pixels_per_point();
-    Some((egui::pos2(p.x as f32 / scale, p.y as f32 / scale) - window.min).to_pos2())
 }
 
 fn start_revert(
@@ -580,15 +566,6 @@ impl PathShiftApp {
             }
             ctx.set_zoom_factor(self.settings.scale());
         }
-    }
-}
-
-/// Identificador de la ventana para Windows.
-fn window_id(cc: &eframe::CreationContext<'_>) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match cc.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
-        _ => None,
     }
 }
 

@@ -3,9 +3,9 @@
 use std::fs;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
-
 use super::safe_fs;
+pub use super::sys::desktop::{developer_mode, is_admin, open_developer_settings, windows_is_light};
+use super::sys::links;
 
 const UNKNOWN: u8 = 0;
 const YES: u8 = 1;
@@ -37,61 +37,13 @@ fn probe_symlink() -> bool {
     if fs::create_dir_all(&target).is_err() {
         return false;
     }
-    let ok = std::os::windows::fs::symlink_dir(&target, &link).is_ok();
+    let ok = links::symlink_dir(&target, &link).is_ok();
     if ok {
         let _ = safe_fs::remove_link(&link);
     }
     let _ = safe_fs::remove_empty_dir(&target);
     let _ = safe_fs::remove_empty_dir(&base);
     ok
-}
-
-/// ¿Está activo el Modo de desarrollador de Windows?
-/// (`HKLM\...\AppModelUnlock\AllowDevelopmentWithoutDevLicense` = 1)
-pub fn developer_mode() -> bool {
-    let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock";
-    registry_u32(HKEY_LOCAL_MACHINE, key, "AllowDevelopmentWithoutDevLicense") == Some(1)
-}
-
-/// ¿Tiene Windows las aplicaciones en modo claro? (Si no se sabe, no.)
-pub fn windows_is_light() -> bool {
-    let key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-    registry_u32(HKEY_CURRENT_USER, key, "AppsUseLightTheme") == Some(1)
-}
-
-/// Lee un número del registro de Windows (solo lectura).
-fn registry_u32(root: HKEY, key: &str, value: &str) -> Option<u32> {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (key, value) = (wide(key), wide(value));
-    let mut data: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    // SAFETY: cadenas terminadas en 0 y búfer de 4 bytes válidos durante la llamada.
-    let rc = unsafe {
-        RegGetValueW(
-            root,
-            key.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            (&raw mut data).cast(),
-            &mut size,
-        )
-    };
-    (rc == 0).then_some(data)
-}
-
-/// ¿Se está ejecutando PathShift como administrador?
-pub fn is_admin() -> bool {
-    // SAFETY: sin parámetros; solo consulta el token del proceso.
-    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
-}
-
-/// Abre la página de Windows donde se activa el Modo de desarrollador.
-pub fn open_developer_settings() -> std::io::Result<()> {
-    std::process::Command::new("explorer")
-        .arg("ms-settings:developers")
-        .spawn()
-        .map(|_| ())
 }
 
 #[cfg(test)]

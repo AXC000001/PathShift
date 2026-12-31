@@ -11,8 +11,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL};
 
-/// Lo que recibe la ventana nueva: que espere a que se cierre la vieja.
-pub const TAKE_OVER: &str = "--take-over";
+use crate::core::instance::TAKE_OVER;
 
 /// ¿Serviría de algo? Solo si el usuario es administrador y PathShift se abrió sin esos
 /// permisos. Con la contraseña de otra cuenta se abrirían los datos de esa otra.

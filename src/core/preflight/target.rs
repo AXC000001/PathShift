@@ -2,14 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::os::windows::ffi::OsStrExt;
 
 use crate::tr;
 use crate::core::{busy, detector, human_bytes, LinkKind, safe_fs};
 use crate::core::i18n::t;
 use crate::core::place::{Drive, Plug};
+use crate::core::sys::disks::free_space;
+use crate::core::sys::paths::{drive_label, strip_verbatim};
 use super::{Plan, Scan, SpaceForecast};
-use super::paths::{drive_label, free_dest, strip_verbatim, with_suffix};
+use super::paths::{free_dest, with_suffix};
 
 /// Lo que el disco de origen o el de destino (`None`: es el mismo) no admiten.
 pub(super) fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Drive>, kind: LinkKind) {
@@ -177,24 +178,4 @@ fn check_space(plan: &mut Plan, anchor: &Path, bytes: u64) {
         )),
         None => plan.warn(t("No se pudo comprobar el espacio libre del destino.", "Could not check the destination's free space.")),
     }
-}
-
-fn free_space(path: &Path) -> Option<u64> {
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut free = 0u64;
-    // SAFETY: `wide` es UTF-16 terminado en 0; los punteros de salida son válidos o nulos.
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    (ok != 0).then_some(free)
 }
