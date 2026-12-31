@@ -19,6 +19,7 @@ use super::busy::{self, Busy};
 use super::i18n::t;
 use super::journal::Stage;
 use super::place::{self, Drive};
+use super::sys;
 
 /// Sufijo con el que se aparta el original hasta que el usuario libere espacio.
 pub use super::safe_fs::BACKUP_SUFFIX;
@@ -32,7 +33,7 @@ use places::check_places;
 pub(crate) use places::Protected;
 use source::{check_cloud, check_source, permission_advice, scan_source};
 pub use target::space_needed;
-use target::{check_copy, check_dest, check_drives, check_kind, forecast};
+use target::{check_copy, check_dest, check_drives, check_kind, forecast, share_space};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {
@@ -227,7 +228,23 @@ pub fn build_plan_until(
         return plan;
     }
 
+    // El registro se guarda como texto: con un nombre que no lo es, no se podría apuntar ni deshacer.
+    if source.to_str().is_none() || dest.to_str().is_none() {
+        plan.block(t("El nombre de la carpeta tiene signos dañados y PathShift no puede apuntarlo. Cámbiale el nombre primero.", "The folder name has damaged characters and PathShift cannot write it down. Rename it first."));
+        return plan;
+    }
+    if !(sys::MOVES || cfg!(test)) {
+        plan.block(t("PathShift todavía no puede mover carpetas en Linux.", "PathShift cannot move folders on Linux yet."));
+    }
+
     check_places(&mut plan, &source, &dest, opts);
+    if let Some(inside) = sys::disks::mounted_inside(&source) {
+        plan.block(tr!(
+            "Hay otro disco conectado en {}. PathShift no mueve una carpeta con un disco dentro: desconéctalo antes.",
+            "There is another drive connected at {}. PathShift does not move a folder with a drive inside: disconnect it first.",
+            inside.display()
+        ));
+    }
 
     let source_ok = check_source(&mut plan, &source);
     if source_ok && !busy::may_rename(&source) {
@@ -252,6 +269,11 @@ pub fn build_plan_until(
              pero no se liberará espacio.",
             "Source and destination are on the same drive: it will move instantly, \
              but no space will be freed.",
+        ));
+    } else if share_space(&source, &dest) {
+        plan.warn(t(
+            "Origen y destino son partes del mismo disco: hay que copiar, pero no se liberará espacio.",
+            "Source and destination are parts of the same drive: it has to be copied, but no space will be freed.",
         ));
     }
 

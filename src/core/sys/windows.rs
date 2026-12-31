@@ -17,3 +17,6 @@ pub mod power;
 pub mod processes;
 pub mod shell_menu;
 pub mod tools;
+
+/// ¿Ya sabe mover carpetas en este sistema?
+pub const MOVES: bool = true;

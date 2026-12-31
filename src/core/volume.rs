@@ -1,8 +1,10 @@
 //! Identificar discos (volúmenes) aunque cambien de letra.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
-pub use super::sys::disks::{disks, mounted, volume_of};
+pub use super::sys::disks::{disks, is_here, mounted, volume_of};
 pub use super::sys::paths::{drive_root, strip_root};
 
 /// Identidad de un volumen: el nº de serie no cambia al cambiar la letra o el nombre.
@@ -10,6 +12,9 @@ pub use super::sys::paths::{drive_root, strip_root};
 pub struct VolumeId {
     pub serial: u32,
     pub label: String,
+    /// Dónde estaba conectado. En Windows no se guarda: la ruta ya lleva la letra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathBuf>,
 }
 
 /// Espacio de un disco, para el menú lateral.

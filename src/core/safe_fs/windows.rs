@@ -52,7 +52,7 @@ pub(super) fn recycle(path: &Path) -> io::Result<()> {
 
 /// Borra una sola entrada. Si es un enlace, borra solo el enlace.
 pub(super) fn remove_entry_no_follow(path: &Path) -> io::Result<()> {
-    if of_folder(&fs::symlink_metadata(path)?) {
+    if of_folder(path, &fs::symlink_metadata(path)?) {
         // Para symlinks de carpeta y junctions, RemoveDirectory quita solo el enlace.
         fs::remove_dir(path)
     } else {

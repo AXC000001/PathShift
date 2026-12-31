@@ -14,6 +14,8 @@
 //! Aquí se decide qué se puede borrar; `safe_fs/` solo sabe cómo lo hace cada sistema, y nadie más puede llamarlo.
 #![allow(clippy::disallowed_methods)]
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows;
 
@@ -24,6 +26,8 @@ use std::path::{Path, PathBuf};
 
 use super::i18n::t;
 use super::preflight::{strip_verbatim, verbatim};
+#[cfg(target_os = "linux")]
+use linux::{recycle, refused_by_recycle_bin, remove_entry_no_follow, unlock};
 #[cfg(windows)]
 use windows::{recycle, refused_by_recycle_bin, remove_entry_no_follow, unlock};
 use crate::tr;
@@ -188,7 +192,7 @@ pub(crate) mod test_util {
 
     /// Un enlace de carpeta de los que no piden permiso.
     pub fn link(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
-        crate::core::sys::links::junction(target.as_ref(), link.as_ref())
+        crate::core::mover::create_link(crate::core::sys::links::USUAL, link.as_ref(), target.as_ref())
     }
 
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).

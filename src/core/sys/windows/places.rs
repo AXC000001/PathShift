@@ -26,7 +26,7 @@ pub fn program_roots() -> Vec<PathBuf> {
 
 /// Subcarpetas de Program Files / ProgramData que son parte de Windows: siempre
 /// bloqueadas, aunque el modo experto permita carpetas de programas.
-pub fn windows_component(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+pub fn system_component(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     roots.iter().find_map(|root| {
         if !is_inside(p, root) {
             return None;

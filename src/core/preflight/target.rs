@@ -8,6 +8,7 @@ use crate::core::{busy, detector, human_bytes, LinkKind, safe_fs};
 use crate::core::i18n::t;
 use crate::core::place::{Drive, Plug};
 use crate::core::sys::disks::free_space;
+use crate::core::sys::links::USUAL;
 use crate::core::sys::paths::{drive_label, strip_verbatim};
 use super::{Plan, Scan, SpaceForecast};
 use super::paths::{free_dest, with_suffix};
@@ -28,6 +29,11 @@ pub(super) fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Dr
         Plug::External => plan.warn(tr!(
             "{} se puede desconectar. Mientras no esté, los programas que usen esta carpeta no la encontrarán. No lo quites con uno de ellos abierto.",
             "{} can be unplugged. While it is not there, the programs that use this folder will not find it. Do not remove it with one of them open.",
+            to.name
+        )),
+        Plug::ByHand => plan.warn(tr!(
+            "{} no se conecta solo: tras reiniciar, ábrelo en el gestor de archivos antes que los programas que usen esta carpeta, o no la encontrarán.",
+            "{} does not connect by itself: after restarting, open it in the file manager before the programs that use this folder, or they will not find it.",
             to.name
         )),
         Plug::Network if kind == LinkKind::Junction => plan.block(tr!(
@@ -89,9 +95,18 @@ pub(super) fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, batte
     }
 }
 
+/// ¿Gastan el mismo espacio? En Linux un disco puede estar repartido en partes que no se mueven al instante entre sí.
+pub(super) fn share_space(source: &Path, dest: &Path) -> bool {
+    let drive = drive_label(source);
+    !drive.is_empty() && drive == drive_label(dest)
+}
+
 /// Si cabe, y cómo quedarán los dos discos.
 pub(super) fn forecast(plan: &mut Plan, source: &Path, dest: &Path, anchor: &Path, bytes: u64) {
     check_space(plan, anchor, bytes);
+    if share_space(source, dest) {
+        return;
+    }
     if let (Some(source_free), Some(dest_free)) = (free_space(source), free_space(anchor)) {
         plan.space = Some(SpaceForecast {
             source_drive: drive_label(source),
@@ -154,6 +169,7 @@ pub(super) fn check_kind(plan: &mut Plan, kind: LinkKind) {
             "No permission to create symlinks. Use Junction, which does not need it, turn on Developer Mode or open PathShift as administrator.",
         )),
         LinkKind::Symlink => plan.ok(t("Permiso para crear symlinks: sí.", "Permission to create symlinks: yes.")),
+        LinkKind::Junction if USUAL != LinkKind::Junction => plan.block(t("Las junctions solo existen en Windows. Usa Symlink.", "Junctions only exist on Windows. Use Symlink.")),
         LinkKind::Junction => plan.ok(t("Junction: no requiere permisos especiales.", "Junction: no special permissions needed.")),
     }
 }

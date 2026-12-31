@@ -82,7 +82,7 @@ pub fn check(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Health 
             Err(e) => Health::Other(e.to_string()),
         };
     }
-    let drive_present = volume::drive_root(&op.dest).is_some_and(|r| r.exists());
+    let drive_present = volume::is_here(&op.dest, op.dest_volume.as_ref());
     Health::TargetMissing {
         drive_present,
         found: if drive_present { renamed_master(op).into_iter().chain(relocated(op, volumes)).collect() } else { relocated(op, volumes) },
@@ -93,13 +93,12 @@ pub fn check(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Health 
 /// discos son los de siempre. Ante la duda (disco desconectado, sin permiso…) es que no.
 pub fn is_gone(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> bool {
     let absent = |p: &Path| fs::symlink_metadata(p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    let connected = |p: &Path| volume::drive_root(p).is_some_and(|r| r.exists());
     // Puede haber otro disco con la misma letra.
     let same_disk = op.dest_volume.as_ref().is_none_or(|v| volume::volume_of(&op.dest).is_some_and(|now| now.serial == v.serial));
     let copies = [with_suffix(&op.source, BACKUP_SUFFIX), with_suffix(&op.source, STAGING_SUFFIX), with_suffix(&op.dest, OLD_SUFFIX)];
     op.stage == Stage::Done
-        && connected(&op.source)
-        && connected(&op.dest)
+        && volume::is_here(&op.source, None)
+        && volume::is_here(&op.dest, op.dest_volume.as_ref())
         && same_disk
         && absent(&op.source)
         && absent(&op.dest)
@@ -210,7 +209,7 @@ pub fn rename_master(journal: &mut Journal, old: &Path, name: &str) -> io::Resul
 /// Busca la misma ruta (sin la letra) en las demás unidades. Si conocemos el
 /// nº de serie del disco original, solo se aceptan unidades con ese mismo nº.
 fn relocated(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Vec<PathBuf> {
-    let rel = volume::strip_root(&op.dest);
+    let rel = volume::strip_root(&op.dest, op.dest_volume.as_ref());
     if rel.as_os_str().is_empty() {
         return Vec::new();
     }
@@ -347,6 +346,7 @@ mod tests {
             dest_volume: Some(VolumeId {
                 serial: 0xABCD,
                 label: "HDD".into(),
+                root: None,
             }),
             registered: false,
             in_master: false,
@@ -363,7 +363,7 @@ mod tests {
 
     /// Simula que el disco cambió de letra: los datos aparecen bajo otra "raíz".
     fn change_drive_letter(s: &Setup, new_root: &Path) -> PathBuf {
-        let new_dest = new_root.join(volume::strip_root(&s.op.dest));
+        let new_dest = new_root.join(volume::strip_root(&s.op.dest, None));
         fs::create_dir_all(new_dest.parent().unwrap()).unwrap();
         fs::rename(&s.op.dest, &new_dest).unwrap();
         new_dest
@@ -373,6 +373,7 @@ mod tests {
         Some(VolumeId {
             serial,
             label: "HDD".into(),
+            root: None,
         })
     }
 

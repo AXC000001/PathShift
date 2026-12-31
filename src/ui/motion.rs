@@ -25,7 +25,9 @@ use crate::core::sys::desktop;
 pub use clock::{now, tick};
 pub use drawn::{bend, mark, scale};
 pub use floating::{band, list, list_times, toward, window, window_pose};
-pub use follow::{away, cross, curve, flow, follow, glide, soft, spring};
+#[cfg(windows)] // la bandeja
+pub use follow::curve;
+pub use follow::{away, cross, flow, follow, glide, soft, spring};
 pub use lines::{keep_lines, leaving};
 pub use page::{arrow_left, by_arrow, by_list, cascade, turn};
 pub use press::{Button, light, lit, sink, touch};

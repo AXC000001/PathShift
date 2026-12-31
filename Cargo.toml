@@ -46,6 +46,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Lo mismo para `sys/linux`: preguntarle a Linux sin escribir código inseguro.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
 [build-dependencies]
 winresource = "0.1"
 

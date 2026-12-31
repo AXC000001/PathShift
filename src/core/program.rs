@@ -36,6 +36,7 @@ pub enum Asked {
     /// No tiene ninguna ventana (suele estar junto al reloj).
     NoWindow,
     /// Se abrió como administrador y PathShift no.
+    #[cfg_attr(not(windows), allow(dead_code))] // hasta la etapa 4
     Denied,
 }
 
@@ -116,7 +117,7 @@ pub fn merge(all: &mut Vec<Program>, one: Program) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
 mod tests {
     use super::*;
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};

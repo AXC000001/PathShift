@@ -12,6 +12,7 @@ use super::effects::Effects;
 use super::i18n::{self, Lang};
 use super::interface::Interface;
 use super::keys::{Act, Keys};
+use super::sys::links::USUAL;
 use super::sys::places::shortcuts;
 use super::LinkKind;
 
@@ -133,7 +134,7 @@ pub struct Settings {
 
 /// Junction: funciona sin Modo de desarrollador ni administrador.
 fn default_kind() -> LinkKind {
-    LinkKind::Junction
+    USUAL
 }
 
 impl Default for Settings {
@@ -287,7 +288,7 @@ mod tests {
         fs::write(&path, br#"{"expert": true}"#).unwrap();
         let s = Settings::load(&path);
         assert!(s.expert);
-        assert_eq!(s.default_kind, LinkKind::Junction);
+        assert_eq!(s.default_kind, USUAL);
         assert!(s.default_dest.is_empty());
         assert_eq!(s.shortcuts_from.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Roaming", "Local"]);
     }

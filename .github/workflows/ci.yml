@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - { name: Windows, os: windows-latest, ready: true }
-          # Aún no compila (docs/linux.md). Al terminar la etapa 4, `ready: true`: desde ahí también bloquea.
+          # Compila, pero aún no mueve carpetas (docs/linux.md). Al terminar la etapa 4, `ready: true`: desde ahí también bloquea.
           - { name: Linux, os: ubuntu-latest, ready: false }
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ !matrix.ready }}
@@ -35,7 +35,20 @@ jobs:
           rustup component add clippy
 
       - name: Clippy (cero warnings)
-        run: cargo clippy --all-targets --locked -- -D warnings
+        shell: bash
+        run: cargo clippy --all-targets --locked -- -D warnings 2>&1 | tee salida.txt
 
       - name: Pruebas
-        run: cargo test --locked
+        shell: bash
+        run: cargo test --locked 2>&1 | tee salida.txt
+
+      # Lo que falló, en la portada: sin esto hay que buscarlo en el registro entero.
+      - name: Qué falló
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^error|^ *--> |FAILED|panicked at|^test result' -A2 salida.txt | grep -v '^--$' | head -c 30000 > resumen.txt || true
+          split -l 60 resumen.txt parte.
+          for parte in parte.*; do
+            echo "::error title=${{ matrix.name }}::$(sed 's/%/%25/g' "$parte" | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          done

@@ -1,16 +1,15 @@
 //! Que lo escrito aguante un apagón, y paciencia con quien tiene un archivo abierto un instante
 //! (el antivirus o el indexador, justo después de copiar).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use walkdir::WalkDir;
-
 use super::cause::Cause;
-use super::preflight::{strip_verbatim, verbatim};
-use super::sys::files::{flush, sync};
+use super::preflight::strip_verbatim;
+pub use super::sys::files::flush_tree;
+use super::sys::files::{rename_new, sync_dir};
 use crate::tr;
 
 /// Lo recién copiado: nadie más lo usa, así que si está ocupado es de paso.
@@ -33,16 +32,27 @@ pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     write(&tmp, bytes)?;
-    rename(&tmp, path, SHORT)
+    patiently(SHORT, || fs::rename(&tmp, path), || !path.is_dir())?;
+    path.parent().map_or(Ok(()), sync_dir)
 }
 
-/// Renombra; si está ocupado o Windows no deja, lo intenta otra vez durante `patience`.
+/// Renombra una carpeta sin pisar nada; si está ocupada o el sistema no deja, lo intenta otra vez durante `patience`.
 pub fn rename(from: &Path, to: &Path, patience: Duration) -> io::Result<()> {
+    // Una carpeta que ya está ahí no se va a ir.
+    patiently(patience, || rename_new(from, to), || !to.is_dir())?;
+    for dir in [from, to].into_iter().filter_map(Path::parent) {
+        // El nombre ya cambió: decir que falló sería mentir. Tras un apagón se mira cómo está el disco.
+        let _ = sync_dir(dir);
+    }
+    Ok(())
+}
+
+/// Lo intenta hasta que salga, mientras lo que falle pueda ser cosa de un momento.
+fn patiently(patience: Duration, rename: impl Fn() -> io::Result<()>, may_pass: impl Fn() -> bool) -> io::Result<()> {
     let limit = Instant::now() + patience;
     loop {
-        match fs::rename(from, to) {
-            // Una carpeta que ya está ahí no se va a ir.
-            Err(e) if matches!(Cause::of(&e), Some(Cause::Denied | Cause::InUse)) && Instant::now() < limit && !to.is_dir() => {
+        match rename() {
+            Err(e) if matches!(Cause::of(&e), Some(Cause::Denied | Cause::InUse)) && Instant::now() < limit && may_pass() => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             done => return done,
@@ -50,30 +60,15 @@ pub fn rename(from: &Path, to: &Path, patience: Duration) -> io::Result<()> {
     }
 }
 
-/// Lleva al disco lo que quede en memoria de una carpeta. Se llama antes de quitar la otra copia.
-/// Lo que no se puede abrir (de solo lectura o en uso) se salta; un fallo del disco, no.
-pub fn flush_tree(root: &Path) -> io::Result<()> {
-    let mut last = None;
-    for entry in WalkDir::new(verbatim(root)).follow_links(false) {
-        let entry = entry.map_err(io::Error::from)?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(file) = OpenOptions::new().write(true).open(entry.path()) else { continue };
-        flush(&file).map_err(|e| failed(entry.path(), &e))?;
-        last = Some((file, entry.into_path()));
-    }
-    // Uno a uno solo se vacía la memoria de Windows; la del propio disco, una vez al final.
-    last.map_or(Ok(()), |(file, path)| sync(&file).map_err(|e| failed(&path, &e)))
-}
-
-fn failed(path: &Path, e: &io::Error) -> io::Error {
+/// Un fallo del disco al guardar `path`.
+pub(crate) fn failed(path: &Path, e: &io::Error) -> io::Error {
     io::Error::other(tr!("el disco no terminó de guardar {}: {e}", "the drive did not finish saving {}: {e}", strip_verbatim(path).display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use crate::core::safe_fs::test_util::TempDir;
     use crate::core::sys::files::open_alone;
 

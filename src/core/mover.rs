@@ -660,7 +660,7 @@ pub(crate) fn is_real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
 mod tests {
     use super::*;
     use crate::core::preflight::strip_verbatim;

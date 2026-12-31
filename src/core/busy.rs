@@ -168,7 +168,7 @@ pub fn running_inside(root: &Path) -> Vec<Program> {
     Program::group(pids)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
 mod tests {
     use super::*;
     use std::fs;

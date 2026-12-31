@@ -190,7 +190,7 @@ pub fn tally_unless(root: &Path, cancel: &Cancel) -> io::Result<Tally> {
     Ok(tally)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))] // En Linux, en la etapa 4 (docs/linux.md).
 mod tests {
     use super::*;
     use crate::core::preflight::same_path;

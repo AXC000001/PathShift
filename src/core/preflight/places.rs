@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::tr;
 use crate::core::i18n::t;
-use crate::core::sys::places::{program_roots, protected_paths, windows_component};
+use crate::core::sys::paths::holds;
+use crate::core::sys::places::{program_roots, protected_paths, system_component};
 use super::{Options, Plan};
 use super::paths::{is_inside, same_path};
 
@@ -21,7 +22,7 @@ pub(super) fn check_places(plan: &mut Plan, source: &Path, dest: &Path, opts: Op
                  Choose the specific folder of an application.",
                 hit.display()
             ));
-        } else if let Some(hit) = windows_component(path, &roots) {
+        } else if let Some(hit) = system_component(path, &roots) {
             plan.block(tr!(
                 "El {role} es un componente de Windows ({}). Esto no se puede mover \
                  ni en modo experto.",
@@ -38,7 +39,7 @@ pub(super) fn check_places(plan: &mut Plan, source: &Path, dest: &Path, opts: Op
             ));
         }
     }
-    if same_path(source, dest) || is_inside(dest, source) || is_inside(source, dest) {
+    if same_path(source, dest) || is_inside(dest, source) || is_inside(source, dest) || holds(source, dest) || holds(dest, source) {
         plan.block(t("Origen y destino no pueden ser la misma carpeta ni estar uno dentro del otro.", "Source and destination cannot be the same folder or be inside each other."));
     }
 }
@@ -53,6 +54,6 @@ pub(crate) struct Protected {
 /// contenga una ruta protegida (p. ej. `C:\Users` contiene el perfil).
 pub(super) fn protected_hit<'a>(p: &Path, list: &'a [Protected]) -> Option<&'a Path> {
     list.iter()
-        .find(|x| same_path(p, &x.path) || (x.tree && is_inside(p, &x.path)) || is_inside(&x.path, p))
+        .find(|x| same_path(p, &x.path) || (x.tree && is_inside(p, &x.path)) || is_inside(&x.path, p) || holds(p, &x.path) || (x.tree && holds(&x.path, p)))
         .map(|x| x.path.as_path())
 }

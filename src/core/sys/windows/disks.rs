@@ -40,6 +40,7 @@ pub fn volume_of(path: &Path) -> Option<VolumeId> {
     Some(VolumeId {
         serial,
         label: String::from_utf16_lossy(&label[..len]),
+        root: None,
     })
 }
 
@@ -56,6 +57,16 @@ pub fn mounted() -> Vec<(PathBuf, Option<VolumeId>)> {
             (root, id)
         })
         .collect()
+}
+
+/// ¿Está conectado el disco de `path`? Se mira su letra; si ahora es de otro disco, lo dice su nº de serie aparte.
+pub fn is_here(path: &Path, _disk: Option<&VolumeId>) -> bool {
+    drive_root(path).is_some_and(|r| r.exists())
+}
+
+/// Un disco conectado en `path` o más adentro. En Windows eso es un enlace, y como tal se trata.
+pub fn mounted_inside(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Discos internos y externos con su espacio. No se miran las unidades de red

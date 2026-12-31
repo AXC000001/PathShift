@@ -287,6 +287,7 @@ pub fn check(trips: &[Trip], data: &[PathBuf], kind: LinkKind, opts: Options, pr
 pub type Finished = Result<(Operation, Option<String>), MoveError>;
 
 /// Lo que va pasando al mover. El número es el de la carpeta en la lista.
+#[allow(clippy::large_enum_variant)] // hay uno a la vez, no una lista
 pub enum Event {
     Start(usize),
     Done(usize, Finished),

@@ -17,6 +17,9 @@ pub enum Plug {
     Inside,
     /// Se puede desenchufar: USB, tarjeta…
     External,
+    /// Se conecta al abrirlo en el gestor de archivos: tras reiniciar no está. (Solo en Linux.)
+    #[cfg_attr(windows, allow(dead_code))]
+    ByHand,
     Network,
 }
 

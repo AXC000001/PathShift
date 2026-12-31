@@ -6,6 +6,7 @@ use crate::core::{LinkKind, safe_fs};
 use crate::core::cause::Cause;
 use crate::core::place::{self, Drive, Plug};
 use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+use crate::core::sys::links::USUAL;
 use crate::core::sys::paths::drive_label;
 use super::{build_plan, Level, Options, Plan, Scan, SpaceForecast};
 use super::paths::{clean_path, dest_in_folder, free_dest, is_inside, same_path, with_suffix};
@@ -34,7 +35,7 @@ fn space_forecast_and_drive_labels() {
     // Mismo disco: no se libera nada, no hay previsión.
     let tmp = TempDir::new();
     let (src, _) = precious_dir(tmp.path());
-    assert!(plan(&src, &tmp.path().join("nuevo"), LinkKind::Junction).space.is_none());
+    assert!(plan(&src, &tmp.path().join("nuevo"), USUAL).space.is_none());
 }
 
 fn expert_plan(src: &Path, dst: &Path) -> Plan {
@@ -42,7 +43,7 @@ fn expert_plan(src: &Path, dst: &Path) -> Plan {
         allow_program_dirs: true,
         ..Default::default()
     };
-    build_plan(src, dst, LinkKind::Junction, opts, &AtomicU64::new(0))
+    build_plan(src, dst, USUAL, opts, &AtomicU64::new(0))
 }
 
 #[test]
@@ -53,7 +54,7 @@ fn program_dirs_need_expert_option_and_windows_parts_never_move() {
     let dst = Path::new(r"D:\Juegos\UnJuegoQueNoExiste");
 
     // Sin la opción: bloqueado.
-    assert!(blocked_with(&plan(&game, dst, LinkKind::Junction), "protegida"));
+    assert!(blocked_with(&plan(&game, dst, USUAL), "protegida"));
     // Con la opción: ya no está protegido (falla solo porque no existe) y avisa.
     let pl = expert_plan(&game, dst);
     assert!(!blocked_with(&pl, "protegida"), "{:?}", pl.checks);
@@ -99,13 +100,13 @@ fn what_a_drive_does_not_take_is_said_before_moving() {
     let small = Scan { largest: (10, "a".into()), ..Default::default() };
     let warned = |p: &Plan, s: &str| p.checks.iter().any(|c| c.level == Level::Warn && c.msg.contains(s));
     // Todo normal: ni una palabra.
-    assert!(run(&ntfs, Some(&ntfs), LinkKind::Junction, &small, None).checks.is_empty());
-    assert!(run(&ntfs, None, LinkKind::Junction, &small, Some(90)).checks.is_empty());
-    assert!(blocked_with(&run(&fat, None, LinkKind::Junction, &small, None), "no se pueden crear enlaces"));
-    let usb = run(&ntfs, Some(&fat), LinkKind::Junction, &small, Some(20));
+    assert!(run(&ntfs, Some(&ntfs), USUAL, &small, None).checks.is_empty());
+    assert!(run(&ntfs, None, USUAL, &small, Some(90)).checks.is_empty());
+    assert!(blocked_with(&run(&fat, None, USUAL, &small, None), "no se pueden crear enlaces"));
+    let usb = run(&ntfs, Some(&fat), USUAL, &small, Some(20));
     assert!(usb.can_execute() && warned(&usb, "desconectar") && warned(&usb, "no NTFS") && warned(&usb, "20 %"), "{:?}", usb.checks);
     let huge = Scan { largest: (place::FAT32_LIMIT, "peli.mkv".into()), links: 1, online: 3, ..Default::default() };
-    let p = run(&ntfs, Some(&fat), LinkKind::Junction, &huge, None);
+    let p = run(&ntfs, Some(&fat), USUAL, &huge, None);
     assert!(blocked_with(&p, "peli.mkv") && blocked_with(&p, "Dentro hay enlaces") && warned(&p, "solo están en la nube: 3"));
     let net = drive("NTFS", Plug::Network);
     assert!(blocked_with(&run(&ntfs, Some(&net), LinkKind::Junction, &small, None), "unidad de red"));
@@ -155,13 +156,13 @@ fn protected_blocks_exact_ancestor_and_tree() {
 #[test]
 fn real_user_profile_is_blocked() {
     let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-    let pl = plan(&profile, Path::new(r"D:\perfil-movido"), LinkKind::Junction);
+    let pl = plan(&profile, Path::new(r"D:\perfil-movido"), USUAL);
     assert!(blocked_with(&pl, "protegida"), "{:?}", pl.checks);
 }
 
 #[test]
 fn relative_paths_are_blocked() {
-    let pl = plan(Path::new("carpeta"), Path::new(r"D:\x"), LinkKind::Junction);
+    let pl = plan(Path::new("carpeta"), Path::new(r"D:\x"), USUAL);
     assert!(blocked_with(&pl, "completas"));
 }
 
@@ -172,11 +173,11 @@ fn blocked_plan_does_not_walk_the_folder() {
     fs::create_dir(tmp.path().join("ocupado")).unwrap();
     let (taken, _) = precious_dir(&tmp.path().join("ocupado"));
     // El destino ya existe: bloquea, así que no hace falta recorrer el origen.
-    let pl = plan(&src, &taken, LinkKind::Junction);
+    let pl = plan(&src, &taken, USUAL);
     assert!(blocked_with(&pl, "ya existe"));
     assert!(pl.scan.is_none(), "no se recorrió la carpeta");
     // Con un destino libre sí se recorre.
-    let ok = plan(&src, &tmp.path().join("libre"), LinkKind::Junction);
+    let ok = plan(&src, &tmp.path().join("libre"), USUAL);
     assert_eq!(ok.scan.unwrap().files, 1);
 }
 
@@ -184,7 +185,7 @@ fn blocked_plan_does_not_walk_the_folder() {
 fn blocks_missing_source_and_existing_dest() {
     let tmp = TempDir::new();
     let (existing, _) = precious_dir(tmp.path());
-    let pl = plan(&tmp.path().join("no-existe"), &existing, LinkKind::Junction);
+    let pl = plan(&tmp.path().join("no-existe"), &existing, USUAL);
     assert!(blocked_with(&pl, "no existe"));
     assert!(blocked_with(&pl, "ya existe"));
     assert!(pl.steps.is_empty());
@@ -198,7 +199,7 @@ fn warns_about_browsers_and_anticheat_but_does_not_block() {
     fs::write(src.join("Chrome").join("Application").join("Chrome.EXE"), b"x").unwrap();
     fs::create_dir_all(src.join("Juego").join("EasyAntiCheat")).unwrap();
 
-    let pl = plan(&src, &tmp.path().join("nuevo"), LinkKind::Junction);
+    let pl = plan(&src, &tmp.path().join("nuevo"), USUAL);
     assert!(pl.can_execute(), "solo avisa: {:?}", pl.checks);
     let warned = |needle: &str| {
         pl.checks.iter().filter(|c| c.level == Level::Warn && c.msg.contains(needle)).count()
@@ -209,7 +210,7 @@ fn warns_about_browsers_and_anticheat_but_does_not_block() {
     // Una carpeta normal no avisa de nada de eso.
     fs::create_dir(tmp.path().join("otra")).unwrap();
     let (normal, _) = precious_dir(&tmp.path().join("otra"));
-    let pl = plan(&normal, &tmp.path().join("nuevo2"), LinkKind::Junction);
+    let pl = plan(&normal, &tmp.path().join("nuevo2"), USUAL);
     assert!(!pl.checks.iter().any(|c| c.msg.contains("navegador") || c.msg.contains("antitrampas")));
 }
 
@@ -221,7 +222,7 @@ fn pasting_the_parent_folder_adds_the_name() {
     fs::create_dir(&apps).unwrap();
     let inside = apps.join("datos-reales");
     assert_eq!(dest_in_folder(&src, &apps), inside);
-    assert!(plan(&src, &inside, LinkKind::Junction).can_execute());
+    assert!(plan(&src, &inside, USUAL).can_execute());
     // Ruta nueva: se respeta tal cual.
     assert_eq!(dest_in_folder(&src, &inside), inside);
     // Ya ocupada con ese nombre (sin importar mayúsculas): no se mete dentro.
@@ -243,12 +244,12 @@ fn existing_dest_suggests_a_free_name() {
     fs::create_dir(with_suffix(&tmp.path().join("Google (3)"), safe_fs::STAGING_SUFFIX))
         .unwrap();
 
-    let pl = plan(&src, &taken, LinkKind::Junction);
+    let pl = plan(&src, &taken, USUAL);
     assert!(blocked_with(&pl, "ya existe"));
     let free = pl.free_dest.expect("propone un nombre");
     assert_eq!(free, tmp.path().join("Google (4)"));
     // El nombre propuesto pasa la comprobación del destino.
-    let ok = plan(&src, &free, LinkKind::Junction);
+    let ok = plan(&src, &free, USUAL);
     assert!(ok.can_execute(), "{:?}", ok.checks);
     assert!(ok.free_dest.is_none());
 
@@ -276,7 +277,7 @@ fn blocks_source_that_is_already_a_link() {
     let (dir, _) = precious_dir(tmp.path());
     let link = tmp.path().join("enlace");
     crate::core::safe_fs::test_util::link(&dir, &link).unwrap();
-    let pl = plan(&link, &tmp.path().join("nuevo"), LinkKind::Junction);
+    let pl = plan(&link, &tmp.path().join("nuevo"), USUAL);
     assert!(blocked_with(&pl, "ya es un enlace"));
 }
 
@@ -284,7 +285,7 @@ fn blocks_source_that_is_already_a_link() {
 fn blocks_nested_paths() {
     let tmp = TempDir::new();
     let (dir, _) = precious_dir(tmp.path());
-    let pl = plan(&dir, &dir.join("dentro"), LinkKind::Junction);
+    let pl = plan(&dir, &dir.join("dentro"), USUAL);
     assert!(blocked_with(&pl, "uno dentro del otro"));
 }
 
@@ -307,7 +308,7 @@ fn valid_plan_is_read_only_and_complete() {
     crate::core::safe_fs::test_util::link(&outside, src.join("sub").join("enlace")).unwrap();
     let dst = tmp.path().join("nuevo").join("App");
 
-    let pl = plan(&src, &dst, LinkKind::Junction);
+    let pl = plan(&src, &dst, USUAL);
 
     assert!(pl.can_execute(), "{:?}", pl.checks);
     let scan = pl.scan.as_ref().unwrap();
@@ -373,11 +374,11 @@ fn a_folder_that_cannot_be_renamed_or_a_closed_destination_block() {
     fs::create_dir(&parent).unwrap();
     let (src, _) = precious_dir(&parent);
     let dst = tmp.path().join("nuevo");
-    assert!(plan(&src, &dst, LinkKind::Junction).can_execute());
+    assert!(plan(&src, &dst, USUAL).can_execute());
     {
         let _denied = Denied::new(&parent, "AD");
-        assert!(blocked_with(&plan(&src, &dst, LinkKind::Junction), "cambiar el nombre"));
-        assert!(blocked_with(&plan(&src, &parent.join("otra"), LinkKind::Junction), "no te deja guardar"));
+        assert!(blocked_with(&plan(&src, &dst, USUAL), "cambiar el nombre"));
+        assert!(blocked_with(&plan(&src, &parent.join("otra"), USUAL), "no te deja guardar"));
     }
-    assert!(plan(&src, &dst, LinkKind::Junction).can_execute());
+    assert!(plan(&src, &dst, USUAL).can_execute());
 }

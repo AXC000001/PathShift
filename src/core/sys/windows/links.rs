@@ -6,6 +6,10 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
 use super::paths::strip_verbatim;
+use crate::core::LinkKind;
+
+/// El de carpeta que se usa si no se elige otro: no pide permiso.
+pub const USUAL: LinkKind = LinkKind::Junction;
 
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
@@ -24,7 +28,7 @@ pub fn is_junction(link: &Path) -> io::Result<bool> {
 }
 
 /// ¿Es de carpeta? `Metadata::is_dir()` es `false` para los enlaces, así que se mira el atributo de Windows.
-pub fn of_folder(link: &Metadata) -> bool {
+pub fn of_folder(_path: &Path, link: &Metadata) -> bool {
     link.file_attributes() & DIRECTORY != 0
 }
 
@@ -40,7 +44,7 @@ pub fn copy(link: &Path, new_link: &Path) -> io::Result<()> {
         return junction(&strip_verbatim(&junction::get_target(link)?), new_link);
     }
     let target = fs::read_link(link)?;
-    if of_folder(&fs::symlink_metadata(link)?) {
+    if of_folder(link, &fs::symlink_metadata(link)?) {
         symlink_dir(&target, new_link)
     } else {
         std::os::windows::fs::symlink_file(&target, new_link)

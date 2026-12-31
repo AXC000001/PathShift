@@ -2352,6 +2352,7 @@ dependencies = [
  "junction",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "walkdir",

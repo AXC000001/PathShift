@@ -1,0 +1,38 @@
+//! Symlinks: crearlos y distinguirlos. En Linux no hay otra clase de enlace para carpetas. Quitarlos es cosa de `safe_fs`.
+
+use std::fs::{self, Metadata};
+use std::io;
+use std::path::Path;
+
+use crate::core::LinkKind;
+
+/// El de carpeta que se usa si no se elige otro.
+pub const USUAL: LinkKind = LinkKind::Symlink;
+
+pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Solo existen en Windows.
+pub fn junction(_target: &Path, _link: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub fn is_junction(_link: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// ¿Es de carpeta? El enlace no lo dice: se mira adónde lleva. Uno roto no se sabe, y cuenta como que no.
+pub fn of_folder(path: &Path, _link: &Metadata) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Windows crea algunos por compatibilidad; Linux no.
+pub fn made_by_system(_link: &Metadata) -> bool {
+    false
+}
+
+/// Recrea el enlace `link` en `new_link`, apuntando al mismo sitio.
+pub fn copy(link: &Path, new_link: &Path) -> io::Result<()> {
+    symlink_dir(&fs::read_link(link)?, new_link)
+}

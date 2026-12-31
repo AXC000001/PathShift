@@ -71,7 +71,7 @@ pub fn find_links(
             out.system_skipped += 1;
             continue;
         }
-        if !links::of_folder(&meta) {
+        if !links::of_folder(path, &meta) {
             out.file_links += 1;
             continue;
         }

@@ -3,6 +3,8 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use crate::core::volume::VolumeId;
+
 /// «C:» de `C:\Users\…` (vacío si la ruta no empieza por una unidad).
 pub fn drive_label(p: &Path) -> String {
     match strip_verbatim(p).components().next() {
@@ -26,8 +28,8 @@ pub fn drive_root(p: &Path) -> Option<PathBuf> {
     }
 }
 
-/// `D:\algo\más` -> `algo\más` (la ruta sin la unidad).
-pub fn strip_root(p: &Path) -> PathBuf {
+/// `D:\algo\más` -> `algo\más` (la ruta sin la unidad). La letra ya dice dónde acaba: no hace falta el disco.
+pub fn strip_root(p: &Path, _disk: Option<&VolumeId>) -> PathBuf {
     p.components()
         .filter(|c| !matches!(c, Component::Prefix(_) | Component::RootDir))
         .collect()
@@ -61,6 +63,11 @@ fn volume(p: &Path) -> String {
 /// ¿Están en el mismo disco? Entonces se mueve al instante, sin copiar.
 pub fn same_disk(a: &Path, b: &Path) -> bool {
     volume(a) == volume(b)
+}
+
+/// ¿`child` es `parent`, o está dentro, aunque sus rutas no lo digan? En Windows solo se miran las rutas.
+pub fn holds(_parent: &Path, _child: &Path) -> bool {
+    false
 }
 
 /// Con `\\?\` delante, que es tal cual: sin él Windows no pasa de 260 letras y quita los puntos y espacios
@@ -98,7 +105,7 @@ mod tests {
     fn root_helpers() {
         let p = Path::new(r"D:\PruebaPathShift\App");
         assert_eq!(drive_root(p).unwrap(), PathBuf::from(r"D:\"));
-        assert_eq!(strip_root(p), PathBuf::from(r"PruebaPathShift\App"));
+        assert_eq!(strip_root(p, None), PathBuf::from(r"PruebaPathShift\App"));
         assert!(drive_root(Path::new("relativa")).is_none());
     }
 }
