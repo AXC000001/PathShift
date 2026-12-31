@@ -62,6 +62,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn the_cloud_is_recognised() {
         let clouds = [PathBuf::from(r"C:\Users\X\OneDrive")];
         assert!(in_cloud(Path::new(r"c:\users\x\onedrive\Fotos"), &clouds));

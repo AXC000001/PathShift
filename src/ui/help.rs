@@ -457,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_cause_wins_over_the_message_around_it() {
         let title = |msg: &str| about(msg).map(|f| f.title.0);
         assert_eq!(title("Falló el paso «copiar»: no se pudo copiar a.bin: Espacio (os error 112). Se revirtió todo: tus datos están como al principio."), Some("Falta espacio en el disco"));
@@ -467,6 +468,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_search_forgives_accents_and_reads_the_errors() {
         let titles = |s: &str| found(s).iter().map(|(_, e)| e.title()).collect::<Vec<_>>();
         assert!(titles("ESPACIO liberó").contains(&"¿Por qué no se liberó espacio?"));

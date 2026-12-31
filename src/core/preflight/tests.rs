@@ -19,6 +19,7 @@ fn plan(src: &Path, dst: &Path, kind: LinkKind) -> Plan {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn space_forecast_and_drive_labels() {
     let f = SpaceForecast {
         source_drive: "C:".into(),
@@ -47,6 +48,7 @@ fn expert_plan(src: &Path, dst: &Path) -> Plan {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn program_dirs_need_expert_option_and_windows_parts_never_move() {
     let pf = PathBuf::from(std::env::var_os("ProgramFiles").unwrap());
     let pd = PathBuf::from(std::env::var_os("ProgramData").unwrap());
@@ -114,6 +116,7 @@ fn what_a_drive_does_not_take_is_said_before_moving() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn the_cloud_does_not_follow_links() {
     let clouds = [PathBuf::from(r"C:\Users\X\OneDrive")];
     let said = |from: &str, to: &str| {
@@ -127,6 +130,7 @@ fn the_cloud_does_not_follow_links() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn inside_is_by_component_and_case_insensitive() {
     assert!(is_inside(Path::new(r"C:\Users\X\AppData"), Path::new(r"c:\users")));
     assert!(!is_inside(Path::new(r"C:\ab"), Path::new(r"C:\a")));
@@ -135,6 +139,7 @@ fn inside_is_by_component_and_case_insensitive() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn protected_blocks_exact_ancestor_and_tree() {
     let list = vec![
         Protected {
@@ -154,6 +159,7 @@ fn protected_blocks_exact_ancestor_and_tree() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn real_user_profile_is_blocked() {
     let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
     let pl = plan(&profile, Path::new(r"D:\perfil-movido"), USUAL);
@@ -215,6 +221,7 @@ fn warns_about_browsers_and_anticheat_but_does_not_block() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn pasting_the_parent_folder_adds_the_name() {
     let tmp = TempDir::new();
     let (src, _) = precious_dir(tmp.path());
@@ -234,6 +241,7 @@ fn pasting_the_parent_folder_adds_the_name() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn existing_dest_suggests_a_free_name() {
     let tmp = TempDir::new();
     let (src, _) = precious_dir(tmp.path());
@@ -258,6 +266,7 @@ fn existing_dest_suggests_a_free_name() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
 fn free_name_tells_where_the_folder_came_from() {
     let tmp = TempDir::new();
     let dest = tmp.path().join("Google");
@@ -345,6 +354,7 @@ fn icacls(path: &Path, args: &[&str]) {
 
 /// Como la carpeta del actualizador de Google: antes solo se sabía a media copia.
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn what_windows_does_not_let_read_is_known_before_copying() {
     let tmp = TempDir::new();
     let (src, file) = precious_dir(tmp.path());
@@ -368,6 +378,7 @@ fn what_windows_does_not_let_read_is_known_before_copying() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
 fn a_folder_that_cannot_be_renamed_or_a_closed_destination_block() {
     let tmp = TempDir::new();
     let parent = tmp.path().join("programas");

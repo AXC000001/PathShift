@@ -277,6 +277,7 @@ fn many_shortcuts_scroll_and_the_line_changes_their_room() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_grid_keeps_everything_the_list_does() {
     let mut b = Bench::new(Interface { shortcuts_grid: true, drives_grid: true, ..aside() });
     b.lists.from = (0..5).map(|n| Shortcut::new(format!(r"C:\carpeta{n}").into())).collect();

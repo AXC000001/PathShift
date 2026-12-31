@@ -126,7 +126,7 @@ mod tests {
 
         let r = scan(&root, &[]);
         assert_eq!(r.links.len(), 2, "{:?}", r.links);
-        assert!(r.links.iter().all(|l| l.kind == LinkKind::Junction && !l.known));
+        assert!(r.links.iter().all(|l| l.kind == crate::core::sys::links::USUAL && !l.known));
         assert!(r.links.iter().all(|l| same_path(&l.target, &data)));
         assert_eq!(r.unreadable, 0);
     }
@@ -146,6 +146,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn hidden_system_links_are_skipped() {
         let tmp = TempDir::new();
         let (data, _) = precious_dir(tmp.path());

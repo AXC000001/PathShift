@@ -426,6 +426,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn folders_with_the_same_name_say_where_they_come_from() {
         let mut list = items(&[
             r"C:\Program Files\Google",
@@ -458,6 +459,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_master_folder_keeps_the_ones_with_the_same_name() {
         let tmp = TempDir::new();
         let mut list = items(&[r"C:\Program Files\Google", r"C:\X\Roaming\google", r"C:\X\Roaming\Discord", r"C:\X\Local\Google"]);
@@ -492,6 +494,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_name_in_use_is_not_taken() {
         let tmp = TempDir::new();
         fs::create_dir(tmp.path().join("Discord")).unwrap();
@@ -500,6 +503,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn the_same_folder_is_added_once_and_names_are_cleaned() {
         let mut list = Vec::new();
         for p in [r"C:\a\Uno", r"c:\A\uno", r"C:\a\Dos"] {
@@ -521,6 +525,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn folders_that_get_in_each_others_way_are_refused() {
         let tmp = TempDir::new();
         let (a, inner, b) = (make(&tmp, "a"), make(&tmp, r"a\dentro"), make(&tmp, "b"));
@@ -537,6 +542,7 @@ mod tests {
 
     /// Una falla en medio: vuelve a su sitio, las demás se mueven y lo pendiente se olvida.
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn one_failure_does_not_stop_the_others() {
         let tmp = TempDir::new();
         let sources = ["uno", "dos", "tres"].map(|n| make(&tmp, n));
@@ -569,6 +575,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn stopping_leaves_the_rest_untouched() {
         let tmp = TempDir::new();
         let trips = ["uno", "dos"].map(|n| Trip { source: make(&tmp, n), dest: tmp.path().join("sitio").join(n), master: false });
@@ -580,6 +587,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn cancelling_one_leaves_it_and_the_rest_in_place() {
         let tmp = TempDir::new();
         let trips = ["uno", "dos", "tres"].map(|n| Trip { source: make(&tmp, n), dest: tmp.path().join("sitio").join(n), master: false });

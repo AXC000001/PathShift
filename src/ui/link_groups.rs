@@ -76,6 +76,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn only_equal_names_and_masters_are_grouped() {
         let mut undone = op(8, r"C:\z\Google", r"D:\8", 1, false);
         undone.stage = Stage::Undone;

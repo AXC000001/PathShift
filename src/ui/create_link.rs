@@ -735,6 +735,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn several_folders_get_their_links_in_one_place() {
         let tmp = crate::core::safe_fs::test_util::TempDir::new();
         let dirs = [r"a\Fotos", r"b\Fotos", "Musica"].map(|n| tmp.path().join(n));

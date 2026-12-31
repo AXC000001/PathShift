@@ -487,6 +487,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_same_folder_is_added_once() {
         let mut l = lists(&["a"], &[]);
         l.add(Side::From, r"c:\A".into());
@@ -496,6 +497,7 @@ mod tests {
 
     /// Se arrastra el primer atajo hasta un campo que está al lado del menú.
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn a_shortcut_can_be_dropped_on_a_field() {
         use egui::{pos2, Event, PointerButton};
         let mut l = lists(&["a", "b"], &["d"]);

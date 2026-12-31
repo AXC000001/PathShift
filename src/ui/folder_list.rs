@@ -703,6 +703,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn places_say_what_fits() {
         let disk = |letter: &str, free| Disk { letter: letter.to_owned(), free, total: 10_000 };
         let disks = [disk("C:", 10), disk("D:", 5_000), disk("F:", 100)];

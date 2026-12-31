@@ -59,6 +59,7 @@ fn history_keeps_only_what_needs_nothing() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_list_can_be_sorted_and_filtered() {
     let row = |id, source: &str, dest: &str, bytes| {
         let mut o = op(id, source, bytes);
@@ -88,6 +89,7 @@ fn the_list_can_be_sorted_and_filtered() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn totals_count_only_linked_moves_per_source_drive() {
     let mut undone = op(3, r"C:\c", 1000);
     undone.stage = Stage::Undone;
@@ -369,6 +371,7 @@ fn what_changes_on_disk_shows_up_by_itself() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn what_is_ticked_is_what_gets_freed() {
     let mut b = Bench::new(&[("a", "Google"), ("b", "Google"), ("a", "Juego"), ("a", "Roto")]);
     // El respaldo del que no funciona no se ofrece.
@@ -392,6 +395,7 @@ fn what_is_ticked_is_what_gets_freed() {
 
 /// Los que ya no existen salen aparte y se quitan sin tocar nada más.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn links_that_no_longer_exist_are_taken_off_the_list() {
     let mut b = Bench::new(&[("a", "Perdido"), ("a", "Conserva"), ("a", "Bien")]);
     let at = |b: &Bench, p: &str| b.tmp.path().join(p);
@@ -412,6 +416,7 @@ fn links_that_no_longer_exist_are_taken_off_the_list() {
 
 /// Con varios, uno que falla no detiene a los demás y se dice cuál fue.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn several_are_undone_even_if_one_fails() {
     let b = Bench::new(&[("a", "Uno"), ("a", "Dos"), ("a", "Tres")]);
     remove_empty(&b.tmp.path().join(r"Datos\a-Dos"));

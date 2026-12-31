@@ -316,6 +316,7 @@ fn aside_names(source: &Path) -> impl Iterator<Item = PathBuf> {
 mod tests {
 
     use super::*;
+    use crate::core::sys::links::USUAL;
     use crate::core::safe_fs::test_util::{precious_dir, TempDir};
     use crate::core::LinkKind;
 
@@ -336,7 +337,7 @@ mod tests {
             id: 7,
             source,
             dest,
-            kind: LinkKind::Junction,
+            kind: USUAL,
             same_volume: false,
             stage: Stage::Done,
             created_dirs: vec![],
@@ -494,6 +495,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn a_failed_rename_leaves_everything_as_it_was() {
         let tmp = TempDir::new();
         let mut j = mastered(&tmp);
@@ -568,7 +570,7 @@ mod tests {
             id: 1,
             source: source.clone(),
             dest: dest.clone(),
-            kind: crate::core::LinkKind::Junction,
+            kind: USUAL,
             same_volume: false,
             stage: Stage::Done,
             created_dirs: vec![],

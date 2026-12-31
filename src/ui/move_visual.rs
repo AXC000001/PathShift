@@ -331,6 +331,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn preview_adds_the_name_to_an_existing_folder() {
         let tmp = std::env::temp_dir();
         let mut p = DestPreview::default();

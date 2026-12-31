@@ -27,6 +27,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn the_report_never_carries_paths_or_names() {
         let msg = r"Windows no dejó copiar C:\Users\Alguien\Privado (1).txt: Acceso denegado. (os error 5). Notas.exe lo tiene abierto (os error 32) (os error 5)";
         let out = text("Una causa", &[msg]);

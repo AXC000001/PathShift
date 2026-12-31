@@ -83,6 +83,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn a_rename_waits_for_who_has_it_for_a_moment_but_not_forever() {
         let tmp = TempDir::new();
         let (dir, to) = (tmp.path().join("copia"), tmp.path().join("final"));

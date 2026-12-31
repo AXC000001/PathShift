@@ -135,6 +135,7 @@ const WIDE: egui::Vec2 = egui::vec2(1000.0, 700.0);
 
 /// De principio a fin, a clics y con una carpeta de verdad: en ventana ancha y en estrecha.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_folder_is_moved_by_pressing_what_the_page_says() {
     for size in [WIDE, egui::vec2(700.0, 460.0)] {
         let tmp = TempDir::new();
@@ -209,6 +210,7 @@ fn loose_files_are_named() {
 
 /// En «Listo» se ofrece liberar mientras el respaldo siga ahí.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_backup_can_be_freed_from_the_done_screen() {
     let tmp = TempDir::new();
     let source = folder(&tmp, "Origen");
@@ -238,6 +240,7 @@ fn the_backup_can_be_freed_from_the_done_screen() {
 
 /// Un programa abierto dentro: se cierra desde aquí y la página se da cuenta sola.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_program_in_the_way_is_closed_from_the_page() {
     for many in [false, true] {
         let tmp = TempDir::new();
@@ -293,6 +296,7 @@ fn the_new_window_gets_what_was_chosen() {
 
 /// Varias, con una que no puede ir: las demás se mueven y luego se sigue con la que falta.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn several_folders_are_moved_in_one_go() {
     for size in [WIDE, egui::vec2(700.0, 460.0)] {
         let tmp = TempDir::new();
@@ -332,6 +336,7 @@ fn several_folders_are_moved_in_one_go() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn each_folder_can_have_its_own_place_and_name() {
     let tmp = TempDir::new();
     let (one, two) = (folder(&tmp, "Uno"), folder(&tmp, "Dos"));
@@ -368,6 +373,7 @@ fn each_folder_can_have_its_own_place_and_name() {
 /// Dos que se llaman igual, juntas en una maestra; la que falla va luego a la misma, y otra
 /// más adelante también se ofrece.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn folders_with_the_same_name_can_share_a_master_folder() {
     let tmp = TempDir::new();
     let sources = [r"a\Google", r"b\Google", "Discord"].map(|n| folder(&tmp, n));
@@ -418,6 +424,7 @@ fn folders_with_the_same_name_can_share_a_master_folder() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_folder_dropped_on_a_master_goes_inside() {
     let tmp = TempDir::new();
     let sources = [r"a\Google", r"b\Google"].map(|n| folder(&tmp, n));
@@ -469,6 +476,7 @@ fn what_was_left_comes_back_as_it_was() {
 
 /// Tras un fallo se queda explicado; no se vuelve a revisar hasta que se cambie o se pida.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_failure_stays_on_screen() {
     let tmp = TempDir::new();
     let source = folder(&tmp, "Origen");
@@ -531,6 +539,7 @@ fn cancelling_is_offered_only_while_it_copies() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_cancelled_one_says_that_nothing_moved() {
     let (tx, rx) = mpsc::channel();
     let trip = Trip { source: r"C:\Datos\X".into(), dest: r"D:\X".into(), master: false };
@@ -608,6 +617,7 @@ fn the_steps_are_ticked_as_the_engine_goes() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_chosen_folder_is_kept_for_the_next_source() {
     let source = r"C:\Users\X\AppData\Roaming\Discord";
     let mut st = MoveState { source: source.to_owned(), ..Default::default() };
@@ -624,6 +634,7 @@ fn a_chosen_folder_is_kept_for_the_next_source() {
 
 /// Pasó de verdad: la segunda carpeta se metía dentro de la primera.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_next_folder_goes_beside_the_last_one_not_inside() {
     let mut st = MoveState { source: r"C:\X\Uno".into(), dest: r"D:\Datos\Primera".into(), ..Default::default() };
     let done = |st: &mut MoveState| {

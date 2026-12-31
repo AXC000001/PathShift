@@ -320,6 +320,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn a_shortcut_is_named_after_its_folder() {
         assert_eq!(Shortcut::new(r"D:\Mis juegos".into()).name, "Mis juegos");
         assert_eq!(Shortcut::new(r"D:\".into()).name, r"D:\");

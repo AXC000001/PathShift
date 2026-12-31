@@ -113,6 +113,26 @@ mod tests {
     }
 
     #[test]
+    fn the_folders_that_hold_everything_are_blocked_and_each_programs_is_not() {
+        use crate::core::preflight::{build_plan, Level};
+        let home = home().unwrap();
+        let blocked = |source: &Path| {
+            let plan = build_plan(source, Path::new("/mnt/datos/x"), crate::core::LinkKind::Symlink, Options::default(), &Default::default());
+            plan.checks.iter().any(|c| c.level == Level::Block && (c.msg.contains("protegida") || c.msg.contains("sistema")))
+        };
+        for bad in [".config", ".local/share", ".cache", ".ssh", ".ssh/llaves", ".local/share/Trash/files", ".var/app/juego", ".local/share/PathShift"] {
+            assert!(blocked(&home.join(bad)), "{bad}");
+        }
+        for bad in ["/", "/home", "/usr/share", "/opt", "/opt/juego", "/etc"] {
+            assert!(blocked(Path::new(bad)), "{bad}");
+        }
+        assert!(blocked(&home));
+        for good in [".config/discord", ".local/share/Steam", "Juegos"] {
+            assert!(!blocked(&home.join(good)), "{good}");
+        }
+    }
+
+    #[test]
     fn a_link_does_not_hide_a_system_folder() {
         let tmp = TempDir::new();
         let hidden = tmp.path().join("inocente");

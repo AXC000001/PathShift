@@ -306,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn names_the_recycle_bin_refuses_are_said_before_trying() {
         let tmp = TempDir::new();
         let bak = tmp.path().join(format!("App{BACKUP_SUFFIX}"));
