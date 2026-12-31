@@ -68,6 +68,36 @@ jobs:
           echo "::notice title=Otros discos::$pasaron pruebas"
           [ "${pasaron:-0}" -ge 4 ]
 
+      # La de verdad, en una pantalla de mentira: que abra, que siga viva y que dibuje algo.
+      - name: Abrir la ventana
+        if: matrix.name == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb imagemagick libegl1 libgl1 libgl1-mesa-dri libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 > /dev/null
+          cargo build --locked
+          Xvfb :9 -screen 0 1280x800x24 > /dev/null 2>&1 &
+          pantalla=$!
+          sleep 2
+          XDG_DATA_HOME=/tmp/pathshift-ventana DISPLAY=:9 timeout 15 target/debug/pathshift > salida.txt 2>&1 &
+          ventana=$!
+          sleep 10
+          DISPLAY=:9 import -window root "$RUNNER_TEMP/ventana.png"
+          codigo=0
+          wait "$ventana" || codigo=$?
+          kill "$pantalla"
+          cat salida.txt
+          colores=$(identify -format %k "$RUNNER_TEMP/ventana.png")
+          echo "::notice title=Ventana en Linux::$colores colores, salida $codigo"
+          # 124: seguía abierta cuando `timeout` la cerró.
+          [ "$codigo" -eq 124 ] && [ "$colores" -gt 50 ]
+
+      - name: Foto de la ventana
+        if: matrix.name == 'Linux' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ventana-linux
+          path: ${{ runner.temp }}/ventana.png
+          if-no-files-found: ignore
+
       # Lo que falló, en la portada: sin esto hay que buscarlo en el registro entero.
       - name: Qué falló
         if: failure()
