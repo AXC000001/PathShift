@@ -20,7 +20,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   (`core/i18n.rs`); el idioma sigue al de Windows o al elegido en Configuración.
   Los tests corren en español (por defecto): no cambiar el idioma global en tests.
 - GitHub Actions: `ci.yml` (clippy -D warnings + tests en Windows y Linux, en push
-  a main o linux y en PRs; Linux aún no bloquea: `ready` en la matriz) y `release.yml` (al publicar un Release adjunta pathshift.exe).
+  a main o linux y en PRs; en Linux, además, con otros discos) y `release.yml` (al publicar un Release adjunta pathshift.exe).
 - El código NO está formateado con rustfmt: no correr `cargo fmt` (diff enorme).
 
 ## Dónde está cada cosa
@@ -33,7 +33,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `pieces`), `manager/` (`list`, `rows`, `totals`, `confirm`, `job`) y `move_link/` (`page`, `check`, `now`, `plan`,
   `run`, `notes`), `motion/` (`clock`, `follow`, `press`, `page`, `floating`, `swap`, `lines`, `wheel`, `drawn`, `whole`),
   `settings/` (un archivo por sección), `dock/` (`menu`, `card`, `room`, `attention`) y, en el motor, `core/preflight/`
-  (`source`, `target`, `places`, `paths`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
+  (`source`, `target`, `places`, `paths`) y `core/mover/` (`undo`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
   Las pruebas, en su `tests.rs`.
 - **Lo que depende del sistema va en `sys`** y en ningún otro sitio: `core/sys/windows/` (rutas, discos, archivos, enlaces,
   procesos, escritorio…), `ui/sys/windows/` (ventana, ventanita, bandeja, barra de tareas) y `core/safe_fs/windows.rs` (cómo

@@ -3,7 +3,8 @@
 El plan por etapas y el catálogo de lo que cambia. Meta: la 0.4.0 en Windows y Linux, con un solo código y un solo
 Release (`.exe`, AppImage y `.tar.gz`).
 
-**La ventana no se ha abierto todavía en un Linux**: lo hecho se prueba en las máquinas de GitHub, sin escritorio ni discos externos.
+**La ventana no se ha abierto todavía en un Linux**: lo hecho se prueba en las máquinas de GitHub, sin escritorio ni discos
+externos. Los otros discos de esas pruebas son archivos que Linux conecta como si lo fueran (ext4, btrfs y FAT32).
 Lo marcado «por probar» sale de cómo funciona Linux, no de una prueba.
 
 ## Etapas
@@ -13,13 +14,13 @@ Cada una termina con clippy y pruebas sin avisos, y se enseña antes de seguir. 
 | Etapa | Qué | Estado |
 |---|---|---|
 | 1. Separar | Lo de Windows, en `core/sys`, `core/safe_fs/` y `ui/sys`; los errores, por causa; `windows-sys` y `junction`, solo en Windows | Hecha |
-| 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`). Linux avisa sin bloquear hasta terminar la 4 | Hecha |
+| 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`) | Hecha |
 | 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Hecha |
-| 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Pendiente |
+| 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Hecha; falta probarla en una PC |
 | 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Pendiente |
 | 6. Entrega | Revisión final, AppImage y `.tar.gz` | Pendiente |
 
-Mover y deshacer de verdad se prueba en la 4, y con la ventana en la 5, en un Linux de verdad (CachyOS).
+Mover y deshacer con la ventana se prueba en la 5, en un Linux de verdad (CachyOS) y con carpetas de prueba.
 
 ## Cómo está organizado
 
@@ -33,16 +34,14 @@ src/ui/sys/windows/         ventana, ventanita de listas, bandeja, barra de tare
 
 Al lado, con las mismas piezas y los mismos nombres, `sys/linux/` y `safe_fs/linux.rs`. Quien las usa no sabe en qué sistema
 está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unknown-linux-gnu` lo dice desde Windows.
-Las que aún no hacen nada lo dicen en su primera línea («Falta (etapa 4)») y fallan sin tocar nada. Mientras `sys::MOVES`
-sea `false`, la revisión previa bloquea cualquier movimiento.
 
 | Pieza de `core/sys` | Qué contesta o hace |
 |---|---|
 | `paths` | Raíz, etiqueta y forma de comparar rutas; `same_disk` |
 | `disks` | Qué discos hay, cuáles son, cuánto les cabe y qué admiten |
 | `places` | Carpetas prohibidas, de programas y de la nube; dónde van los datos; atajos de fábrica |
-| `files` | Que llegue al disco, abrir sin compartir, tamaño y fecha, solo en la nube |
-| `copy`, `links` | Copiar un archivo; crear, distinguir y copiar enlaces |
+| `files` | Que llegue al disco, abrir sin compartir, tamaño y fecha, de quién es, solo en la nube |
+| `copy`, `links` | Copiar una carpeta (`Copying`); crear, distinguir y copiar enlaces |
 | `in_use`, `processes` | Quién tiene algo abierto; cómo se llama, si se puede cerrar y cómo |
 | `causes` | Qué quiere decir cada número de error |
 | `desktop` | Idioma, claro u oscuro, animaciones, rueda, permisos y versión |
@@ -63,18 +62,37 @@ sea `false`, la revisión previa bloquea cualquier movimiento.
 - **Discos que abre el gestor de archivos:** aviso propio (`Plug::ByHand`), porque tras reiniciar no están.
 - **Guardar:** además del archivo se lleva al disco su carpeta; las carpetas se renombran con `RENAME_NOREPLACE`.
 - **Una sola ventana:** `flock`. Solo vale entre dos PathShift.
+- **Copiar:** contenido, huecos, permisos, fechas, etiquetas y archivos con dos nombres. Lo que el destino no sabe guardar se
+  deja pasar; un fallo al escribir, nunca. Las carpetas se cierran al final: una de solo lectura no dejaría llenarla.
+- **Dueño:** sin ser administrador la copia sería siempre nuestra. Lo de `root` avisa; lo de otro usuario (contenedores) bloquea
+  si hay que copiar.
+- **Enlaces de dentro:** se copian tal cual. Los que buscan algo de fuera contando desde su sitio (`../..`) avisan.
+- **En uso:** `/proc` (archivos abiertos, carpeta de trabajo y archivos editados como memoria), discos guardados en un archivo y
+  memoria en disco. Con algo abierto se bloquea y se dice quién, pero PathShift no cierra programas en Linux.
+- **Apartar:** Linux deja, aunque esté en uso. Se mira justo antes y justo después; si algo cambió, se revierte. Lo mismo al deshacer.
+- **Respaldo:** al apartarlo se apunta cómo quedó (`Operation.backup_mark`). Si después cambió, «Liberar» se niega.
+- **Parecía el mismo disco y no lo era** (`EXDEV`): se copia, si cabe.
+- **Otro disco conectado dentro:** ni se copia ni se borra nada (`place::drive_inside`).
+- **Papelera:** la del usuario si es su mismo disco y, si no, la del disco (`.Trash-1000`). Nunca copia ni borra: si no puede, el
+  respaldo se queda.
+- **No suspender:** `systemd-inhibit`. **Apagar:** `systemctl poweroff`, sin forzar.
+
+### Lo que no se puede ver
+
+- Los programas de otros usuarios, en `/proc`. Lo que cambien se nota al apartar y, después, al liberar.
+- Un contenedor que ve la carpeta con otra ruta (`podman -v`): su nombre no coincide. Lo cubre la marca del respaldo.
+- FAT32 guarda la hora de dos en dos segundos: al deshacer desde ahí, un cambio del mismo tamaño en ese rato no se notaría. Por eso
+  también se mira qué está abierto.
 
 ## Pruebas que en Linux esperan
 
-- `ignore = "etapa 4"` o `"etapa 5"`: usan rutas de Windows o mueven de verdad. Al acabar cada etapa no debe quedar ninguna suya.
-- `ignore = "comprueba cosas de Windows"`: se quedan. Lo parecido de Linux se prueba en `sys/linux/`.
-- `cfg(all(test, windows))` en `mover`, `copier`, `busy` y `program`: las del motor, enteras. Se quitan en la 4.
+- `ignore = "etapa 5"`: usan rutas o textos de Windows en la interfaz. Al acabarla no debe quedar ninguna.
+- `ignore = "comprueba cosas de Windows"`: se quedan. Lo parecido de Linux se prueba en `sys/linux/` y en `mover/tests/linux.rs`.
+- `ignore = "necesita otros discos"`: las pasa GitHub, que los prepara en `ci.yml`.
+- Para una ruta que no existe, `test_util::full("a/b")`: `C:\a\b` o `/a/b`.
 
 ## Pendiente, por etapa
 
-- **4:** copiar (permisos, fechas, atributos, enlaces duros), quién usa qué en `/proc`, Papelera, no suspender, batería y apagar.
-  El borrado y la copia no deben pasar a otro disco conectado dentro. Si `same_disk` dice que sí y Linux se niega a mover
-  (`EXDEV`), copiar. Una carpeta de solo lectura no deja borrar lo de dentro. Quitar `MOVES` y los `cfg` de las pruebas.
 - **5:** en la tarjeta y en `folder_list`, los discos aún se tratan como letras (`Disk::letter`); textos que dicen Windows, NTFS o
   AppData; ofrecer solo Symlink; `~` al escribir una ruta; colores, animaciones y rueda del escritorio.
 
@@ -168,8 +186,3 @@ Vistos en el código de `winit` 0.30.13, la librería de ventanas:
 
 Ctrl + V con carpetas parece más fácil de lo previsto: `arboard`, que ya viene incluida, sabe leer archivos copiados.
 En Wayland puede hacer falta activar una opción. **Por probar**; si sale bien, entra en la 0.4.0.
-
-## Una protección añadida
-
-Como Linux deja escribir en una carpeta ya apartada, y `/proc` no enseña los programas de otros usuarios ni algunos protegidos,
-antes de «Liberar» se comprobaría también que nadie cambió el respaldo después de mover. Si cambió, no se borra y se avisa.
