@@ -38,9 +38,11 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
 - **Lo que depende del sistema va en `sys`** y en ningún otro sitio: `core/sys/windows/` (rutas, discos, archivos, enlaces,
   procesos, escritorio…), `ui/sys/windows/` (ventana, ventanita, bandeja, barra de tareas) y `core/safe_fs/windows.rs` (cómo
   se borra). `windows-sys`, `std::os::windows` y `junction` solo se usan ahí. Fuera se decide qué hacer; dentro, solo cómo.
-  Linux irá al lado con los mismos nombres: el plan y el catálogo, en `docs/linux.md`.
+  Al lado, `linux/` y `safe_fs/linux.rs`, con los mismos nombres: un cambio en una pieza va en las dos. El plan, qué falta y
+  cómo se decide en Linux, en `docs/linux.md`. Antes de dar algo por hecho, también
+  `cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`; las pruebas de Linux las pasa GitHub.
 - Los errores se preguntan por su causa (`core/cause.rs`: `Cause::Denied`, `InUse`, `Full`…), nunca por su número. Qué
-  número es cada una, en `core/sys/windows/causes.rs`; la Ayuda también las usa (`Fault::cause`).
+  número es cada una, en el `causes.rs` de cada sistema; la Ayuda también las usa (`Fault::cause`).
 - Cada archivo empieza con `//!` diciendo para qué es. Si pasa de unas 700 líneas o una función de 100, partirlo.
 
 ## Reglas de seguridad (invariantes, no negociables)
@@ -188,7 +190,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
 - Motor, de la misma revisión (aprobado por el usuario). `core/durable.rs`: el registro, los ajustes y lo pendiente
   se guardan con `durable::save` (en el disco antes de seguir), nunca con `fs::write` suelto; antes de quitar un
   respaldo o un sobrante, `flush_tree` lleva la otra copia al disco, y si el disco falla no se quita nada. Las
-  carpetas se renombran con `durable::rename`, que insiste si algo las tiene un instante: `FRESH` (8 s) lo recién
+  carpetas se renombran con `durable::rename`, que nunca pisa e insiste si algo las tiene un instante: `FRESH` (8 s) lo recién
   copiado, `SHORT` (2 s) lo del usuario, para decir pronto qué programa estorba.
 - Tiempo restante (`ui/rate.rs`): según los últimos 20 s, no la media desde el principio.
 - «Apagar la PC al terminar» (`core/sys/windows/power.rs`, `App::power_off`): solo a otro disco, vale para esa copia y no se

@@ -3,7 +3,8 @@
 El plan por etapas y el catálogo de lo que cambia. Meta: la 0.4.0 en Windows y Linux, con un solo código y un solo
 Release (`.exe`, AppImage y `.tar.gz`).
 
-**Nada se ha ejecutado todavía en un Linux.** Lo marcado «por probar» sale de cómo funciona Linux, no de una prueba.
+**La ventana no se ha abierto todavía en un Linux**: lo hecho se prueba en las máquinas de GitHub, sin escritorio ni discos externos.
+Lo marcado «por probar» sale de cómo funciona Linux, no de una prueba.
 
 ## Etapas
 
@@ -13,7 +14,7 @@ Cada una termina con clippy y pruebas sin avisos, y se enseña antes de seguir. 
 |---|---|---|
 | 1. Separar | Lo de Windows, en `core/sys`, `core/safe_fs/` y `ui/sys`; los errores, por causa; `windows-sys` y `junction`, solo en Windows | Hecha |
 | 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`). Linux avisa sin bloquear hasta terminar la 4 | Hecha |
-| 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Pendiente |
+| 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Hecha |
 | 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Pendiente |
 | 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Pendiente |
 | 6. Entrega | Revisión final, AppImage y `.tar.gz` | Pendiente |
@@ -30,8 +31,10 @@ src/core/cause.rs           por qué falló algo, igual en todos los sistemas
 src/ui/sys/windows/         ventana, ventanita de listas, bandeja, barra de tareas y Explorador
 ```
 
-Linux irá al lado (`sys/linux/`, `safe_fs/linux.rs`), con las mismas piezas y los mismos nombres. Quien las usa no sabe en
-qué sistema está. Si falta una, no compila: `cargo check --target x86_64-unknown-linux-gnu` da la lista.
+Al lado, con las mismas piezas y los mismos nombres, `sys/linux/` y `safe_fs/linux.rs`. Quien las usa no sabe en qué sistema
+está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unknown-linux-gnu` lo dice desde Windows.
+Las que aún no hacen nada lo dicen en su primera línea («Falta (etapa 4)») y fallan sin tocar nada. Mientras `sys::MOVES`
+sea `false`, la revisión previa bloquea cualquier movimiento.
 
 | Pieza de `core/sys` | Qué contesta o hace |
 |---|---|
@@ -47,6 +50,34 @@ qué sistema está. Si falta una, no compila: `cargo check --target x86_64-unkno
 | `alert`, `clipboard` | Mensaje sin ventana; archivos copiados |
 | `elevate`, `shell_menu` | Abrir como administrador; clic derecho |
 
+## Cómo se decide en Linux
+
+- **Disco:** la carpeta más honda de `/proc/self/mountinfo` que contiene la ruta (`mounts`). Un disco btrfs suele estar en
+  varias (`/`, `/home`…): se enseña una vez, y pasar algo de una a otra es copiar, pero sin ganar espacio (se avisa).
+- **Mismo disco:** misma carpeta de conexión y mismo número de disco, preguntado. Ante la duda se copia.
+- **Quién es un disco:** su UUID, resumido en el número que en Windows es la serie, y dónde estaba conectado. Al
+  desconectarlo su carpeta puede seguir ahí, vacía: por eso se comprueba (`is_here`).
+- **Prohibido:** lo del sistema, también si se llega por un enlace (`holds` compara la carpeta en sí, no el nombre); la casa,
+  `.config`, `.local/share` y `.cache` enteras, aunque sí lo de dentro; llaves, Papelera, Flatpak y Snap, con todo.
+- **NTFS, exFAT y FAT32:** como origen se bloquean y como destino avisan, porque no guardan los permisos de Linux.
+- **Discos que abre el gestor de archivos:** aviso propio (`Plug::ByHand`), porque tras reiniciar no están.
+- **Guardar:** además del archivo se lleva al disco su carpeta; las carpetas se renombran con `RENAME_NOREPLACE`.
+- **Una sola ventana:** `flock`. Solo vale entre dos PathShift.
+
+## Pruebas que en Linux esperan
+
+- `ignore = "etapa 4"` o `"etapa 5"`: usan rutas de Windows o mueven de verdad. Al acabar cada etapa no debe quedar ninguna suya.
+- `ignore = "comprueba cosas de Windows"`: se quedan. Lo parecido de Linux se prueba en `sys/linux/`.
+- `cfg(all(test, windows))` en `mover`, `copier`, `busy` y `program`: las del motor, enteras. Se quitan en la 4.
+
+## Pendiente, por etapa
+
+- **4:** copiar (permisos, fechas, atributos, enlaces duros), quién usa qué en `/proc`, Papelera, no suspender, batería y apagar.
+  El borrado y la copia no deben pasar a otro disco conectado dentro. Si `same_disk` dice que sí y Linux se niega a mover
+  (`EXDEV`), copiar. Una carpeta de solo lectura no deja borrar lo de dentro. Quitar `MOVES` y los `cfg` de las pruebas.
+- **5:** en la tarjeta y en `folder_list`, los discos aún se tratan como letras (`Disk::letter`); textos que dicen Windows, NTFS o
+  AppData; ofrecer solo Symlink; `~` al escribir una ruta; colores, animaciones y rueda del escritorio.
+
 ## Resumen del catálogo
 
 Hecho antes de la etapa 1: los archivos se nombran como estaban entonces. Lo de Windows de cada uno está ahora en `sys`.
@@ -57,7 +88,7 @@ Hecho antes de la etapa 1: los archivos se nombran como estaban entonces. Lo de 
 | B. Da por hecho Windows | 38 de 107 | Letras de disco, textos, mayúsculas o rutas de prueba. Ajustes pequeños |
 | C. No se toca | 33 de 107 | Sirve igual (como mucho, un comentario) |
 
-- Las librerías que usa PathShift ya compilan para Linux.
+- Las librerías que usa PathShift ya compilan para Linux. Se añadió `rustix`, que ya venía dentro de otras.
 - Muchas pruebas usan `C:\`, `cmd.exe` o `icacls` y necesitan su equivalente. Las que solo querían un enlace ya usan `test_util::link`.
 
 ## Lo que el compilador NO avisa (lo más importante)
