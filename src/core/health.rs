@@ -7,12 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::journal::{Journal, Operation, Stage};
-use super::mover::{create_link, get_op, is_real_dir, present, verify_link};
+use super::mover::{create_link, free_name, get_op, is_real_dir, present, verify_link};
+pub use super::mover::set_aside;
 use super::busy;
 use super::durable::{self, SHORT};
 use super::batch;
 use super::preflight::{is_inside, same_path, strip_verbatim, with_suffix};
-use super::safe_fs::{BACKUP_SUFFIX, OLD_SUFFIX, REPLACED_SUFFIX, STAGING_SUFFIX};
+use super::safe_fs::{BACKUP_SUFFIX, OLD_SUFFIX, STAGING_SUFFIX};
 use super::i18n::t;
 use super::safe_fs;
 use crate::tr;
@@ -279,8 +280,7 @@ pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
     if !is_real_dir(&op.dest) {
         return Err(io::Error::other(tr!("no se encuentran tus datos en {}", "your data cannot be found at {}", op.dest.display())));
     }
-    let aside = free_aside(&op.source)
-        .ok_or_else(|| io::Error::other(t("hay demasiadas carpetas apartadas", "there are too many set-aside folders")))?;
+    let aside = free_name(&op.source)?;
     // En Linux se podría apartar igual, y lo que guardara el programa no llegaría a tus datos.
     busy::must_be_free(&op.source)?;
     durable::rename(&op.source, &aside, SHORT).map_err(|e| match busy::find(&op.source) {
@@ -302,26 +302,12 @@ pub fn relink_replaced(journal: &mut Journal, id: u64) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
-/// Carpetas apartadas por `relink_replaced` que siguen en disco.
-pub fn set_aside(source: &Path) -> Vec<PathBuf> {
-    aside_names(source).filter(|p| present(p)).collect()
-}
-
-fn free_aside(source: &Path) -> Option<PathBuf> {
-    aside_names(source).find(|p| !present(p))
-}
-
-fn aside_names(source: &Path) -> impl Iterator<Item = PathBuf> {
-    let first = with_suffix(source, REPLACED_SUFFIX);
-    (1..100).map(move |i| if i == 1 { first.clone() } else { with_suffix(&first, &format!("-{i}")) })
-}
-
 #[cfg(test)]
 mod tests {
 
     use super::*;
     use crate::core::sys::links::USUAL;
-    use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+    use crate::core::safe_fs::{test_util::{precious_dir, TempDir}, REPLACED_SUFFIX};
     use crate::core::LinkKind;
 
     struct Setup {
@@ -356,6 +342,8 @@ mod tests {
             registered: false,
             in_master: false,
             backup_mark: None,
+            spare_mark: None,
+            home: None,
         };
         let mut journal = Journal::open(tmp.path().join("journal.json")).unwrap();
         journal.put(&op).unwrap();
@@ -586,6 +574,8 @@ mod tests {
             registered: false,
             in_master: false,
             backup_mark: None,
+            spare_mark: None,
+            home: None,
         };
         assert!(is_gone(&op, &[]));
         for left in [&source, &dest, &with_suffix(&source, BACKUP_SUFFIX), &with_suffix(&source, STAGING_SUFFIX), &with_suffix(&dest, OLD_SUFFIX), &with_suffix(&source, REPLACED_SUFFIX)] {

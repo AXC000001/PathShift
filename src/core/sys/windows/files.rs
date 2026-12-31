@@ -8,10 +8,12 @@ use std::path::Path;
 
 use walkdir::WalkDir;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
+use windows_sys::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::paths::verbatim;
 use crate::core::durable::failed;
+use crate::core::journal::FolderId;
 use crate::core::place::Owner;
 
 /// Vacía al disco lo que Windows guarde en memoria de este archivo.
@@ -71,6 +73,20 @@ pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
     how.share_mode(0).open(path)
 }
 
+/// Qué carpeta es: el número que le da el disco. No cambia con el nombre, y no hay dos iguales a la vez.
+pub fn id(path: &Path) -> io::Result<FolderId> {
+    let file = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    // SAFETY: estructura de solo datos, válida a ceros.
+    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` es del tipo que pide `FileIdInfo` y se le dice su tamaño; el archivo sigue abierto.
+    let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle().cast(), FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let number = u128::from_le_bytes(info.FileId.Identifier);
+    Ok((number as u64, (number >> 64) as u64))
+}
+
 /// Tamaño y fecha del último cambio.
 pub fn stamp(meta: &Metadata) -> (u64, u64) {
     (meta.file_size(), meta.last_write_time())
@@ -96,6 +112,18 @@ fn cloudy(attributes: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::safe_fs::test_util::{precious_dir, TempDir};
+
+    #[test]
+    fn a_folder_is_the_same_with_another_name() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let (first, moved) = (id(&dir).unwrap(), tmp.path().join("otro nombre"));
+        fs::rename(&dir, &moved).unwrap();
+        fs::create_dir(&dir).unwrap();
+        assert!(id(&moved).unwrap() == first && id(&dir).unwrap() != first);
+        assert!(id(&tmp.path().join("no existe")).is_err());
+    }
 
     #[test]
     fn what_is_only_in_the_cloud_is_recognised() {

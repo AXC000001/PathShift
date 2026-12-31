@@ -137,7 +137,7 @@ pub struct PathShiftApp {
     /// Error en texto si no se pudo abrir (entonces no se permite mover nada).
     journal: Result<SharedJournal, String>,
     /// Reversión de una operación pendiente, corriendo en segundo plano.
-    revert: Option<mpsc::Receiver<Result<(), String>>>,
+    revert: Option<mpsc::Receiver<Reverted>>,
     revert_msg: Option<(egui::Color32, String)>,
     /// Lo último que dijo la franja de arriba: es lo que se ve mientras se cierra.
     said: TopNotice,
@@ -243,7 +243,10 @@ impl PathShiftApp {
                 self.revert = None;
                 self.create_link.check_again();
                 self.revert_msg = Some(match result {
-                    Ok(()) => (ui::green(), t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.").into()),
+                    Ok(new) => {
+                        let done = t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.");
+                        (ui::green(), new.map_or_else(|| done.to_owned(), |new| format!("{done} {}", mover::kept_at(&new))))
+                    }
                     Err(e) => (red(), tr!("\u{E4F8} No se pudo revertir: {e}. No se borró nada.", "\u{E4F8} Could not revert: {e}. Nothing was deleted.")),
                 });
             }
@@ -446,11 +449,14 @@ impl PathShiftApp {
     }
 }
 
+/// Cómo acabó una reversión y, si hubo que apartar una carpeta nueva, dónde quedó.
+type Reverted = Result<Option<PathBuf>, String>;
+
 fn start_revert(
     ctx: &egui::Context,
     journal: SharedJournal,
     id: u64,
-) -> mpsc::Receiver<Result<(), String>> {
+) -> mpsc::Receiver<Reverted> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {

@@ -11,6 +11,7 @@ use rustix::process::geteuid;
 
 use crate::core::cause::Cause;
 use crate::core::durable::failed;
+use crate::core::journal::FolderId;
 use crate::core::place::Owner;
 
 /// Lleva al disco lo que quede en memoria del disco entero donde está la carpeta, nombres incluidos. Se llama antes de
@@ -50,6 +51,11 @@ pub fn open_alone(how: &mut OpenOptions, path: &Path) -> io::Result<File> {
     let file = how.open(path)?;
     flock(&file, FlockOperation::NonBlockingLockExclusive)?;
     Ok(file)
+}
+
+/// Qué carpeta es: el número que le da el disco. No cambia con el nombre, y no hay dos iguales a la vez.
+pub fn id(path: &Path) -> io::Result<FolderId> {
+    Ok((fs::symlink_metadata(path)?.ino(), 0))
 }
 
 /// Tamaño y fecha del último cambio. La fecha es la que lleva el sistema (`ctime`), que un programa no puede disimular.
@@ -92,6 +98,17 @@ mod tests {
         // A otro disco no se puede, y se sabe que es por eso.
         let e = rename_new(&tmp.path().join("libre"), &TempDir::on_another_drive().path().join("x")).unwrap_err();
         assert!(must_copy(&e), "{e}");
+    }
+
+    #[test]
+    fn a_folder_is_the_same_with_another_name() {
+        let tmp = TempDir::new();
+        let (dir, _) = precious_dir(tmp.path());
+        let (first, moved) = (id(&dir).unwrap(), tmp.path().join("otro nombre"));
+        fs::rename(&dir, &moved).unwrap();
+        fs::create_dir(&dir).unwrap();
+        assert!(id(&moved).unwrap() == first && id(&dir).unwrap() != first);
+        assert!(id(&tmp.path().join("no existe")).is_err());
     }
 
     #[test]

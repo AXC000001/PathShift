@@ -559,7 +559,7 @@ fn a_cancelled_one_says_that_nothing_moved() {
 #[test]
 fn the_pc_is_turned_off_only_if_everything_went_well() {
     let ok = |id| {
-        let op = Operation { id, source: r"C:\X".into(), dest: r"D:\X".into(), kind: LinkKind::Junction, same_volume: false, stage: Stage::Done, created_dirs: vec![], error: None, bytes: 1, space_released: false, dest_volume: None, registered: false, in_master: false, backup_mark: None };
+        let op = Operation { id, source: r"C:\X".into(), dest: r"D:\X".into(), kind: LinkKind::Junction, same_volume: false, stage: Stage::Done, created_dirs: vec![], error: None, bytes: 1, space_released: false, dest_volume: None, registered: false, in_master: false, backup_mark: None, spare_mark: None, home: None };
         Some(Ok((op, None)))
     };
     let run = |asked: bool, ends: Vec<Option<Finished>>| {

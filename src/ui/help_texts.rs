@@ -202,7 +202,7 @@ pub const FAULTS: &[Fault] = &[
         marks: &["el disco no terminó de guardar", "the drive did not finish saving"],
         cause: None,
     },
-    // Primero: aunque se sepa la causa, lo que importa es que quedó algo a medias.
+    // Estos dos, primero: aunque se sepa la causa, lo que importa es que quedó algo a medias.
     Fault {
         title: ("Hay una operación a medias", "There is an unfinished operation"),
         what: ("PathShift se cerró, se apagó la PC o algo falló antes de terminar, y no se pudo devolver todo a su sitio.", "PathShift closed, the computer turned off or something failed before finishing, and not everything could be put back."),
@@ -212,6 +212,14 @@ pub const FAULTS: &[Fault] = &[
             "La reversión automática no pudo terminar", "The automatic rollback could not finish", "Operación a medias", "Unfinished operation", "La reversión automática falló", "The automatic revert failed",
             "No se pudo revertir", "Could not revert", "Quedó a medias", "It was left unfinished", "Tampoco se pudo devolver el nombre", "The name could not be put back either",
         ],
+        cause: None,
+    },
+    Fault {
+        title: ("El borrado se quedó a medias", "The deletion was left halfway"),
+        what: ("Se borró una parte, y luego Windows no dejó borrar un archivo. Casi siempre es un programa que lo tiene abierto.", "A part was deleted, and then Windows did not allow deleting a file. It is almost always a program that has it open."),
+        data: ("Están completos. Lo que se borró a medias es la copia que ibas a quitar.", "It is complete. What was half deleted is the copy you were going to remove."),
+        todo: ("Cierra los programas que puedan usar esa copia y vuelve a pulsar el mismo botón para quitar el resto.", "Close the programs that may be using that copy and press the same button again to remove the rest."),
+        marks: &["solo se borró una parte", "only a part was deleted"],
         cause: None,
     },
     Fault {
@@ -590,9 +598,9 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         title: ("Un programa creó otra carpeta en su lugar", "A program created another folder in its place"),
-        what: ("Pasó justo mientras PathShift cambiaba la carpeta por el enlace, y ahora hay dos con el mismo sitio.", "It happened just while PathShift was replacing the folder with the link, and now there are two for the same place."),
+        what: ("Pasó justo mientras PathShift trabajaba con la carpeta. Quiso apartar la nueva con otro nombre, pero algo la está usando.", "It happened just while PathShift was working on the folder. It tried to set the new one aside under another name, but something is using it."),
         data: ("Están completos, donde dice el mensaje. No se borró nada.", "It is complete, where the message says. Nothing was deleted."),
-        todo: ("Cierra ese programa, cámbiale el nombre a la carpeta nueva y pulsa «Revertir» en el aviso de arriba.", "Close that program, rename the new folder and press «Revert» in the notice at the top."),
+        todo: ("Cierra ese programa y pulsa «Revertir» en el aviso de arriba: la nueva se aparta sin borrarla y vuelven tus datos.", "Close that program and press «Revert» in the notice at the top: the new one is set aside without deleting it and your data comes back."),
         marks: &["un programa creó otra carpeta en", "a program created another folder at"],
         cause: None,
     },

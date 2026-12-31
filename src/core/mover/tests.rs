@@ -3,7 +3,7 @@
 use super::*;
 use crate::core::preflight::strip_verbatim;
 use crate::core::safe_fs::test_util::{precious_dir, TempDir};
-use crate::core::sys::links::USUAL;
+use crate::core::sys::{in_use::BLOCKS_RENAME, links::USUAL};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use walkdir::WalkDir;
@@ -83,6 +83,8 @@ fn op(f: &Fixture, same_volume: bool) -> Operation {
         registered: false,
         in_master: false,
         backup_mark: None,
+        spare_mark: None,
+        home: None,
     }
 }
 
@@ -251,7 +253,7 @@ fn a_failure_after_the_copy_is_not_a_cancellation() {
         Ok(())
     };
     let err = perform(o, &mut f.journal, &AtomicU64::new(0), &cancel, &fail).unwrap_err();
-    assert!(matches!(err, MoveError::Failed { rollback: Ok(()), .. }), "{err}");
+    assert!(matches!(err, MoveError::Failed { rollback: Ok(None), .. }), "{err}");
     assert_original_intact(&f, "tarde");
 }
 
@@ -417,7 +419,7 @@ fn crash_during_undo_after_removing_link_finishes_undo() {
     copier::copy_tree(&f.dst, &restore, &AtomicU64::new(0), &Cancel::default()).unwrap();
     safe_fs::remove_link(&f.src).unwrap();
     let mut o = f.journal.get(id).unwrap().clone();
-    o.stage = Stage::Undoing;
+    (o.stage, o.home) = (Stage::Undoing, files::id(&restore).ok());
     f.journal.put(&o).unwrap();
 
     rollback_incomplete(&mut f.journal, id).unwrap();
@@ -546,7 +548,7 @@ fn what_a_program_saves_while_copying_is_never_left_behind() {
     let save = |s: Stage| if s == Stage::Verifying { fs::write(&file, b"lo ultimo que guardo") } else { Ok(()) };
     let op = op(&f, false);
     let err = perform(op, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &save).unwrap_err();
-    assert!(matches!(&err, MoveError::Failed { rollback: Ok(()), error, .. } if error.contains("config.json")), "{err}");
+    assert!(matches!(&err, MoveError::Failed { rollback: Ok(None), error, .. } if error.contains("config.json")), "{err}");
     assert!(!safe_fs::is_link(&f.src).unwrap() && !present(&f.dst), "sigue en su sitio");
     assert_eq!(fs::read(f.src.join("config.json")).unwrap(), b"lo ultimo que guardo");
 
@@ -585,7 +587,7 @@ fn program_that_opens_the_folder_while_copying_is_named() {
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().into_owned();
         assert!(err.to_string().contains(&me), "{err}");
-        assert!(matches!(err, MoveError::Failed { rollback: Ok(()), .. }));
+        assert!(matches!(err, MoveError::Failed { rollback: Ok(None), .. }));
         assert_original_intact(&f, "en uso");
     }
 }
@@ -622,53 +624,6 @@ fn execute_end_to_end() {
     assert_linked(&f);
 }
 
-/// La carpeta ya se apartó y, antes de poner el enlace, un programa crea otra en su sitio.
-#[test]
-fn a_folder_created_in_the_way_never_costs_the_data() {
-    for same_volume in [false, true] {
-        let mut f = fixture();
-        let (o, src) = (op(&f, same_volume), f.src.clone());
-        let recreate = |s: Stage| {
-            if s == Stage::Linking {
-                fs::create_dir(&src)?;
-                fs::write(src.join("nuevo.txt"), b"de cero")?;
-            }
-            Ok(())
-        };
-        let err = perform(o, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &recreate).unwrap_err();
-        assert!(matches!(&err, MoveError::Failed { rollback: Err(why), .. } if why.contains("un programa creó otra carpeta")), "{err}");
-        let away = if same_volume { f.dst.clone() } else { with_suffix(&f.src, BACKUP_SUFFIX) };
-        assert_eq!(snapshot(&away), f.original, "los datos siguen enteros");
-        assert_eq!(snapshot(&f.dst), f.original);
-        assert_eq!(fs::read(f.src.join("nuevo.txt")).unwrap(), b"de cero");
-        // Quitada de en medio, se revierte como siempre.
-        fs::rename(&f.src, f.tmp.path().join("la nueva")).unwrap();
-        rollback_incomplete(&mut f.journal, 1).unwrap();
-        assert_original_intact(&f, "carpeta en medio");
-    }
-}
-
-#[test]
-fn a_backup_that_changed_after_moving_is_never_removed() {
-    let mut f = fixture();
-    let id = moved(&mut f, false);
-    let bak = with_suffix(&f.src, BACKUP_SUFFIX);
-    let mut o = f.journal.get(id).unwrap().clone();
-    assert_eq!(o.backup_mark.is_some(), !BLOCKS_RENAME);
-    o.backup_mark = Some(copier::mark(&bak).unwrap());
-    f.journal.put(&o).unwrap();
-    // Un programa que no se vio seguía guardando en la carpeta de antes.
-    fs::write(bak.join("tarde.txt"), b"solo esta aqui").unwrap();
-    let e = release_space(&mut f.journal, id, true).unwrap_err();
-    assert!(e.to_string().starts_with("Algo cambió en"), "{e}");
-    undo(&mut f.journal, id, &AtomicU64::new(0), &no_fault).unwrap();
-    assert!(discard_leftovers(&mut f.journal, id, true).is_err());
-    assert_eq!(fs::read(bak.join("tarde.txt")).unwrap(), b"solo esta aqui");
-    assert!(is_real_dir(&f.dst), "ni la otra copia");
-    fs::rename(bak.join("tarde.txt"), f.tmp.path().join("rescatado")).unwrap();
-    discard_leftovers(&mut f.journal, id, true).unwrap();
-    assert!(!present(&bak) && !present(&f.dst));
-}
-
 #[cfg(target_os = "linux")]
 mod linux;
+mod safety;

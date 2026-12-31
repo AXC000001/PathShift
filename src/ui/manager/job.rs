@@ -36,15 +36,19 @@ pub(super) struct Job {
 
 /// Hace lo mismo con cada uno; si uno falla se sigue con los demás.
 fn each(many: &[(Operation, PathBuf)], mut act: impl FnMut(&Operation, &Path) -> std::io::Result<()>, done: impl Fn(usize, String) -> String) -> std::io::Result<Done> {
-    let (mut ok, mut bytes, mut failed) = (0, 0, Vec::new());
+    let (mut ok, mut bytes, mut failed, mut halfway) = (0, 0, Vec::new(), false);
     for (op, target) in many {
         match act(op, target) {
             Ok(()) => (ok, bytes) = (ok + 1, bytes + op.bytes),
-            Err(e) => failed.push(format!("{}: {e}", op.source.display())),
+            Err(e) => {
+                halfway |= mover::was_halfway(&e);
+                failed.push(format!("{}: {e}", op.source.display()));
+            }
         }
     }
     if ok == 0 {
-        return Err(std::io::Error::other(failed.join(". ")));
+        let text = failed.join(". ");
+        return Err(if halfway { mover::halfway(text) } else { std::io::Error::other(text) });
     }
     let mut text = done(ok, human_bytes(bytes));
     if !failed.is_empty() {
@@ -85,10 +89,15 @@ pub(super) fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm
             }),
             _ => one_job(&mut j, action, &op, &target, &counter, permanent).map(|text| Done { text, partial: false }),
         };
-        let _ = tx.send(result.map_err(|e| e.to_string()));
+        let _ = tx.send(result.map_err(|e| failure(&e)));
         ctx.request_repaint();
     });
     Job { action: c.action, rx, copied, total, permanent, rate: RefCell::default() }
+}
+
+/// Por qué no se pudo, y que no se borró nada: solo si es verdad.
+fn failure(e: &std::io::Error) -> String {
+    if mover::was_halfway(e) { tr!("\u{E4F8} {e}.", "\u{E4F8} {e}.") } else { tr!("\u{E4F8} {e}. No se borró nada.", "\u{E4F8} {e}. Nothing was deleted.") }
 }
 
 /// Lo que se hace con un solo enlace; devuelve qué contar.
@@ -154,14 +163,15 @@ pub(super) fn poll_job(st: &mut ManagerState) {
         Ok(r) => r,
         Err(mpsc::TryRecvError::Empty) => return,
         Err(mpsc::TryRecvError::Disconnected) => {
-            Err(t("la operación se detuvo inesperadamente", "the operation stopped unexpectedly").to_owned())
+            // No se sabe hasta dónde llegó: no se promete nada.
+            Err(t("\u{E4F8} La operación se detuvo inesperadamente.", "\u{E4F8} The operation stopped unexpectedly.").to_owned())
         }
     };
     st.job = None;
     st.checked = false; // volver a revisar los enlaces
     st.message = Some(match result {
         Ok(done) => (if done.partial { yellow() } else { green() }, done.text),
-        Err(e) => (red(), tr!("\u{E4F8} {e}. No se borró nada.", "\u{E4F8} {e}. Nothing was deleted.")),
+        Err(e) => (red(), e),
     });
 }
 

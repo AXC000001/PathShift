@@ -13,6 +13,9 @@ use super::durable;
 use super::volume::VolumeId;
 use super::LinkKind;
 
+/// Qué carpeta es, se llame como se llame (`sys::files::id`).
+pub type FolderId = (u64, u64);
+
 /// Paso en curso de una operación. El orden importa: el rollback compara etapas.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -89,10 +92,16 @@ pub struct Operation {
     /// Se guardó dentro de una carpeta maestra: la que contiene a `dest`.
     #[serde(default)]
     pub in_master: bool,
-    /// Cómo quedó el respaldo (`copier::mark`), para no quitarlo si un programa siguió guardando ahí. En Windows no hace
-    /// falta: no deja apartar una carpeta en uso.
+    /// Cómo quedó el respaldo (`copier::mark`), para no quitarlo si un programa siguió guardando ahí.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_mark: Option<u64>,
+    /// Lo mismo de la copia que sobra en el destino tras deshacer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare_mark: Option<u64>,
+    /// Qué carpeta tiene que acabar en el origen si se revierte o se deshace, para no confundirla con otra que cree un
+    /// programa en su sitio. Al deshacer se apunta cuando la copia ya es buena: mientras no esté, no lo es.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<FolderId>,
 }
 
 impl Operation {
@@ -191,6 +200,8 @@ mod tests {
             registered: false,
             in_master: false,
             backup_mark: None,
+            spare_mark: None,
+            home: None,
         }
     }
 

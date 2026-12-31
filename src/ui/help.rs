@@ -345,6 +345,8 @@ mod tests {
         "Cierra la aplicación que usa", "Cierra las aplicaciones que usan",
         // Lo que se pidió, no un fallo.
         "Cancelada. No se movió nada.", "cancelada",
+        // Se añade a cómo acabó: nada falló por eso.
+        "Mientras tanto un programa creó una carpeta nueva",
         // El informe que se copia, no un fallo.
         "PathShift {VERSION}", "sí",
         // Lo que lee Linux sobre por qué no puede suspender la PC.
@@ -465,6 +467,7 @@ mod tests {
         assert_eq!(title("Falló el paso «copiar»: no se pudo copiar a.bin: Espacio (os error 112). Se revirtió todo: tus datos están como al principio."), Some("Falta espacio en el disco"));
         assert_eq!(title("Falló el paso «apartar original»: Acceso denegado. (os error 5). Se revirtió todo"), Some("Windows negó el permiso"));
         assert_eq!(title("Falló el paso «mover»: (os error 5). La reversión automática no pudo terminar (x)."), Some("Hay una operación a medias"));
+        assert_eq!(title("solo se borró una parte: queda C:\\x con 2 archivos (3 B). Falló por esto: Acceso denegado. (os error 5)"), Some("El borrado se quedó a medias"));
         assert_eq!(title("algo (os error 1234)"), Some("Otro error de Windows"));
         assert_eq!(title("Todo listo"), None);
     }

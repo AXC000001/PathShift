@@ -33,7 +33,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `pieces`), `manager/` (`list`, `rows`, `totals`, `confirm`, `job`) y `move_link/` (`page`, `check`, `now`, `plan`,
   `run`, `notes`), `motion/` (`clock`, `follow`, `press`, `page`, `floating`, `swap`, `lines`, `wheel`, `drawn`, `whole`),
   `settings/` (un archivo por sección), `dock/` (`menu`, `card`, `room`, `attention`) y, en el motor, `core/preflight/`
-  (`source`, `target`, `places`, `paths`) y `core/mover/` (`undo`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
+  (`source`, `target`, `places`, `paths`) y `core/mover/` (`undo`, `release`, `aside`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
   Las pruebas, en su `tests.rs`.
 - **Lo que depende del sistema va en `sys`** y en ningún otro sitio: `core/sys/windows/` (rutas, discos, archivos, enlaces,
   procesos, escritorio…), `ui/sys/windows/` (ventana, ventanita, bandeja, barra de tareas) y `core/safe_fs/windows.rs` (cómo
@@ -73,7 +73,7 @@ cada paso, para poder retomar o revertir si la app se cae.
 | 1 Copiar | origen -> `destino.pathshift-partial` | borrar copia parcial |
 | 2 Verificar copia | nº de archivos + bytes, y que el original no haya cambiado | borrar copia |
 | 3 Renombrar copia | `...-partial` -> destino | borrar copia |
-| 4 Apartar original | origen -> `origen.pathshift-bak` (rename atómico) | borrar copia; original intacto |
+| 4 Apartar original | origen -> `origen.pathshift-bak` (rename atómico) y mirar otra vez si cambió | devolver el original y borrar copia |
 | 5 Crear enlace | en ruta de origen -> destino | renombrar `.bak` de vuelta |
 | 6 Verificar enlace | es reparse point, apunta a destino, se puede leer | `remove_link` + restaurar `.bak` |
 | 7 Commit | estado = Enlazado | - |
@@ -112,7 +112,13 @@ usuario confirme.
 - Al recorrer una carpeta, la raíz va con `preflight::verbatim` (`\\?\`): sin eso Windows quita el punto o espacio final
   de los nombres («a.» abriría «a»). Al enseñar la ruta, `strip_verbatim`.
 - Tras copiar (al mover y al deshacer) `copier::Seen::changed` mira si un programa guardó algo mientras tanto: si sí, se
-  revierte. Antes quedaba activa la versión vieja y la nueva solo en el respaldo.
+  revierte. Antes quedaba activa la versión vieja y la nueva solo en el respaldo. Al mover se mira otra vez con el original
+  ya apartado (`mover::check_aside`), y cómo quedó se guarda en `Operation.backup_mark` (`spare_mark`, lo que sobra tras
+  deshacer): si después cambió, no se quita (`mover/release.rs`).
+- Si un programa crea su carpeta donde va el original o el enlace, NO es la de verdad: se sabe por el número que le da el disco
+  (`Operation.home`, `files::id`). Al revertir se aparta como `*.pathshift-new` y se dice dónde quedó. «Deshacer» solo se da
+  por terminado tras un apagón si la carpeta del origen es la apuntada; si no, se vuelve al enlace.
+- Un borrado que falla a medias lo dice (`mover::was_halfway`): «No se borró nada» solo se añade cuando es verdad.
 - Para buscar lo abierto, `busy::walk` (cada carpeta DESPUÉS de lo de dentro): mientras se recorre la tenemos abierta
   nosotros, y con 24 subcarpetas tapaba al programa de verdad.
 - La Papelera no admite nombres acabados en punto o espacio: se dice antes de intentarlo (`safe_fs`).

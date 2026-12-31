@@ -5,18 +5,24 @@
 //! - Cada paso se apunta en el journal ANTES de hacerlo.
 //! - Si un paso falla, se revierte todo lo anterior.
 //! - La copia solo se borra cuando el original está de vuelta en su sitio.
-//! - Linux deja apartar una carpeta con algo abierto dentro. Por eso ahí se mira también justo antes y justo después
-//!   (`check_aside`), y el respaldo no se quita si alguien siguió guardando en él (`check_backup`).
+//! - Lo que un programa guarde a última hora no se pierde: se vuelve a mirar con el original ya apartado (`check_aside`), y
+//!   ningún respaldo se quita si cambió después (`release`).
+//! - Una carpeta que un programa cree en medio no se confunde con la de verdad (`is_home`): se aparta, sin borrarla (`aside`).
 
+mod aside;
+mod release;
 mod undo;
 
-pub use undo::{discard_leftovers, undo};
+pub use aside::{kept_at, set_aside};
+pub(crate) use aside::free_name;
+pub use release::{discard_leftovers, halfway, release_space, was_halfway};
+pub use undo::undo;
 
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,7 +31,7 @@ use super::durable::{self, FRESH, SHORT};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, path_key, same_path, with_suffix, Level, BACKUP_SUFFIX};
 use super::safe_fs::{self, OLD_SUFFIX, STAGING_SUFFIX};
-use super::sys::{disks, files, in_use::BLOCKS_RENAME, links};
+use super::sys::{disks, files, links};
 use super::i18n::t;
 use super::{busy, copier::{self, Cancel}, count, human_bytes, scan, volume, LinkKind};
 use crate::tr;
@@ -44,11 +50,12 @@ pub enum MoveError {
     Blocked(Vec<String>),
     /// No se pudo escribir el journal al empezar: no se hizo nada.
     Journal(io::Error),
-    /// Falló un paso. `rollback` dice si se pudo dejar todo como estaba.
+    /// Falló un paso. `rollback` dice si se pudo dejar todo como estaba y, si un programa creó otra carpeta en su sitio,
+    /// dónde quedó.
     Failed {
         stage: Stage,
         error: String,
-        rollback: Result<(), String>,
+        rollback: Result<Option<PathBuf>, String>,
     },
     /// Se pidió cancelar la copia, y todo volvió a su sitio.
     Cancelled,
@@ -72,12 +79,15 @@ impl fmt::Display for MoveError {
             MoveError::Failed {
                 stage,
                 error,
-                rollback: Ok(()),
-            } => f.write_str(&tr!(
-                "Falló el paso «{}»: {error}. Se revirtió todo: tus datos están como al principio.",
-                "Step «{}» failed: {error}. Everything was rolled back: your data is as it was.",
-                stage.label()
-            )),
+                rollback: Ok(new),
+            } => {
+                f.write_str(&tr!(
+                    "Falló el paso «{}»: {error}. Se revirtió todo: tus datos están como al principio.",
+                    "Step «{}» failed: {error}. Everything was rolled back: your data is as it was.",
+                    stage.label()
+                ))?;
+                new.as_ref().map_or(Ok(()), |new| write!(f, " {}", kept_at(new)))
+            }
             MoveError::Failed {
                 stage,
                 error,
@@ -129,6 +139,8 @@ pub fn execute(
         registered: false,
         in_master: false,
         backup_mark: None,
+        spare_mark: None,
+        home: None,
         source: spec.source,
         dest: spec.dest,
     };
@@ -180,6 +192,8 @@ pub fn register(journal: &mut Journal, link: &Path, target: &Path, kind: LinkKin
         registered: true,
         in_master: false,
         backup_mark: None,
+        spare_mark: None,
+        home: None,
     };
     journal.put(&op)?;
     Ok(op.id)
@@ -221,8 +235,9 @@ pub(crate) fn get_op(journal: &Journal, id: u64) -> io::Result<Operation> {
 }
 
 /// Deja en un estado coherente una operación que quedó a medias
-/// (p. ej. la app se cerró en medio de mover o de deshacer).
-pub fn rollback_incomplete(journal: &mut Journal, id: u64) -> io::Result<()> {
+/// (p. ej. la app se cerró en medio de mover o de deshacer). Si un programa creó otra
+/// carpeta en su sitio, devuelve dónde quedó.
+pub fn rollback_incomplete(journal: &mut Journal, id: u64) -> io::Result<Option<PathBuf>> {
     let mut op = get_op(journal, id)?;
     if op.stage == Stage::Undoing {
         return undo::recover_undo(&mut op, journal);
@@ -244,7 +259,7 @@ pub fn check_link(op: &Operation) -> io::Result<()> {
 }
 
 /// ¿Quedan respaldos de esta operación ocupando espacio?
-pub fn leftovers(op: &Operation) -> Vec<std::path::PathBuf> {
+pub fn leftovers(op: &Operation) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let bak = with_suffix(&op.source, BACKUP_SUFFIX);
     if is_real_dir(&bak) {
@@ -275,40 +290,6 @@ pub fn superseded(ops: &[Operation]) -> HashSet<u64> {
     old
 }
 
-/// «Liberar espacio»: manda a la Papelera el original apartado (`.bak`).
-/// Solo si la operación está completa y el enlace funciona.
-/// Con `permanent` (modo experto) se borra para siempre en vez de a la Papelera.
-pub fn release_space(journal: &mut Journal, id: u64, permanent: bool) -> io::Result<()> {
-    let mut op = get_op(journal, id)?;
-    if op.stage != Stage::Done || op.same_volume || op.registered {
-        return Err(io::Error::other(t("esta operación no tiene respaldo que liberar", "this operation has no backup to free")));
-    }
-    check_link(&op)?;
-    let bak = with_suffix(&op.source, BACKUP_SUFFIX);
-    if !is_real_dir(&bak) {
-        return Err(io::Error::other(tr!("no se encontró {}", "{} was not found", bak.display())));
-    }
-    check_backup(&op, &bak)?;
-    // Antes de quitar la otra copia, que esta esté en el disco y no solo en la memoria.
-    durable::flush_tree(&op.dest)?;
-    safe_fs::dispose_owned(&bak, permanent).map_err(io::Error::other)?;
-    op.space_released = true;
-    journal.put(&op)
-}
-
-/// Lo que un programa guardó en el respaldo después de mover no está en ningún otro sitio: así no se quita.
-fn check_backup(op: &Operation, bak: &Path) -> io::Result<()> {
-    busy::must_be_free(bak)?;
-    match op.backup_mark {
-        Some(mark) if copier::mark(bak)? != mark => Err(io::Error::other(tr!(
-            "Algo cambió en {} después de mover: puede que un programa siga guardando ahí",
-            "Something changed in {} after moving: a program may still be saving there",
-            bak.display()
-        ))),
-        _ => Ok(()),
-    }
-}
-
 fn perform(
     mut op: Operation,
     journal: &mut Journal,
@@ -316,6 +297,7 @@ fn perform(
     cancel: &Cancel,
     fault: Fault,
 ) -> Result<Operation, MoveError> {
+    op.home = files::id(&op.source).ok();
     journal.put(&op).map_err(MoveError::Journal)?;
     match run_steps(&mut op, journal, copied_bytes, cancel, fault) {
         Ok(()) => {
@@ -456,14 +438,13 @@ fn copy_and_set_aside(op: &mut Operation, journal: &mut Journal, copied_bytes: &
     enter(op, journal, fault, Stage::SettingAside)?;
     busy::must_be_free(&src).map_err(at(Stage::SettingAside))?;
     durable::rename(&src, &bak, SHORT).map_err(at(Stage::SettingAside))?;
-    if !BLOCKS_RENAME {
-        op.backup_mark = Some(check_aside(&seen, &src, &bak).map_err(at(Stage::SettingAside))?);
-    }
+    op.backup_mark = Some(check_aside(&seen, &src, &bak).map_err(at(Stage::SettingAside))?);
     Ok(())
 }
 
-/// Con el original ya apartado nadie más puede abrirlo: si algo lo tenía abierto, o guardó algo en el último momento, se
-/// ve ahora. En ese orden, para que no se escape lo que se cierre entre medias. Devuelve la marca del respaldo.
+/// Con el original ya apartado nadie más puede abrirlo: si algo lo tenía abierto (en Linux), o guardó algo después de
+/// comprobar la copia, se ve ahora. En ese orden, para que no se escape lo que se cierre entre medias. Devuelve la marca
+/// del respaldo.
 fn check_aside(seen: &copier::Seen, src: &Path, bak: &Path) -> io::Result<u64> {
     busy::must_be_free(bak)?;
     let mark = copier::mark(bak)?;
@@ -506,11 +487,16 @@ pub(crate) fn verify_link(link: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// ¿Es `path` la carpeta que tiene que acabar en el origen? Si no se llegó a apuntar cuál es, no.
+fn is_home(op: &Operation, path: &Path) -> bool {
+    op.home.is_some_and(|home| files::id(path).is_ok_and(|id| id == home))
+}
+
 /// Deja el disco como estaba antes de la operación y lo apunta en el journal.
-fn rollback(op: &mut Operation, journal: &mut Journal) -> io::Result<()> {
+fn rollback(op: &mut Operation, journal: &mut Journal) -> io::Result<Option<PathBuf>> {
     let result = undo_on_disk(op);
     match &result {
-        Ok(()) => op.stage = Stage::RolledBack,
+        Ok(_) => op.stage = Stage::RolledBack,
         Err(e) => {
             op.stage = Stage::RollbackFailed;
             let before = op.error.take().unwrap_or_default();
@@ -522,8 +508,9 @@ fn rollback(op: &mut Operation, journal: &mut Journal) -> io::Result<()> {
 }
 
 /// Revierte mirando el estado real del disco, así funciona aunque la app se
-/// haya caído en medio de cualquier paso. Nunca borra datos originales.
-fn undo_on_disk(op: &Operation) -> io::Result<()> {
+/// haya caído en medio de cualquier paso. Nunca borra datos originales. Devuelve lo que
+/// hubo que apartar.
+fn undo_on_disk(op: &Operation) -> io::Result<Option<PathBuf>> {
     let (src, dst) = (&op.source, &op.dest);
 
     // 1. Quitar el enlace del origen, solo si es el nuestro.
@@ -541,13 +528,8 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
 
     // Con el original apartado, un programa pudo crear otra carpeta en su sitio: ni es el original ni se puede pisar.
     let away = if op.same_volume { dst.clone() } else { with_suffix(src, BACKUP_SUFFIX) };
-    if op.stage >= Stage::SettingAside && present(src) && present(&away) {
-        return Err(io::Error::other(tr!(
-            "un programa creó otra carpeta en {}, y tus datos están en {}; no se borra nada", "a program created another folder at {}, and your data is at {}; nothing is deleted",
-            src.display(),
-            away.display()
-        )));
-    }
+    let in_the_way = op.stage >= Stage::Moving && present(src) && present(&away) && !is_home(op, src);
+    let new = if in_the_way { Some(aside::clear_the_way(src, &away)?) } else { None };
 
     // 2. Devolver el original a su sitio.
     if op.same_volume {
@@ -584,7 +566,7 @@ fn undo_on_disk(op: &Operation) -> io::Result<()> {
     for dir in &op.created_dirs {
         let _ = safe_fs::remove_empty_dir(dir);
     }
-    Ok(())
+    Ok(new)
 }
 
 pub(crate) fn present(p: &Path) -> bool {

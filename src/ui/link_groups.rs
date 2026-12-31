@@ -73,6 +73,8 @@ mod tests {
             registered: false,
             in_master,
             backup_mark: None,
+            spare_mark: None,
+            home: None,
         }
     }
 

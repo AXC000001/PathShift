@@ -157,7 +157,8 @@ pub fn mark(root: &Path) -> io::Result<u64> {
     for entry in WalkDir::new(&root).follow_links(false).min_depth(1) {
         let entry = entry.map_err(io::Error::from)?;
         let rel = entry.path().strip_prefix(&root).map_err(io::Error::other)?;
-        let meta = entry.metadata().map_err(io::Error::from)?;
+        // Al archivo, no a la lista de la carpeta: en Windows puede ir atrasada, y la marca cambiaría sola.
+        let meta = fs::symlink_metadata(entry.path())?;
         let mut hash = add(0xcbf2_9ce4_8422_2325, rel.as_os_str().as_encoded_bytes());
         // De una carpeta solo importa que esté: lo de dentro se mira aparte.
         if !meta.is_dir() {
@@ -207,7 +208,6 @@ pub fn copy_tree(src: &Path, dst: &Path, copied_bytes: &AtomicU64, cancel: &Canc
 }
 
 /// Cuenta lo que hay en `root` sin seguir enlaces.
-#[cfg(test)]
 pub fn tally(root: &Path) -> io::Result<Tally> {
     count_in(root, &Cancel::default(), |_| Ok(()))
 }

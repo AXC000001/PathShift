@@ -35,6 +35,8 @@ fn op(id: u64, source: &str, bytes: u64) -> Operation {
         registered: false,
         in_master: false,
         backup_mark: None,
+        spare_mark: None,
+        home: None,
     }
 }
 

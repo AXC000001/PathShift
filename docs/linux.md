@@ -72,7 +72,8 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
   memoria en disco. Se mira entero dos veces. Con algo abierto se bloquea y se dice quién, pero PathShift no cierra
   programas en Linux.
 - **Apartar:** Linux deja, aunque esté en uso. Se mira justo antes y justo después; si algo cambió, se revierte. Lo mismo al deshacer.
-- **Respaldo:** al apartarlo se apunta cómo quedó (`Operation.backup_mark`). Si después cambió, «Liberar» se niega.
+- **Respaldo:** al apartarlo se apunta cómo quedó (`Operation.backup_mark`), y también lo que sobra tras deshacer
+  (`spare_mark`). Si después cambió, no se quita. Igual en Windows.
 - **Parecía el mismo disco y no lo era** (`EXDEV`): se copia, si cabe.
 - **Otro disco conectado dentro:** ni se copia ni se borra nada (`place::drive_inside`).
 - **Papelera:** la del usuario si es su mismo disco y, si no, la del disco (`.Trash-1000`). Nunca copia ni borra: si no puede, el
