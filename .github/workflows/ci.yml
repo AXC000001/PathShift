@@ -63,6 +63,10 @@ jobs:
           sudo udevadm settle
           # Con otra casa, para no usar la Papelera de verdad.
           XDG_DATA_HOME=/tmp/pathshift-casa cargo test --locked core::mover::tests::linux -- --include-ignored --nocapture 2>&1 | tee salida.txt
+          # Con otro nombre no correría ninguna y saldría en verde.
+          pasaron=$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' salida.txt)
+          echo "::notice title=Otros discos::$pasaron pruebas"
+          [ "${pasaron:-0}" -ge 4 ]
 
       # Lo que falló, en la portada: sin esto hay que buscarlo en el registro entero.
       - name: Qué falló
