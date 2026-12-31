@@ -19,8 +19,8 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   visible va en pareja `t("es", "en")` / `tr!("es {x}", "en {x}")`
   (`core/i18n.rs`); el idioma sigue al de Windows o al elegido en Configuración.
   Los tests corren en español (por defecto): no cambiar el idioma global en tests.
-- GitHub Actions: `ci.yml` (clippy -D warnings + tests en windows-latest, en push
-  a main y en PRs) y `release.yml` (al publicar un Release adjunta pathshift.exe).
+- GitHub Actions: `ci.yml` (clippy -D warnings + tests en Windows y Linux, en push
+  a main o linux y en PRs; Linux aún no bloquea: `ready` en la matriz) y `release.yml` (al publicar un Release adjunta pathshift.exe).
 - El código NO está formateado con rustfmt: no correr `cargo fmt` (diff enorme).
 
 ## Dónde está cada cosa

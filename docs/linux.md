@@ -12,7 +12,7 @@ Cada una termina con clippy y pruebas sin avisos, y se enseña antes de seguir. 
 | Etapa | Qué | Estado |
 |---|---|---|
 | 1. Separar | Lo de Windows, en `core/sys`, `core/safe_fs/` y `ui/sys`; los errores, por causa; `windows-sys` y `junction`, solo en Windows | Hecha |
-| 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas | Pendiente |
+| 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`). Linux avisa sin bloquear hasta terminar la 4 | Hecha |
 | 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Pendiente |
 | 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Pendiente |
 | 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Pendiente |
