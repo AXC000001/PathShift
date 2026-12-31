@@ -2,6 +2,8 @@
 
 use std::io;
 
+pub const OFFERED: bool = false;
+
 pub fn is_on() -> bool {
     false
 }

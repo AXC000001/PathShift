@@ -12,6 +12,9 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::core::i18n::t;
 
+/// Se puede encender en Configuración.
+pub const OFFERED: bool = true;
+
 /// Única clave que se crea o se quita (con sus subclaves).
 const KEY: &str = r"Software\Classes\Directory\shell\PathShift";
 const COMMAND: &str = r"Software\Classes\Directory\shell\PathShift\command";

@@ -6,6 +6,7 @@ use crate::tr;
 use crate::core::{count, human_bytes, preflight};
 use crate::core::i18n::t;
 use crate::core::journal::{Operation, Stage};
+use crate::core::volume::drive_name;
 use crate::ui::{motion, theme};
 use crate::ui::link_groups::Kind;
 use super::{folder_name, ManagerState, small, toggle};
@@ -85,7 +86,7 @@ fn totals_row(ui: &mut egui::Ui, st: &mut ManagerState, totals: &[Moved], free: 
             for m in totals {
                 let mut rest = tr!(
                     "sacados de {} en {}", "moved off {} in {}",
-                    m.drive,
+                    drive_name(&m.drive),
                     count(m.folders, t("carpeta", "folder"), t("carpetas", "folders"))
                 );
                 if m.pending > 0 && !button {

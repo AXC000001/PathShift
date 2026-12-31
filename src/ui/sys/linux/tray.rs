@@ -4,6 +4,8 @@ use std::convert::Infallible;
 
 use eframe::egui;
 
+pub const OFFERED: bool = false;
+
 /// No se puede crear.
 pub struct Tray(Infallible);
 

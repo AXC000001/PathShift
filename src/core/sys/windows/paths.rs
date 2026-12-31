@@ -15,6 +15,11 @@ pub fn drive_label(p: &Path) -> String {
     }
 }
 
+/// Como se le enseña al usuario el disco que `drive_label` llama así.
+pub fn drive_name(label: &str) -> String {
+    label.to_owned()
+}
+
 /// `D:\algo\más` -> `D:\`.
 pub fn drive_root(p: &Path) -> Option<PathBuf> {
     match p.components().next()? {
@@ -45,6 +50,11 @@ pub fn full_path(p: &Path) -> Option<PathBuf> {
         return None;
     }
     std::path::absolute(p).ok()
+}
+
+/// Lo que en una ruta escrita o pegada se dice de otra forma. En Windows, nada.
+pub fn spelled_out(_text: &str) -> Option<String> {
+    None
 }
 
 /// Componentes en minúsculas: Windows no distingue mayúsculas en rutas.

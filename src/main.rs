@@ -7,8 +7,6 @@ mod ui;
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
-
 use crate::core::{alert, i18n};
 use crate::core::instance::{self, Instance};
 use crate::core::settings::Settings;
@@ -37,7 +35,7 @@ fn main() -> eframe::Result {
         first => first,
     };
 
-    let mut viewport = egui::ViewportBuilder::default()
+    let mut viewport = window::builder()
         .with_title("PathShift")
         .with_inner_size([1000.0, 680.0])
         .with_min_inner_size([760.0, 480.0]);

@@ -8,6 +8,10 @@ use crate::core::LinkKind;
 
 /// El de carpeta que se usa si no se elige otro.
 pub const USUAL: LinkKind = LinkKind::Symlink;
+/// Los que se ofrecen: para carpetas no hay otro.
+pub const KINDS: &[LinkKind] = &[LinkKind::Symlink];
+/// Cualquiera puede crear uno donde pueda escribir.
+pub const ASKS_PERMISSION: bool = false;
 
 pub fn symlink_dir(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)

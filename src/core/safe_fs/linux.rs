@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use rustix::process::geteuid;
 
 use crate::core::cause::Cause;
+use crate::core::i18n::BIN;
 use crate::core::sys::files::rename_new;
 use crate::core::sys::paths::{drive_root, real, same_disk};
 use crate::core::sys::places::trash;
@@ -27,7 +28,7 @@ pub(super) fn refused_by_recycle_bin(_root: &Path) -> Option<PathBuf> {
 pub(super) fn recycle(path: &Path) -> io::Result<()> {
     let path = real(path);
     throw(&path, trash().as_deref(), drive_root(&path).as_deref())
-        .map_err(|e| io::Error::other(tr!("la Papelera rechazó la carpeta: {e}", "the Recycle Bin refused the folder: {e}")))
+        .map_err(|e| io::Error::other(tr!("la Papelera rechazó la carpeta: {e}", "the {BIN} refused the folder: {e}")))
 }
 
 /// `home`: la Papelera del usuario. `top`: dónde está conectado el disco de `path`, para usar la de ese disco.

@@ -42,9 +42,15 @@ pub fn red() -> Color32 {
     theme::colors().error
 }
 
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
+use crate::tr;
 
 /// Texto de «Abrir en el Explorador» (compartido por las tarjetas de Gestionar).
-pub(crate) fn explorer_hint() -> &'static str {
-    t("Abre el Explorador con esta carpeta seleccionada.", "Opens File Explorer with this folder selected.")
+pub(crate) fn explorer_hint() -> String {
+    tr!("Abre {} con esta carpeta seleccionada.", "Opens {} with this folder selected.", explorer())
+}
+
+/// Cómo se llama donde el usuario ve sus carpetas.
+pub(crate) fn explorer() -> &'static str {
+    os!(t("el Explorador", "File Explorer"), t("el gestor de archivos", "the file manager"))
 }

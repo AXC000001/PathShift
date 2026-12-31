@@ -17,6 +17,22 @@ pub fn id(cc: &eframe::CreationContext<'_>) -> Option<isize> {
     }
 }
 
+/// Cómo pide PathShift su ventana. La barra de Windows se quita después: hace falta para la sombra y las animaciones.
+pub fn builder() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+}
+
+/// Se pueden soltar carpetas en ella desde otro programa.
+pub fn takes_drops() -> bool {
+    true
+}
+
+/// La ventana, delante y sin minimizar.
+pub fn come_front(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
 /// ¿Sigue conectado el monitor donde estaba la barra de título? Si no, la ventana
 /// se abriría donde no se ve.
 pub fn on_a_monitor(place: &WindowPlace) -> bool {

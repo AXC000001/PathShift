@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::tr;
 use crate::core::{busy, detector, human_bytes, LinkKind, safe_fs};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t, SYSTEM};
 use crate::core::place::{Drive, Plug};
 use crate::core::sys::disks::free_space;
 use crate::core::sys::links::USUAL;
@@ -13,14 +13,20 @@ use crate::core::sys::paths::{drive_label, strip_verbatim};
 use super::{Plan, Scan, SpaceForecast};
 use super::paths::{free_dest, with_suffix};
 
+/// Los discos que admiten todo lo que hace falta.
+fn good_format() -> &'static str {
+    os!("NTFS", t("de Linux (ext4, btrfs…)", "a Linux one (ext4, btrfs…)"))
+}
+
 /// Lo que el disco de origen o el de destino (`None`: es el mismo) no admiten.
 pub(super) fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Drive>, kind: LinkKind) {
     if let Some(d) = from.filter(|d| !d.links) {
         plan.block(tr!(
-            "En {} no se pueden crear enlaces: su formato es {}. Hace falta que ese disco sea NTFS.",
-            "Links cannot be created on {}: its format is {}. That drive has to be NTFS.",
+            "En {} no se pueden crear enlaces: su formato es {}. Hace falta que ese disco sea {}.",
+            "Links cannot be created on {}: its format is {}. That drive has to be {}.",
             d.name,
-            d.system
+            d.system,
+            good_format()
         ));
     }
     let Some(to) = to else { return };
@@ -50,10 +56,11 @@ pub(super) fn check_drives(plan: &mut Plan, from: Option<&Drive>, to: Option<&Dr
     // De una unidad de red no se sabe bien qué guarda por debajo.
     if !to.links && to.plug != Plug::Network {
         plan.warn(tr!(
-            "{} tiene formato {}, no NTFS. No guarda los permisos de los archivos, y algunos programas pueden notarlo.",
-            "{} is formatted as {}, not NTFS. It does not keep file permissions, and some programs may notice.",
+            "{} tiene formato {}, no {}. No guarda los permisos de los archivos, y algunos programas pueden notarlo.",
+            "{} is formatted as {}, not {}. It does not keep file permissions, and some programs may notice.",
             to.name,
-            to.system
+            to.system,
+            good_format()
         ));
     }
 }
@@ -73,10 +80,11 @@ pub(super) fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, batte
         }
         if !d.links && scan.links > 0 && d.plug != Plug::Network {
             plan.block(tr!(
-                "Dentro hay enlaces y {} no puede guardarlos: su formato es {}. Elige un disco NTFS.",
-                "There are links inside and {} cannot store them: its format is {}. Choose an NTFS drive.",
+                "Dentro hay enlaces y {} no puede guardarlos: su formato es {}. {}",
+                "There are links inside and {} cannot store them: its format is {}. {}",
                 d.name,
-                d.system
+                d.system,
+                os!(t("Elige un disco NTFS.", "Choose an NTFS drive."), t("Elige un disco de Linux (ext4, btrfs…).", "Choose a Linux drive (ext4, btrfs…)."))
             ));
         }
     }
@@ -95,8 +103,8 @@ pub(super) fn check_copy(plan: &mut Plan, scan: &Scan, to: Option<&Drive>, batte
     }
     if scan.online > 0 {
         plan.warn(tr!(
-            "Hay archivos que solo están en la nube: {}. Para copiarlos, Windows tiene que descargarlos antes. Hace falta internet y puede tardar.",
-            "Some files are only in the cloud: {}. To copy them, Windows has to download them first. It needs internet and may take a while.",
+            "Hay archivos que solo están en la nube: {}. Para copiarlos, {SYSTEM} tiene que descargarlos antes. Hace falta internet y puede tardar.",
+            "Some files are only in the cloud: {}. To copy them, {SYSTEM} has to download them first. It needs internet and may take a while.",
             scan.online
         ));
     }
@@ -162,9 +170,12 @@ pub(super) fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<
     }
     if !busy::may_create_in(anchor) {
         plan.deny(tr!(
-            "Windows no te deja guardar en {}. Elige otro lugar o abre PathShift como administrador.",
-            "Windows does not let you save in {}. Choose another place or open PathShift as administrator.",
-            anchor.display()
+            "{SYSTEM} no te deja guardar en {}. {}", "{SYSTEM} does not let you save in {}. {}",
+            anchor.display(),
+            os!(
+                t("Elige otro lugar o abre PathShift como administrador.", "Choose another place or open PathShift as administrator."),
+                t("Elige otro lugar.", "Choose another place."),
+            )
         ));
         return None;
     }
@@ -174,8 +185,9 @@ pub(super) fn check_dest(plan: &mut Plan, source: &Path, dest: &Path) -> Option<
 
 pub(super) fn check_kind(plan: &mut Plan, kind: LinkKind) {
     match kind {
-        LinkKind::Hardlink => plan.block(t(
-            "Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.", "Hardlink only works for single files. For folders use Symlink or Junction.",
+        LinkKind::Hardlink => plan.block(os!(
+            t("Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink o Junction.", "Hardlink only works for single files. For folders use Symlink or Junction."),
+            t("Hardlink solo sirve para archivos sueltos. Para carpetas usa Symlink.", "Hardlink only works for single files. For folders use Symlink."),
         )),
         LinkKind::Symlink if !detector::can_create_symlinks() => plan.deny(t(
             "Sin permiso para crear symlinks. Usa Junction, que no lo necesita, activa el Modo de desarrollador o abre PathShift como administrador.",

@@ -6,6 +6,7 @@ use crate::tr;
 use crate::core::i18n::t;
 use crate::core::preflight::Level;
 use crate::core::settings::Settings;
+use crate::core::volume::drive_name;
 use crate::ui::guide::{self, Now};
 use crate::ui::move_visual::name_of;
 use super::{MoveState, Phase};
@@ -102,7 +103,7 @@ pub(super) fn now(st: &MoveState, inputs: &Inputs, journal: bool, cfg: &Settings
             }
             let detail = match &plan.space {
                 _ if plan.spec.as_ref().is_some_and(|s| s.same_volume) => t("Mismo disco: al instante", "Same drive: instant").to_owned(),
-                Some(s) => tr!("Cabe en {} y se puede deshacer", "It fits on {} and can be undone", s.dest_drive),
+                Some(s) => tr!("Cabe en {} y se puede deshacer", "It fits on {} and can be undone", drive_name(&s.dest_drive)),
                 None => t("Se puede deshacer", "It can be undone").to_owned(),
             };
             Now {

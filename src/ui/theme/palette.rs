@@ -180,7 +180,7 @@ fn wanted(choice: ColorMode) -> usize {
         ColorMode::Retro => 2,
         ColorMode::Dark => 3,
         ColorMode::Light => 4,
-        ColorMode::Windows if detector::windows_is_light() => 4,
+        ColorMode::Windows if detector::is_light() => 4,
         ColorMode::Windows => 3,
     }
 }

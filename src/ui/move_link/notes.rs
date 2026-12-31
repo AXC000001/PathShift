@@ -7,7 +7,7 @@ use egui_phosphor::regular as icon;
 
 use crate::tr;
 use crate::core::human_bytes;
-use crate::core::i18n::t;
+use crate::core::i18n::{t, BIN};
 use crate::core::journal::Operation;
 use crate::core::preflight::{BACKUP_SUFFIX, with_suffix};
 use crate::ui::{green, guide, help, motion, red, theme, yellow};
@@ -91,11 +91,11 @@ pub(super) fn moved_notes(op: &Operation, not_released: Option<String>, permanen
 
 fn released_note(permanent: bool) -> Note {
     let detail = if permanent {
-        t("El original se borró. La única copia es la del destino.", "The original was deleted. The only copy is at the destination.")
+        t("El original se borró. La única copia es la del destino.", "The original was deleted. The only copy is at the destination.").to_owned()
     } else {
-        t(
+        tr!(
             "El original está en la Papelera. El espacio se recupera al vaciarla.",
-            "The original is in the Recycle Bin. You get the space back once you empty it.",
+            "The original is in the {BIN}. You get the space back once you empty it.",
         )
     };
     Note::new(Tone::Care, t("Sin respaldo", "No backup"), detail)

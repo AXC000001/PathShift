@@ -49,6 +49,8 @@ windows-sys = { version = "0.61", features = [
 # Lo mismo para `sys/linux`: preguntarle a Linux sin escribir código inseguro.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+# Preguntarle al escritorio. Ya la trae «Examinar» (rfd), que habla con él igual.
+zbus = "5"
 
 [build-dependencies]
 winresource = "0.1"

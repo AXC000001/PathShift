@@ -12,7 +12,7 @@ use super::effects::Effects;
 use super::i18n::{self, Lang};
 use super::interface::Interface;
 use super::keys::{Act, Keys};
-use super::sys::links::USUAL;
+use super::sys::links::{KINDS, USUAL};
 use super::sys::places::shortcuts;
 use super::LinkKind;
 
@@ -216,6 +216,10 @@ impl Settings {
         s.interface = s.interface.sane();
         s.keys = s.keys.sane();
         s.effects = s.effects.sane();
+        // Unos ajustes traídos de otro sistema.
+        if !KINDS.contains(&s.default_kind) {
+            s.default_kind = USUAL;
+        }
         if let Some(combo) = s.interface.combo.take().filter(|c| c.is_free()) {
             let _ = s.keys.set(Act::Panel, combo);
         }

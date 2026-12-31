@@ -3,7 +3,8 @@
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
-use crate::core::i18n::t;
+use crate::tr;
+use crate::core::i18n::{os, t, BIN, SYSTEM};
 use crate::core::settings::Settings;
 use crate::ui::{green, help, red, theme, yellow};
 use super::{said, SettingsState};
@@ -62,7 +63,7 @@ impl Toggle {
             Toggle::ProgramDirs => (
                 "\u{E256}",
                 t("Permitir carpetas protegidas", "Allow protected folders"),
-                t("Dentro de Program Files y ProgramData. Windows, nunca", "Inside Program Files and ProgramData. Windows, never"),
+                os!(t("Dentro de Program Files y ProgramData. Windows, nunca", "Inside Program Files and ProgramData. Windows, never"), t("Dentro de /opt. El sistema, nunca", "Inside /opt. The system, never")),
             ),
             Toggle::NoBackups => (
                 "\u{E094}",
@@ -72,24 +73,27 @@ impl Toggle {
             Toggle::Permanent => (
                 "\u{E4A6}",
                 t("Borrar para siempre", "Delete forever"),
-                t("Sin pasar por la Papelera. El espacio se libera al momento", "Without the Recycle Bin. The space is freed at once"),
+                os!(
+                    t("Sin pasar por la Papelera. El espacio se libera al momento", "Without the Recycle Bin. The space is freed at once"),
+                    t("Sin pasar por la Papelera. El espacio se libera al momento", "Without the trash. The space is freed at once"),
+                ),
             ),
         }
     }
 
     /// Título y texto del aviso que sale antes de encenderla.
-    fn warning(self) -> (&'static str, &'static str) {
+    fn warning(self) -> (&'static str, String) {
         match self {
             Toggle::Expert => (
                 t("¿Despedir a la niñera?", "Fire the nanny?"),
-                t(
+                tr!(
                     "Tendrás que acordarte tú de cerrar la aplicación antes de mover.",
                     "You will have to remember to close the application before moving.",
                 ),
             ),
             Toggle::OneClick => (
                 t("¿Mover en un clic?", "Move in one click?"),
-                t(
+                tr!(
                     "«Mover carpeta» comprueba todo y mueve de una vez. Si algo está mal, no se toca nada. \
                      Lo que pierdes es ver el plan antes.",
                     "«Move folder» checks everything and moves in one go. If something is wrong, nothing is touched. \
@@ -98,30 +102,30 @@ impl Toggle {
             ),
             Toggle::ProgramDirs => (
                 t("¿Permitir carpetas protegidas?", "Allow protected folders?"),
-                t(
+                tr!(
                     "Sirve para juegos y programas grandes, pero algunos instaladores, actualizaciones, antivirus o \
-                     sistemas antitrampas pueden fallar con un enlace, o pedir reinstalar. Windows y sus componentes \
+                     sistemas antitrampas pueden fallar con un enlace, o pedir reinstalar. {SYSTEM} y sus componentes \
                      siguen bloqueados siempre.",
                     "Useful for games and big programs, but some installers, updates, antivirus or anti-cheat systems \
-                     may fail with a link, or ask to reinstall. Windows and its components are always blocked.",
+                     may fail with a link, or ask to reinstall. {SYSTEM} and its components are always blocked.",
                 ),
             ),
             Toggle::NoBackups => (
                 t("¿No guardar respaldos?", "Stop keeping backups?"),
-                t(
+                tr!(
                     "Al terminar de mover, el original irá a la Papelera sin preguntar. Antes se verifica la copia y se \
                      prueba el enlace, pero la única copia fuera de la Papelera será la del destino.",
-                    "When a move finishes, the original will go to the Recycle Bin without asking. The copy is verified \
-                     and the link is tested first, but the only copy outside the Recycle Bin will be the one at the destination.",
+                    "When a move finishes, the original will go to the {BIN} without asking. The copy is verified \
+                     and the link is tested first, but the only copy outside the {BIN} will be the one at the destination.",
                 ),
             ),
             Toggle::Permanent => (
                 t("¿Borrar para siempre?", "Delete forever?"),
-                t(
+                tr!(
                     "Los respaldos y sobrantes se borrarán sin pasar por la Papelera. Si después la aplicación no \
                      funciona con los datos movidos, no habrá otra copia. Solo se borran copias hechas por PathShift, \
                      y solo si el enlace funciona.",
-                    "Backups and leftovers will be deleted without going through the Recycle Bin. If the application \
+                    "Backups and leftovers will be deleted without going through the {BIN}. If the application \
                      later does not work with the moved data, there will be no other copy. Only copies made by PathShift \
                      are deleted, and only if the link works.",
                 ),
@@ -246,7 +250,7 @@ fn warning_panel(ui: &mut egui::Ui, st: &mut SettingsState, toggle: Toggle) {
                 fact_box(&mut cols[1], t("Te seguirá protegiendo", "It will still protect you"), green(), icon::SHIELD_CHECK, &[
                     t("Comprueba el espacio", "Checks the space"),
                     t("Verifica cada copia", "Verifies every copy"),
-                    t("No toca Windows", "Never touches Windows"),
+                    &tr!("No toca {SYSTEM}", "Never touches {SYSTEM}"),
                     t("Si algo falla, lo revierte", "If something fails, it rolls back"),
                 ]);
             });

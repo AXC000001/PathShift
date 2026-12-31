@@ -8,7 +8,7 @@ use crate::core::safe_fs::REPLACED_SUFFIX;
 use crate::tr;
 use crate::app::SharedJournal;
 use crate::core::{human_bytes, mover};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t, BIN};
 use crate::core::journal::Operation;
 use crate::core::preflight::{BACKUP_SUFFIX, with_suffix};
 use crate::core::settings::Settings;
@@ -119,13 +119,17 @@ pub fn confirm_window(ctx: &egui::Context, st: &mut ManagerState, journal: &Shar
     }
 }
 
+fn to_bin() -> &'static str {
+    os!(t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"), t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the trash"))
+}
+
 /// El título, lo que hay que marcar y el botón que lo hace.
 fn question(action: Action) -> (&'static str, &'static str, &'static str) {
     match action {
         Action::ReleaseSpace => (
             t("¿Liberar espacio?", "Free space?"),
             t("Comprobé que la aplicación funciona bien con los datos movidos", "I checked that the application works fine with the moved data"),
-            t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"),
+            to_bin(),
         ),
         Action::Undo => (
             t("¿Deshacer?", "Undo?"),
@@ -133,9 +137,9 @@ fn question(action: Action) -> (&'static str, &'static str, &'static str) {
             t("\u{E08A} Deshacer", "\u{E08A} Undo"),
         ),
         Action::DiscardLeftovers => (
-            t("¿Mandar sobrantes a la Papelera?", "Send leftovers to the Recycle Bin?"),
+            os!(t("¿Mandar sobrantes a la Papelera?", "Send leftovers to the Recycle Bin?"), t("¿Mandar sobrantes a la Papelera?", "Send leftovers to the trash?")),
             t("Comprobé que la aplicación funciona bien tras deshacer", "I checked that the application works fine after undoing"),
-            t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"),
+            to_bin(),
         ),
         Action::Repair => (
             t("¿Reparar el enlace?", "Repair the link?"),
@@ -155,7 +159,7 @@ fn question(action: Action) -> (&'static str, &'static str, &'static str) {
         Action::ReleaseMany => (
             t("¿Liberar espacio?", "Free space?"),
             t("Comprobé que estos programas funcionan bien con los datos movidos", "I checked that these programs work fine with the moved data"),
-            t("\u{E4A6} Mandar a la Papelera", "\u{E4A6} Send to the Recycle Bin"),
+            to_bin(),
         ),
         Action::UndoMany => (
             t("¿Deshacer todas?", "Undo all of them?"),
@@ -178,9 +182,9 @@ fn explain(ui: &mut egui::Ui, c: &Confirm) {
     }
     match c.action {
         Action::ReleaseMany => {
-            ui.colored_label(yellow(), t(
+            ui.colored_label(yellow(), tr!(
                 "Ojo: el espacio vuelve al vaciar la Papelera, no antes.",
-                "Note: the space comes back when you empty the Recycle Bin, not before.",
+                "Note: the space comes back when you empty the {BIN}, not before.",
             ));
             ui.label(t("Podrás seguir deshaciendo: los datos se copiarían de vuelta.", "You will still be able to undo: the data would be copied back."));
         }
@@ -197,7 +201,7 @@ fn explain(ui: &mut egui::Ui, c: &Confirm) {
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect();
-            ui.label(tr!("Se enviará a la Papelera: {}", "It will be sent to the Recycle Bin: {}", list.join(", ")));
+            ui.label(tr!("Se enviará a la Papelera: {}", "It will be sent to the {BIN}: {}", list.join(", ")));
             ui.label(tr!(
                 "Tus datos están a salvo en {}.", "Your data is safe at {}.",
                 op.source.display()
@@ -227,18 +231,18 @@ fn explain(ui: &mut egui::Ui, c: &Confirm) {
 /// Mandar el respaldo a la Papelera.
 fn explain_release(ui: &mut egui::Ui, op: &Operation) {
     let bak = with_suffix(&op.source, BACKUP_SUFFIX);
-    ui.label(tr!(
-        "Se enviará {} (unos {}) a la Papelera de reciclaje.", "{} (about {}) will be sent to the Recycle Bin.",
-        bak.display(),
-        human_bytes(op.bytes)
+    let size = human_bytes(op.bytes);
+    ui.label(os!(
+        tr!("Se enviará {} (unos {size}) a la Papelera de reciclaje.", "{} (about {size}) will be sent to the Recycle Bin.", bak.display()),
+        tr!("Se enviará {} (unos {size}) a la Papelera.", "{} (about {size}) will be sent to the trash.", bak.display()),
     ));
     ui.colored_label(
         yellow(),
         tr!(
             "Ojo: mientras esté en la Papelera sigue ocupando espacio en {}. \
              Vacía la Papelera para liberarlo de verdad.",
-            "Note: while it is in the Recycle Bin it still uses space on {}. \
-             Empty the Recycle Bin to really free it.",
+            "Note: while it is in the {BIN} it still uses space on {}. \
+             Empty the {BIN} to really free it.",
             drive_of(&op.source)
         ),
     );
@@ -266,7 +270,7 @@ fn explain_undo(ui: &mut egui::Ui, op: &Operation) {
              (whatever the application saved after the move).",
         ));
         ui.label(
-            t("Las copias que sobren no se borran: podrás mandarlas a la Papelera después.", "Leftover copies are not deleted: you can send them to the Recycle Bin later."),
+            tr!("Las copias que sobren no se borran: podrás mandarlas a la Papelera después.", "Leftover copies are not deleted: you can send them to the {BIN} later."),
         );
     }
     ui.label(t("Si algo falla, el enlace queda como está y no se pierde nada.", "If something fails, the link stays as it is and nothing is lost."));

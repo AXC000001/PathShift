@@ -24,7 +24,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::i18n::t;
+use super::i18n::{t, BIN};
 use super::place;
 use super::preflight::{strip_verbatim, verbatim};
 #[cfg(target_os = "linux")]
@@ -156,15 +156,15 @@ pub fn recycle_owned(path: &Path) -> Result<(), SafeFsError> {
     if let Some(odd) = refused_by_recycle_bin(path) {
         return Err(SafeFsError::Io(io::Error::other(tr!(
             "la Papelera no admite nombres que acaban en punto o espacio: {}",
-            "the Recycle Bin does not take names that end in a dot or a space: {}",
+            "the {BIN} does not take names that end in a dot or a space: {}",
             strip_verbatim(&odd).display()
         ))));
     }
     recycle(path)?;
     if fs::symlink_metadata(path).is_ok() {
-        return Err(SafeFsError::Io(io::Error::other(t(
+        return Err(SafeFsError::Io(io::Error::other(tr!(
             "no se envió a la Papelera (¿se canceló?)",
-            "it was not sent to the Recycle Bin (was it cancelled?)",
+            "it was not sent to the {BIN} (was it cancelled?)",
         ))));
     }
     Ok(())
@@ -192,6 +192,8 @@ pub(crate) mod test_util {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use crate::core::i18n::os;
+
     /// Quita una carpeta vacía, como si la hubieran borrado desde fuera.
     pub fn remove_empty(dir: &std::path::Path) {
         std::fs::remove_dir(dir).unwrap();
@@ -210,8 +212,21 @@ pub(crate) mod test_util {
 
     /// Una ruta completa que no existe: `a/b` es `C:\a\b` en Windows y `/a/b` en Linux.
     pub fn full(parts: &str) -> PathBuf {
-        if cfg!(windows) { format!(r"C:\{}", parts.replace('/', r"\")).into() } else { Path::new("/").join(parts) }
+        Path::new(DRIVES[0]).join(native(parts))
     }
+
+    /// Lo mismo en el segundo disco: `D:\a\b` o `/dev/shm/a/b`.
+    pub fn other(parts: &str) -> PathBuf {
+        Path::new(DRIVES[1]).join(native(parts))
+    }
+
+    /// `a/b` escrito como en este sistema.
+    pub fn native(parts: &str) -> String {
+        parts.replace('/', std::path::MAIN_SEPARATOR_STR)
+    }
+
+    /// Dos discos distintos. `/dev/shm` es memoria y está siempre: para Linux, otro disco.
+    pub const DRIVES: [&str; 2] = os!([r"C:\", r"D:\"], ["/", "/dev/shm"]);
 
     /// Carpeta temporal única que se limpia sola (sin seguir enlaces).
     pub struct TempDir(PathBuf);
@@ -221,10 +236,9 @@ pub(crate) mod test_util {
             Self::inside(&std::env::temp_dir())
         }
 
-        /// En `/dev/shm`, que es memoria y está siempre: para Linux, otro disco.
         #[cfg(target_os = "linux")]
         pub fn on_another_drive() -> Self {
-            Self::inside(Path::new("/dev/shm"))
+            Self::inside(Path::new(DRIVES[1]))
         }
 
         pub fn inside(place: &Path) -> Self {

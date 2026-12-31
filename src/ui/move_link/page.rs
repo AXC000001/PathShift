@@ -106,7 +106,7 @@ fn choices(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]
     // Windows no deja arrastrar desde el Explorador (normal) a una ventana
     // abierta como administrador. No cambia mientras la app está abierta.
     static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ELEVATED.get_or_init(detector::is_admin) {
+    if cfg!(windows) && *ELEVATED.get_or_init(detector::is_admin) {
         theme::help(
             ui,
             t(
@@ -126,7 +126,6 @@ fn choices(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Disk]
         } else {
             one_box(ui, st, disks);
         }
-        ui.add_space(theme::GAP);
         move_visual::kind_card(ui, &mut st.kind, |_| true);
         symlink_hint(ui, st.kind);
     });
@@ -218,7 +217,7 @@ fn list_boxes(ui: &mut egui::Ui, st: &mut MoveState, cfg: &Settings, disks: &[Di
             let name = name_of(&place).or_else(|| (!place.as_os_str().is_empty()).then(|| place.display().to_string()));
             let detail = t("Pulsa una carpeta de la lista para mandarla a otro sitio", "Press a folder on the list to send it somewhere else");
             Head { role: t("Hacia", "To"), side: &free_on(disks, &place), glyph: icon::FOLDER_PLUS, name, empty: t("Elige dónde guardarlas", "Choose where to keep them"), detail, add: false }.show(ui);
-            browse = move_visual::path_field(ui, typed, r"D:\AppData");
+            browse = move_visual::path_field(ui, typed, move_visual::OTHER_DRIVE);
         },
     );
     // El sitio que se acaba de elegir para una de ellas.
@@ -379,12 +378,12 @@ fn show_plans(ui: &mut egui::Ui, checked: &Checked, disks: &[Disk], unblock: &Un
     }
     want = unblock.show(ui, ready.iter().map(|(_, p)| *p), expert).or(want);
     for d in disks {
-        let arrives: u64 = ready.iter().filter_map(|(_, p)| p.space.as_ref()).filter(|s| s.dest_drive == d.letter).map(|s| s.bytes).sum();
+        let arrives: u64 = ready.iter().filter_map(|(_, p)| p.space.as_ref()).filter(|s| s.dest_drive == d.label).map(|s| s.bytes).sum();
         if arrives > 0 {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 let change = Change::Arrives(arrives);
-                theme::help(ui, &tr!("{} quedan {} libres", "{} {} left free", d.letter, human_bytes(change.after(d))));
+                theme::help(ui, &tr!("{} quedan {} libres", "{} {} left free", d.name(), human_bytes(change.after(d))));
                 move_visual::space_meter(ui, d, Some(change));
             });
         }

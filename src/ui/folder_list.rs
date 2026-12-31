@@ -7,9 +7,10 @@ use eframe::egui::{self, vec2, Color32, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
 
 use super::create_link::{pick_folder, pick_folders};
+use super::sys::window;
 use super::{motion, theme};
 use crate::core::batch::{self, Item, Known, Master};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::preflight::{self, drive_label, same_path};
 use crate::core::settings::Shortcut;
 use crate::core::volume::Disk;
@@ -355,7 +356,10 @@ impl View<'_> {
                 look,
                 |ui| {
                     if self.editable {
-                        let tip = t("Mete otra carpeta aquí. También puedes soltarla encima desde el Explorador.", "Puts another folder in here. You can also drop it on top from File Explorer.");
+                        let mut tip = t("Mete otra carpeta aquí.", "Puts another folder in here.").to_owned();
+                        if window::takes_drops() {
+                            tip.push_str(&tr!(" También puedes soltarla encima desde {}.", " You can also drop it on top from {}.", super::explorer()));
+                        }
                         add = ui.add(theme::button(format!("{}  {}", icon::PLUS, t("Agregar", "Add")))).on_hover_text(tip).clicked();
                     }
                     let sizes: Vec<u64> = rows.iter().filter_map(|r| r.size).collect();
@@ -443,7 +447,8 @@ impl View<'_> {
                 }
             });
             ui.add_space(4.0);
-            theme::help(ui, t("Después de mover, cámbiale el nombre desde «Mis enlaces». Si lo haces desde Windows, los enlaces se rompen.", "After moving, rename it from «My links». If you do it from Windows, the links break."));
+            let elsewhere = os!("Windows", super::explorer());
+            theme::help(ui, &tr!("Después de mover, cámbiale el nombre desde «Mis enlaces». Si lo haces desde {elsewhere}, los enlaces se rompen.", "After moving, rename it from «My links». If you do it from {elsewhere}, the links break."));
         });
         ui.add_space(8.0);
     }
@@ -632,17 +637,17 @@ fn picker(ui: &mut egui::Ui, item: &mut Item, target: &Path, size: Option<u64>, 
 fn offered(item: &Item, size: Option<u64>, places: &Places) -> Vec<Place> {
     let drives: Vec<Shortcut>;
     let (list, glyph) = if places.shortcuts.is_empty() {
-        drives = places.disks.iter().map(|d| Shortcut::new(PathBuf::from(format!(r"{}\", d.letter)))).collect();
+        drives = places.disks.iter().filter(|d| d.open).map(|d| Shortcut::new(d.root.clone())).collect();
         (&drives[..], icon::HARD_DRIVES)
     } else {
         (places.shortcuts, icon::STAR)
     };
     let from = drive_label(&item.source);
     let place = |(s, glyph): (&Shortcut, &'static str)| {
-        let letter = drive_label(&s.path);
-        let disk = places.disks.iter().find(|d| places.space && d.letter == letter);
+        let label = drive_label(&s.path);
+        let disk = places.disks.iter().find(|d| places.space && d.label == label);
         // En el mismo disco no se copia nada.
-        let full = letter != from && disk.zip(size).is_some_and(|(d, b)| preflight::space_needed(b) > d.free);
+        let full = label != from && disk.zip(size).is_some_and(|(d, b)| preflight::space_needed(b) > d.free);
         let note = match disk {
             _ if full => t("No cabe", "Does not fit").to_owned(),
             Some(d) => tr!("{} libres", "{} free", human_bytes(d.free)),
@@ -701,27 +706,32 @@ fn place_tile(ui: &mut egui::Ui, p: &Place) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::safe_fs::test_util::{full, other, DRIVES};
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn places_say_what_fits() {
-        let disk = |letter: &str, free| Disk { letter: letter.to_owned(), free, total: 10_000 };
-        let disks = [disk("C:", 10), disk("D:", 5_000), disk("F:", 100)];
-        let shortcuts = [r"D:\Apps", r"F:\Fotos", r"C:\Otro"].map(|p| Shortcut::new(p.into()));
-        let mut item = Item::new(r"C:\X\Juego");
-        item.folder = Some(r"d:\apps".into());
-        let places = |shortcuts, space| Places { shortcuts, temp: &[], disks: &disks, grid: false, common: Path::new(r"D:\"), space, known: None };
-        let seen = |p: &Places, size| offered(&item, size, p).iter().map(|p| (p.name.clone(), p.usable, p.chosen)).collect::<Vec<_>>();
+        let disk = |root: &str, free| Disk { label: drive_label(Path::new(root)), root: root.into(), open: true, free, total: 10_000 };
+        let shortcuts = [other("Apps"), full("Otro")].map(Shortcut::new);
+        let mut item = Item::new(full("X/Juego"));
+        // Windows no distingue mayúsculas.
+        item.folder = Some(os!(r"d:\apps".into(), other("Apps")));
+        let seen = |shortcuts: &[Shortcut], temp: &[Shortcut], room, space, size| {
+            let disks = [disk(DRIVES[0], 10), disk(DRIVES[1], room)];
+            let places = Places { shortcuts, temp, disks: &disks, grid: false, common: Path::new(DRIVES[1]), space, known: None };
+            offered(&item, size, &places).iter().map(|p| (p.name.clone(), p.usable, p.chosen)).collect::<Vec<_>>()
+        };
         let row = |name: &str, usable, chosen| (name.to_owned(), usable, chosen);
-        assert_eq!(seen(&places(&shortcuts, true), Some(1_000)), [row("Apps", true, true), row("Fotos", false, false), row("Otro", true, false)]);
+        // En su propio disco siempre cabe.
+        assert_eq!(seen(&shortcuts, &[], 5_000, true, Some(1_000)), [row("Apps", true, true), row("Otro", true, false)]);
+        assert_eq!(seen(&shortcuts, &[], 100, true, Some(1_000)), [row("Apps", false, true), row("Otro", true, false)]);
         // Sin medir todavía, o al enlazar, se puede elegir cualquiera.
-        assert!(seen(&places(&shortcuts, true), None).iter().all(|p| p.1));
-        assert!(seen(&places(&shortcuts, false), Some(1_000)).iter().all(|p| p.1));
+        assert!(seen(&shortcuts, &[], 100, true, None).iter().all(|p| p.1));
+        assert!(seen(&shortcuts, &[], 100, false, Some(1_000)).iter().all(|p| p.1));
         // Sin atajos, los discos.
-        assert_eq!(seen(&places(&[], true), None).len(), 3);
+        assert_eq!(seen(&[], &[], 100, true, None).len(), 2);
         // Los temporales, detrás y sin repetir.
-        let temp = [r"d:\apps", r"E:\Nuevo"].map(|p| Shortcut::new(p.into()));
-        let all = seen(&Places { temp: &temp, ..places(&shortcuts, true) }, None);
-        assert_eq!((all.len(), all[3].0.as_str()), (4, "Nuevo"));
+        let temp = [other("Apps"), other("Nuevo")].map(Shortcut::new);
+        let all = seen(&shortcuts, &temp, 100, true, None);
+        assert_eq!((all.len(), all[2].0.as_str()), (3, "Nuevo"));
     }
 }

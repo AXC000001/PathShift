@@ -15,7 +15,7 @@ use super::{motion, theme, green, red, yellow};
 use crate::app::{lock, SharedJournal};
 use crate::core::journal::Stage;
 use crate::core::scan::{self, ScanResult};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t, SYSTEM};
 use crate::core::{count, mover, preflight};
 use crate::tr;
 
@@ -105,7 +105,7 @@ fn fields(ui: &mut egui::Ui, st: &mut FindState) {
         t("Buscar en", "Search in"),
         t("Se buscan enlaces dentro de esta carpeta y sus subcarpetas.", "Links are searched for inside this folder and its subfolders."),
         &mut st.root,
-        r"C:\Users\X\AppData\Roaming",
+        os!(r"C:\Users\X\AppData\Roaming", "/home/x/.config"),
     );
     if let Some(path) = dropped {
         st.set_root(&path);
@@ -177,7 +177,7 @@ fn notes(r: &ScanResult) -> String {
         notes.push(t("Búsqueda cancelada: puede faltar alguno", "Search cancelled: some may be missing").to_owned());
     }
     if r.system_skipped > 0 {
-        notes.push(tr!("{} de Windows ignorados", "{} from Windows ignored", links(r.system_skipped)));
+        notes.push(tr!("{} de {SYSTEM} ignorados", "{} from {SYSTEM} ignored", links(r.system_skipped)));
     }
     if r.file_links > 0 {
         notes.push(tr!("{} a archivos ignorados", "{} to files ignored", links(r.file_links)));

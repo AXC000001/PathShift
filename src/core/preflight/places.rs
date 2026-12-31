@@ -1,15 +1,15 @@
-//! Lo que nunca se toca: Windows, raíces, el perfil, la Store y la carpeta de la app.
+//! Lo que nunca se toca: el sistema, raíces, la carpeta del usuario, los programas instalados y la carpeta de la app.
 
 use std::path::{Path, PathBuf};
 
 use crate::tr;
-use crate::core::i18n::t;
+use crate::core::i18n::{t, SYSTEM};
 use crate::core::sys::paths::holds;
 use crate::core::sys::places::{program_roots, protected_paths, system_component};
 use super::{Options, Plan};
 use super::paths::{is_inside, same_path};
 
-/// Que ninguno de los dos sitios sea de Windows, ni uno esté dentro del otro.
+/// Que ninguno de los dos sitios sea del sistema, ni uno esté dentro del otro.
 pub(super) fn check_places(plan: &mut Plan, source: &Path, dest: &Path, opts: Options) {
     let protected = protected_paths(opts);
     let roots = program_roots();
@@ -24,9 +24,9 @@ pub(super) fn check_places(plan: &mut Plan, source: &Path, dest: &Path, opts: Op
             ));
         } else if let Some(hit) = system_component(path, &roots) {
             plan.block(tr!(
-                "El {role} es un componente de Windows ({}). Esto no se puede mover \
+                "El {role} es un componente de {SYSTEM} ({}). Esto no se puede mover \
                  ni en modo experto.",
-                "The {role} is a Windows component ({}). It cannot be moved, \
+                "The {role} is a {SYSTEM} component ({}). It cannot be moved, \
                  not even in expert mode.",
                 hit.display()
             ));

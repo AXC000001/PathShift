@@ -1,16 +1,16 @@
 //! Cómo se juntan los enlaces en la lista: los de una misma carpeta maestra y los que se
 //! llaman exactamente igual. Solo cambia lo que se ve; en el disco no se toca nada.
 
-use std::path::PathBuf;
-
 use crate::core::journal::{Operation, Stage};
+use crate::core::preflight::path_key;
 use crate::core::settings::LinksOrder;
 
 /// Qué tienen en común los de un grupo.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    Master(PathBuf),
-    /// El nombre, en minúsculas.
+    /// Su ruta, como la compara el sistema.
+    Master(Vec<String>),
+    /// El nombre, como lo compara el sistema.
     Name(String),
 }
 
@@ -47,21 +47,23 @@ fn kind_of(op: &Operation) -> Option<Kind> {
         return None;
     }
     if let Some(master) = op.master() {
-        return Some(Kind::Master(master.to_string_lossy().to_lowercase().into()));
+        return Some(Kind::Master(path_key(master)));
     }
-    op.source.file_name().map(|n| Kind::Name(n.to_string_lossy().to_lowercase()))
+    path_key(&op.source).pop().map(Kind::Name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::i18n::os;
+    use crate::core::safe_fs::test_util::{full, other};
     use crate::core::LinkKind;
 
     fn op(id: u64, source: &str, dest: &str, bytes: u64, in_master: bool) -> Operation {
         Operation {
             id,
-            source: source.into(),
-            dest: dest.into(),
+            source: full(source),
+            dest: other(dest),
             kind: LinkKind::Junction,
             same_volume: false,
             stage: Stage::Done,
@@ -79,19 +81,20 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn only_equal_names_and_masters_are_grouped() {
-        let mut undone = op(8, r"C:\z\Google", r"D:\8", 1, false);
+        // En Linux «google» es otro nombre, y «todo» otra carpeta.
+        let same = |windows: &'static str, linux: &'static str| os!(windows, linux);
+        let mut undone = op(8, "z/Google", "8", 1, false);
         undone.stage = Stage::Undone;
         let ops = [
-            op(1, r"C:\a\Google", r"D:\1", 5, false),
-            op(2, r"C:\a\Juego", r"D:\2", 9, false),
-            op(3, r"C:\b\google", r"D:\3", 6, false),
-            op(4, r"C:\b\Google Chrome", r"D:\4", 1, false),
+            op(1, "a/Google", "1", 5, false),
+            op(2, "a/Juego", "2", 9, false),
+            op(3, same("b/google", "b/Google"), "3", 6, false),
+            op(4, "b/Google Chrome", "4", 1, false),
             // En una maestra se juntan aunque se llamen distinto, y no con los de fuera.
-            op(5, r"C:\c\Google", r"D:\Todo\Google", 1, true),
-            op(6, r"C:\c\Otro", r"D:\todo\Otro", 1, true),
-            op(7, r"C:\d\Solo", r"D:\Sola\Solo", 1, true),
+            op(5, "c/Google", "Todo/Google", 1, true),
+            op(6, "c/Otro", same("todo/Otro", "Todo/Otro"), 1, true),
+            op(7, "d/Solo", "Sola/Solo", 1, true),
             undone,
         ];
         let rows: Vec<&Operation> = ops.iter().collect();

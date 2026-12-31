@@ -5,11 +5,29 @@ use std::convert::Infallible;
 use eframe::egui;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
+use super::window_bar::system_bar;
 use crate::core::settings::WindowPlace;
 
-/// Identificador de la ventana para el sistema: aquí no lo usa nadie.
+/// Identificador de la ventana para el sistema: aquí no hace falta ninguno.
 pub fn id(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
-    None
+    Some(0)
+}
+
+/// Cómo pide PathShift su ventana: sin la barra del escritorio y con el nombre por el que este busca su icono.
+pub fn builder() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default().with_app_id("pathshift").with_decorations(system_bar())
+}
+
+/// Se pueden soltar carpetas en ella desde otro programa: winit todavía no lo recibe en Wayland.
+pub fn takes_drops() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().all(|v| std::env::var_os(v).is_none_or(|v| v.is_empty()))
+}
+
+/// Se abrió otra vez, o hay algo que ver. En Wayland ningún programa se puede poner delante: al menos, su icono avisa.
+pub fn come_front(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
 }
 
 /// Se recuerda el tamaño, no el sitio.

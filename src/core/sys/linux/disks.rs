@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{major, minor, statvfs};
+use rustix::fs::{access, major, minor, statvfs, Access};
 
 use super::mounts::{self, holder, main_of, Mount};
 use super::paths::real;
@@ -42,7 +42,8 @@ pub fn disks() -> Vec<Disk> {
     let mounts = mounts::now();
     let size = |m: &Mount| {
         let s = statvfs(&m.at).ok().filter(|s| s.f_blocks > 0)?;
-        Some(Disk { letter: m.at.display().to_string(), free: s.f_bavail * s.f_frsize, total: s.f_blocks * s.f_frsize })
+        let open = access(&m.at, Access::WRITE_OK).is_ok();
+        Some(Disk { label: m.at.display().to_string(), root: m.at.clone(), open, free: s.f_bavail * s.f_frsize, total: s.f_blocks * s.f_frsize })
     };
     mounts::shown(&mounts).into_iter().filter_map(size).collect()
 }
@@ -164,7 +165,7 @@ mod tests {
     #[test]
     fn the_root_is_there_with_its_space() {
         let disks = disks();
-        let root = disks.iter().find(|d| d.letter == "/").expect("siempre hay algo en /");
+        let root = disks.iter().find(|d| d.label == "/").expect("siempre hay algo en /");
         assert!(root.free <= root.total);
         assert!(free_space(Path::new("/")).is_some() && free_space(Path::new("/no/existe")).is_none());
     }

@@ -24,6 +24,9 @@ use crate::core::effects::Fx;
 use crate::core::i18n::t;
 use crate::ui::motion;
 
+/// Se puede elegir en Configuración.
+pub const OFFERED: bool = true;
+
 /// Lo que manda Windows cuando se toca el icono.
 const TOUCHED: u32 = WM_APP + 71;
 /// Pulsarlo con el ratón, con el teclado y pulsar su aviso (no están en windows-sys con estos nombres).

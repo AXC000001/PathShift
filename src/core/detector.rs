@@ -4,7 +4,7 @@ use std::fs;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::safe_fs;
-pub use super::sys::desktop::{developer_mode, is_admin, open_developer_settings, windows_is_light};
+pub use super::sys::desktop::{developer_mode, is_admin, is_light, open_developer_settings};
 use super::sys::links;
 
 const UNKNOWN: u8 = 0;

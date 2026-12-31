@@ -5,8 +5,9 @@ use egui_phosphor::regular as icon;
 
 use super::help_texts::{Fault, Question, Two, BASICS, FAULTS, KEYS, LINKS, MOVING};
 use super::theme;
+use crate::tr;
 use crate::core::cause::{codes_in, Cause};
-use crate::core::i18n::{is_en, t};
+use crate::core::i18n::{is_en, t, SYSTEM};
 use crate::core::report;
 
 #[derive(Default)]
@@ -105,7 +106,7 @@ fn copy_report(ui: &mut egui::Ui, id: egui::Id, fault: &Fault, msgs: &[&str]) {
     let now = ui.input(|i| i.time);
     let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 2.0);
     let text = if done { t("Copiado", "Copied") } else { t("Copiar informe", "Copy report") };
-    let hint = t("Para pedir ayuda: versión, Windows y la causa. Sin rutas ni nombres.", "To ask for help: version, Windows and the cause. No paths or names.");
+    let hint = tr!("Para pedir ayuda: versión, {SYSTEM} y la causa. Sin rutas ni nombres.", "To ask for help: version, {SYSTEM} and the cause. No paths or names.");
     if ui.add(theme::quiet(text)).on_hover_text(hint).clicked() {
         let report = report::text(say(fault.title), msgs);
         ui.output_mut(|o| o.copied_text = report);
@@ -192,7 +193,7 @@ fn groups() -> [(&'static str, &'static str, Vec<Entry>); 5] {
         (icon::QUESTION, t("Lo básico", "The basics"), ask(BASICS)),
         (icon::ARROW_RIGHT, t("Mover", "Moving"), ask(MOVING)),
         (icon::LINK, t("Mis enlaces", "My links"), ask(LINKS)),
-        (icon::WARNING_CIRCLE, t("Errores", "Errors"), FAULTS.iter().map(Entry::Fault).collect()),
+        (icon::WARNING_CIRCLE, t("Errores", "Errors"), FAULTS.iter().filter(|f| f.is_here()).map(Entry::Fault).collect()),
         (icon::KEYBOARD, t("Teclado", "Keyboard"), ask(KEYS)),
     ]
 }
@@ -278,6 +279,7 @@ fn entries(ui: &mut egui::Ui, list: &[((usize, usize), Entry)], reading: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::i18n::os;
     use std::path::Path;
 
     /// Un fotograma con `now` encima de una lista larga: el alto de lo que ocupa el mensaje, y cuánto ha bajado la lista.
@@ -335,7 +337,7 @@ mod tests {
         "Carpeta maestra", "Carpetas de {name}", "{e} (la carpeta quedó en {})", "{before} | reversión: {e}",
         "planificada", "crear carpeta de destino", "copiar", "verificar copia", "renombrar copia", "mover", "apartar original", "crear enlace", "verificar enlace",
         "completada", "revertida", "reversión fallida", "deshacer", "deshecha",
-        "Flexible; puede pedir permiso", "La recomendada para carpetas", "Solo archivos del mismo disco", "Enlace simbólico: ", "Junction: ", "Hardlink: ",
+        "Sistema", "Flexible; puede pedir permiso", "El de siempre en Linux", "La recomendada para carpetas", "Solo archivos del mismo disco", "Enlace simbólico: ", "Junction: ", "Hardlink: ",
         "archivo", "archivos", "elemento", "elementos", "enlace interno", "enlaces internos", "origen", "destino",
         "Origen y destino están en el mismo disco", "Origen y destino son partes del mismo disco", "Origen: {} es una carpeta real.", "Destino: {} está libre.", "Permiso para crear symlinks: sí.",
         "Se pudo leer todo", "Contiene {} (p. ej.", "Espacio libre en destino", "Crear la carpeta", "Mover la carpeta, sin copiar", "Copiar {} ({})", "Comprobar la copia", "Mismos archivos y mismo tamaño.",
@@ -353,6 +355,9 @@ mod tests {
         "Está moviendo una carpeta",
         // Se explican solos: salen cuando no hay ventana donde abrir la Ayuda.
         "PathShift no pudo abrir su ventana", "PathShift tuvo un error",
+        "Instálalo desde Windows Update", "Instala el que recomiende", "pulsa Ctrl + C aquí", "copia este texto y pégalo",
+        // Trozos de una frase o de un consejo: el error que llevan delante ya se explica.
+        "la PC", "Elige un disco NTFS.", "Elige un disco de Linux", "Elige otro lugar", "de Linux (ext4, btrfs…)",
         // Interfaz: cuentas y un botón apagado.
         "Desactivado: no se pudo abrir", "{bad} con problemas", "1 con problemas",
     ];
@@ -375,6 +380,83 @@ mod tests {
             }
         }
         out
+    }
+
+    /// El código sin lo de cada `os!(…)`: ahí ya se dice lo de cada sistema.
+    fn without_os(source: &str) -> String {
+        let (mut out, mut rest) = (String::new(), source);
+        while let Some((before, inside)) = rest.split_once("os!(") {
+            out.push_str(before);
+            let (mut depth, mut quoted, mut raw, mut prev) = (1, false, false, ' ');
+            let end = inside.char_indices().find(|&(_, c)| {
+                match c {
+                    '"' if !quoted => (quoted, raw) = (true, prev == 'r'),
+                    '"' if raw || prev != '\\' => quoted = false,
+                    '(' if !quoted => depth += 1,
+                    ')' if !quoted => depth -= 1,
+                    _ => {}
+                }
+                // Dos barras seguidas son una sola letra: la segunda no protege a la comilla.
+                prev = if c == '\\' && prev == '\\' { ' ' } else { c };
+                depth == 0
+            });
+            rest = &inside[end.expect("un `os!(` sin cerrar").0 + 1..];
+        }
+        out + rest
+    }
+
+    /// Lo que en Linux no existe o se llama de otra forma.
+    const WINDOWS_WORDS: [&str; 15] = [
+        "Windows", "NTFS", "AppData", "APPDATA", "Explorador", "File Explorer", "Papelera de reciclaje", "Recycle Bin", "Program Files", "Modo de desarrollador",
+        "Developer Mode", "clic derecho", "right click", "administrador", "administrator",
+    ];
+
+    /// Textos con esas palabras que están bien, por cómo empiezan.
+    const FINE_IN_LINUX: &[&str] = &[
+        // Solo salen en Windows. Sus secciones de Configuración (`OFFERED`, `ASKS_PERMISSION`):
+        "No se pudo cambiar el menú del Explorador", "Explorador de Windows", "«Mover con PathShift» al hacer clic derecho", "En Windows 11 sale en", "Una copia en marcha sigue sola",
+        "Modo de desarrollador: ", "PathShift está abierto como administrador", "PathShift no está abierto como administrador", "\u{FFFD} Abrir Modo de desarrollador",
+        "Configuración de Windows >", "Sin Modo de desarrollador: ",
+        // El permiso de los symlinks, que en Linux no hace falta:
+        "Sin permiso para crear symlinks.", "\u{FFFD} Para usar Symlink activa",
+        // Y abrirse como administrador (`elevate::possible`):
+        "Abierto como administrador: Windows", "No se pudo abrir como administrador", "{name} se abrió como administrador", "Abrir como administrador", "Windows te pedirá permiso.",
+        "Responde a la pregunta de Windows.",
+        // En Linux también es verdad.
+        "Hay archivos del administrador", "Las junctions solo existen en Windows",
+        // «Windows» son las ventanas, en inglés.
+        "Ventanas y listas",
+    ];
+
+    /// Un texto que nombra algo de Windows va en `os!`, usa `{SYSTEM}` o `{BIN}`, o es de algo que en Linux no sale.
+    #[test]
+    fn linux_never_talks_about_windows() {
+        let says = |s: &str| WINDOWS_WORDS.iter().any(|w| s.contains(w));
+        let (mut wrong, mut used) = (Vec::new(), Vec::new());
+        let files = ["core", "ui", ""].into_iter().flat_map(sources);
+        for (file, source) in files.filter(|(f, _)| !["windows", "help", "i18n"].iter().any(|own| f.contains(own))) {
+            for (es, en) in pairs(&without_os(&source)).into_iter().filter(|(es, en)| says(es) || says(en)) {
+                match FINE_IN_LINUX.iter().find(|w| es.starts_with(**w)) {
+                    Some(known) => used.push(*known),
+                    None => wrong.push(format!("{file}: «{es}» / «{en}»")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "en Linux se leería esto:\n{}", wrong.join("\n"));
+        let unused: Vec<_> = FINE_IN_LINUX.iter().filter(|w| !used.contains(w)).collect();
+        assert!(unused.is_empty(), "ya no están: {unused:?}");
+    }
+
+    /// Lo mismo con lo que dice la Ayuda, tal como se lee aquí. En Linux sí se habla del formato de los discos de Windows, de
+    /// las junctions (por qué no sirven) y del administrador.
+    #[test]
+    fn the_help_talks_about_this_system() {
+        let words: &[&str] = os!(&["Linux", "Wayland", "ext4"], &WINDOWS_WORDS);
+        let asks = [BASICS, MOVING, LINKS, KEYS].into_iter().flatten().map(|q| vec![q.ask, q.answer]);
+        let fine = ["Las junctions son de Windows", "Ese disco no admite enlaces", "Aviso: hay archivos del administrador", "Ese nombre no sirve"];
+        let faults = FAULTS.iter().filter(|f| f.is_here() && (cfg!(windows) || !fine.contains(&f.title.0))).map(|f| vec![f.title, f.what, f.data, f.todo]);
+        let wrong: Vec<_> = asks.chain(faults).filter(|all| all.iter().any(|(es, en)| words.iter().any(|w| es.contains(w) || en.contains(w)))).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// El literal con el que empieza `s`, ya sin sus barras, y lo que sigue.
@@ -414,10 +496,10 @@ mod tests {
     /// Los textos de `dir` y, si no es la raíz, también los de sus carpetas.
     fn sources(dir: &str) -> Vec<(String, String)> {
         let depth = if dir.is_empty() { 1 } else { usize::MAX };
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(dir);
-        let files = walkdir::WalkDir::new(dir).max_depth(depth).into_iter().map(|e| e.unwrap().into_path());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = walkdir::WalkDir::new(root.join(dir)).max_depth(depth).into_iter().map(|e| e.unwrap().into_path());
         let files = files.filter(|p| p.extension().is_some_and(|e| e == "rs") && p.file_name().is_some_and(|n| n != "tests.rs"));
-        files.map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap())).collect()
+        files.map(|p| (p.strip_prefix(&root).unwrap().display().to_string(), std::fs::read_to_string(p).unwrap())).collect()
     }
 
     /// Con el error de Windows dentro, se explica lo que pasó y no solo ese error.
@@ -440,7 +522,7 @@ mod tests {
         let mut seen = 0;
         for (from, engine) in [("core", true), ("ui", false), ("", false)] {
             for (file, source) in sources(from) {
-                if file.starts_with("help") || file == "i18n.rs" {
+                if file.contains("help") || file.contains("i18n") {
                     continue;
                 }
                 for (es, en) in pairs(&source) {
@@ -461,27 +543,28 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_cause_wins_over_the_message_around_it() {
         let title = |msg: &str| about(msg).map(|f| f.title.0);
-        assert_eq!(title("Falló el paso «copiar»: no se pudo copiar a.bin: Espacio (os error 112). Se revirtió todo: tus datos están como al principio."), Some("Falta espacio en el disco"));
-        assert_eq!(title("Falló el paso «apartar original»: Acceso denegado. (os error 5). Se revirtió todo"), Some("Windows negó el permiso"));
-        assert_eq!(title("Falló el paso «mover»: (os error 5). La reversión automática no pudo terminar (x)."), Some("Hay una operación a medias"));
-        assert_eq!(title("solo se borró una parte: queda C:\\x con 2 archivos (3 B). Falló por esto: Acceso denegado. (os error 5)"), Some("El borrado se quedó a medias"));
-        assert_eq!(title("algo (os error 1234)"), Some("Otro error de Windows"));
+        let code = |c: Cause| format!("(os error {})", c.codes().next().unwrap());
+        let (full, denied) = (code(Cause::Full), code(Cause::Denied));
+        let refused = format!("{SYSTEM} negó el permiso");
+        assert_eq!(title(&format!("Falló el paso «copiar»: no se pudo copiar a.bin: Espacio {full}. Se revirtió todo: tus datos están como al principio.")), Some("Falta espacio en el disco"));
+        assert_eq!(title(&format!("Falló el paso «apartar original»: Acceso denegado. {denied}. Se revirtió todo")), Some(refused.as_str()));
+        assert_eq!(title(&format!("Falló el paso «mover»: {denied}. La reversión automática no pudo terminar (x).")), Some("Hay una operación a medias"));
+        assert_eq!(title(&format!("solo se borró una parte: queda C:\\x con 2 archivos (3 B). Falló por esto: Acceso denegado. {denied}")), Some("El borrado se quedó a medias"));
+        assert_eq!(title("algo (os error 1234)"), Some(format!("Otro error de {SYSTEM}").as_str()));
         assert_eq!(title("Todo listo"), None);
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_search_forgives_accents_and_reads_the_errors() {
         let titles = |s: &str| found(s).iter().map(|(_, e)| e.title()).collect::<Vec<_>>();
         assert!(titles("ESPACIO liberó").contains(&"¿Por qué no se liberó espacio?"));
-        assert!(titles("os error 1314").contains(&"No hay permiso para crear symlinks"));
+        assert!(titles(&format!("os error {})", Cause::Denied.codes().next().unwrap())).contains(&os!("Windows negó el permiso", "Linux negó el permiso")));
         assert!(titles("xyzw").is_empty());
         let asks = BASICS.len() + MOVING.len() + LINKS.len() + KEYS.len();
         assert!((15..=20).contains(&asks), "{asks}");
-        assert_eq!(found(" ").len(), asks + FAULTS.len());
+        assert_eq!(found(" ").len(), asks + FAULTS.iter().filter(|f| f.is_here()).count());
     }
 
     /// Se abre un grupo y, dentro, una respuesta.

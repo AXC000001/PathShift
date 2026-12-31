@@ -1,6 +1,6 @@
 //! Carpeta donde PathShift guarda los ajustes y el historial.
 //!
-//! De fábrica, `%LOCALAPPDATA%\PathShift`. Si el usuario elige otra, ahí queda solo
+//! De fábrica, `%LOCALAPPDATA%\PathShift` o `~/.local/share/PathShift`. Si el usuario elige otra, ahí queda solo
 //! `location.json`, que dice dónde está. El bloqueo de «una sola ventana» no se
 //! mueve nunca (`instance`).
 
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::durable;
-use super::i18n::t;
+use super::i18n::{os, t};
 use super::preflight::same_path;
 use crate::tr;
 
@@ -31,9 +31,14 @@ pub fn home() -> Option<PathBuf> {
     super::instance::data_dir()
 }
 
+fn found() -> Result<PathBuf, String> {
+    let parent = os!("%LOCALAPPDATA%", "~/.local/share");
+    home().ok_or_else(|| tr!("no se encontró la carpeta {parent}", "the {parent} folder was not found"))
+}
+
 /// La que está en uso, o por qué no se puede usar.
 pub fn current() -> Result<PathBuf, String> {
-    let home = home().ok_or_else(|| t("no se encontró la carpeta %LOCALAPPDATA%", "the %LOCALAPPDATA% folder was not found").to_owned())?;
+    let home = found()?;
     current_in(&home)
 }
 
@@ -77,13 +82,13 @@ pub enum Change {
 
 /// Lleva los datos a `picked` (dentro de una carpeta «PathShift»).
 pub fn move_to(picked: &Path) -> Result<Change, String> {
-    let home = home().ok_or_else(|| t("no se encontró la carpeta %LOCALAPPDATA%", "the %LOCALAPPDATA% folder was not found").to_owned())?;
+    let home = found()?;
     move_in(&home, &named(picked))
 }
 
 /// Empieza a usar los datos que ya hay en `dir`, sin copiar ni cambiar nada.
 pub fn adopt(dir: &Path) -> Result<(), String> {
-    let home = home().ok_or_else(|| t("no se encontró la carpeta %LOCALAPPDATA%", "the %LOCALAPPDATA% folder was not found").to_owned())?;
+    let home = found()?;
     point_to(&home, dir).map_err(|e| e.to_string())
 }
 

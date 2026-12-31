@@ -10,6 +10,10 @@ use crate::core::LinkKind;
 
 /// El de carpeta que se usa si no se elige otro: no pide permiso.
 pub const USUAL: LinkKind = LinkKind::Junction;
+/// Los que se ofrecen.
+pub const KINDS: &[LinkKind] = &[LinkKind::Symlink, LinkKind::Junction, LinkKind::Hardlink];
+/// Crear symlinks pide permiso: hay que explicarlo.
+pub const ASKS_PERMISSION: bool = true;
 
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;

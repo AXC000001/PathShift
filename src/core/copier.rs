@@ -16,6 +16,7 @@ use super::preflight::{strip_verbatim, verbatim};
 use super::place;
 use super::sys::{copy::Copying, files, links};
 use crate::tr;
+use super::i18n::SYSTEM;
 
 /// Si se puede cancelar una copia, y si ya se pidió. Lo comparten quien copia y quien mira: lo que
 /// llegue antes gana, así que nunca se cancela algo que ya siguió adelante.
@@ -82,7 +83,7 @@ impl fmt::Display for NotCopied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.display();
         f.write_str(&match Cause::of(&self.error) {
-            Some(Cause::Denied) => tr!("Windows no dejó copiar {path} (acceso denegado)", "Windows did not allow copying {path} (access denied)"),
+            Some(Cause::Denied) => tr!("{SYSTEM} no dejó copiar {path} (acceso denegado)", "{SYSTEM} did not allow copying {path} (access denied)"),
             _ => tr!("no se pudo copiar {path}: {}", "{path} could not be copied: {}", self.error),
         })
     }

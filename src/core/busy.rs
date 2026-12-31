@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
-use super::i18n::t;
+use super::i18n::{os, t, SYSTEM};
 use super::program::Program;
 use super::preflight::{strip_verbatim, verbatim};
 pub use super::sys::in_use::{access, all_open, may_create_in, may_rename};
@@ -51,8 +51,8 @@ impl Busy {
         let example = example.display();
         let mut msg = if self.programs.is_empty() {
             tr!(
-                "Un programa tiene abierta esta carpeta (p. ej. {example}), pero Windows no dice cuál.",
-                "A program has this folder open (e.g. {example}), but Windows does not say which one."
+                "Un programa tiene abierta esta carpeta (p. ej. {example}), pero {SYSTEM} no dice cuál.",
+                "A program has this folder open (e.g. {example}), but {SYSTEM} does not say which one."
             )
         } else {
             tr!(
@@ -62,17 +62,18 @@ impl Busy {
             )
         };
         msg.push(' ');
-        msg.push_str(if self.system {
-            t(
-                "Cierra los programas que usen esta carpeta (mira junto al reloj); si sigue igual, reinicia Windows.",
-                "Close the programs that use this folder (check next to the clock); if nothing changes, restart Windows.",
-            )
+        if self.system {
+            msg.push_str(&tr!(
+                "Cierra los programas que usen esta carpeta (mira junto al reloj); si sigue igual, reinicia {}.",
+                "Close the programs that use this folder (check next to the clock); if nothing changes, restart {}.",
+                os!("Windows", t("la PC", "the computer"))
+            ));
         } else {
-            t(
+            msg.push_str(t(
                 "Ciérralo del todo (mira también junto al reloj) y vuelve a intentarlo.",
                 "Close it completely (also check next to the clock) and try again.",
-            )
-        });
+            ));
+        }
         msg
     }
 }

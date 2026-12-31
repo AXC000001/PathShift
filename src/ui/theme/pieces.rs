@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId, Margin, RichText, Rounding, Stroke, Vec2};
 
+use crate::core::preflight::{clean_path, spelled_out};
 use crate::ui::motion;
 use super::{CARD_RADIUS, CONTROL_H, FORM_GAP, GAP, ICON_BIG, PAD, RADIUS, SIZE_BODY, SIZE_SMALL, strong_font, title};
 use super::palette::{colors, mix};
@@ -44,8 +45,17 @@ pub fn field(ui: &mut egui::Ui, size: Vec2, edit: egui::TextEdit) -> egui::Respo
     resp
 }
 
+/// El cursor, al final: el texto se acaba de cambiar por otro.
+fn end_of_text(ui: &egui::Ui, id: egui::Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ui.ctx(), id);
+    }
+}
+
 /// Campo para una ruta. Si no cabe, se desliza y se enseña entera al pasar el ratón
-/// (salvo al escribir).
+/// (salvo al escribir). Un `~/` se convierte en la carpeta que es según se escribe.
 pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) {
     const SIDE: f32 = 12.0;
     let edit = egui::TextEdit::singleline(value)
@@ -53,6 +63,10 @@ pub fn path_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32)
         .vertical_align(egui::Align::Center)
         .margin(Vec2::new(SIDE, 4.0));
     let resp = field(ui, Vec2::new(width, CONTROL_H), edit);
+    if let Some(clear) = resp.changed().then(|| spelled_out(clean_path(value))).flatten() {
+        *value = clear;
+        end_of_text(ui, resp.id, value);
+    }
     let font = FontId::new(SIZE_BODY, egui::FontFamily::Proportional);
     let inside = resp.rect.shrink2(Vec2::new(SIDE, 2.0));
     let hovered = (resp.hovered() || resp.is_tooltip_open()) && !resp.has_focus();

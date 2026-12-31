@@ -17,4 +17,5 @@ pub mod places;
 pub mod power;
 pub mod processes;
 pub mod shell_menu;
+mod taste;
 pub mod tools;

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use crate::tr;
 use super::{count, detector, human_bytes, LinkKind};
 use super::busy::{self, Busy};
-use super::i18n::t;
+use super::i18n::{os, t, SYSTEM};
 use super::journal::Stage;
 use super::place::{self, Drive};
 
@@ -24,6 +24,7 @@ use super::place::{self, Drive};
 pub use super::safe_fs::BACKUP_SUFFIX;
 
 pub use paths::{clean_path, dest_in_folder};
+pub use super::sys::paths::spelled_out;
 pub(crate) use paths::{is_inside, path_key, same_path, with_suffix};
 pub use super::sys::paths::drive_label;
 pub(crate) use super::sys::paths::{strip_verbatim, verbatim};
@@ -222,7 +223,10 @@ pub fn build_plan_until(
     let mut plan = Plan::default();
 
     let (Some(source), Some(dest)) = (full_path(source), full_path(dest)) else {
-        plan.block(t(r"Las rutas deben ser completas, con letra de unidad (ej: C:\..., D:\...).", r"Paths must be complete, with a drive letter (e.g. C:\..., D:\...)."));
+        plan.block(os!(
+            t(r"Las rutas deben ser completas, con letra de unidad (ej: C:\..., D:\...).", r"Paths must be complete, with a drive letter (e.g. C:\..., D:\...)."),
+            t("Las rutas deben ser completas, desde el principio (ej: /home/..., /mnt/...).", "Paths must be complete, from the start (e.g. /home/..., /mnt/...)."),
+        ));
         return plan;
     };
     if source.parent().is_none() || dest.parent().is_none() {
@@ -245,8 +249,8 @@ pub fn build_plan_until(
     if source_ok && !busy::may_rename(&source) {
         // Es el último paso: mejor saberlo antes de copiar varios GB.
         plan.deny(tr!(
-            "Windows no te deja cambiar el nombre de {}. Hace falta para poner el enlace en su lugar. {}",
-            "Windows does not let you rename {}. That is needed to put the link in its place. {}",
+            "{SYSTEM} no te deja cambiar el nombre de {}. Hace falta para poner el enlace en su lugar. {}",
+            "{SYSTEM} does not let you rename {}. That is needed to put the link in its place. {}",
             source.display(),
             permission_advice()
         ));

@@ -1,6 +1,6 @@
 # PathShift
 
-App de escritorio para Windows 11 en Rust (eframe/egui 0.29) para gestionar
+App de escritorio para Windows 11 y Linux (en camino: `docs/linux.md`) en Rust (eframe/egui 0.29) para gestionar
 symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
 `%APPDATA%` / `%LOCALAPPDATA%` a otro disco y dejar un enlace en su lugar.
 
@@ -18,6 +18,8 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
 - Idioma del proyecto: español (mensajes y notas). La UI es bilingüe: TODO texto
   visible va en pareja `t("es", "en")` / `tr!("es {x}", "en {x}")`
   (`core/i18n.rs`); el idioma sigue al de Windows o al elegido en Configuración.
+  Lo que se dice distinto en cada sistema: `{SYSTEM}` (Windows, Linux), `{BIN}` (la Papelera, en inglés) o
+  `os!(t(la de Windows), t(la de Linux))`. Un test falla si en Linux se fuera a leer algo de Windows (`ui/help.rs`).
   Los tests corren en español (por defecto): no cambiar el idioma global en tests.
 - GitHub Actions: `ci.yml` (clippy -D warnings + tests en Windows y Linux, en push
   a main o linux y en PRs; en Linux, además, con otros discos) y `release.yml` (al publicar un Release adjunta pathshift.exe).
@@ -43,6 +45,11 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`; las pruebas de Linux las pasa GitHub.
 - Los errores se preguntan por su causa (`core/cause.rs`: `Cause::Denied`, `InUse`, `Full`…), nunca por su número. Qué
   número es cada una, en el `causes.rs` de cada sistema; la Ayuda también las usa (`Fault::cause`).
+- Lo que un sistema no tiene no se dibuja, y lo dice su pieza: `links::KINDS` y `ASKS_PERMISSION`, `tray::OFFERED`,
+  `shell_menu::OFFERED`, `elevate::possible`, `window::takes_drops`. Fuera de `sys`, preguntar eso y no qué sistema es.
+- Un disco es su `Disk::label` (la letra o la carpeta donde está conectado) para comparar, y `drive_name` para enseñarlo.
+- Las pruebas corren en los dos sistemas: rutas con `test_util::full`, `other` (otro disco) y `native`, y enlaces con
+  `links::USUAL`, nunca `C:\` ni Junction a secas.
 - Cada archivo empieza con `//!` diciendo para qué es. Si pasa de unas 700 líneas o una función de 100, partirlo.
 
 ## Reglas de seguridad (invariantes, no negociables)
@@ -295,7 +302,8 @@ Una operación deshecha no reclama los respaldos de otra posterior
   fila de casillas en el mismo alto. Sin chinchetas
   (decidido): siempre a la vista o no, solo desde Configuración. Lo que está siempre a la
   vista se encoge si la página se queda sin sitio (`fit`).
-- Ayuda (`ui/help.rs`, textos en `ui/help_texts.rs`): cada error con Qué pasó / Tus datos / Qué hacer, y
+- Ayuda (`ui/help.rs`; preguntas en `ui/help_texts.rs` y errores en `ui/help_texts/faults.rs`, con `NOT_HERE` si en ese
+  sistema no pasa): cada error con Qué pasó / Tus datos / Qué hacer, y
   «¿Por qué?» (`help::why`) debajo de cada error, que se abre AHÍ, sin cambiar de página. Un test lee el
   código: un texto nuevo del motor falla hasta explicarlo o ponerlo en `NOT_ERRORS`.
 - «Liberar» en «Listo» NO cambia de página (pedido por el usuario): `ManagerState::freeing`.
@@ -414,6 +422,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   en `WM_NCCALCSIZE` y contesta `WM_NCHITTEST`, así Windows sigue moviendo, estirando,
   acomodando (`HTMAXBUTTON`) y poniendo sombra. Todo lo que se dibuje en esa franja
   arrastra la ventana, menos lo que `add` devuelve como zonas que se pulsan (`holes`). Si falla, queda la barra de Windows.
+  En Linux sí va sin la del escritorio, y mover y estirar se le piden a él (`ui/sys/linux/window_bar.rs`).
 - `ui/motion/`: dentro de `ctx.data_mut(|d| …)` no se puede volver a usar `ctx`: se queda bloqueado.
 - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
 - egui: `allocate_new_ui` puede mover el cursor hacia atrás; para dibujar en un hueco ya

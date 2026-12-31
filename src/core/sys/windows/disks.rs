@@ -88,7 +88,7 @@ pub fn disks() -> Vec<Disk> {
                 matches!(GetDriveTypeW(root.as_ptr()), REMOVABLE | FIXED)
                     && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0
             };
-            (ok && total > 0).then_some(Disk { letter, free, total })
+            (ok && total > 0).then(|| Disk { root: format!("{letter}\\").into(), label: letter, open: true, free, total })
         })
         .collect()
 }
@@ -184,7 +184,7 @@ mod tests {
         let windir = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let root = drive_root(&windir).unwrap();
         let disks = disks();
-        let d = disks.iter().find(|d| root == Path::new(&format!("{}\\", d.letter))).unwrap();
+        let d = disks.iter().find(|d| root == Path::new(&format!("{}\\", d.label))).unwrap();
         assert!(d.free <= d.total);
     }
 

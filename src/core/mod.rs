@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::tr;
 use cause::Cause;
-use i18n::t;
+use i18n::{os, t};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum LinkKind {
@@ -50,8 +50,6 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    pub const ALL: [LinkKind; 3] = [LinkKind::Symlink, LinkKind::Junction, LinkKind::Hardlink];
-
     pub fn label(self) -> &'static str {
         match self {
             LinkKind::Symlink => "Symlink",
@@ -73,7 +71,7 @@ impl LinkKind {
     pub fn summary(self) -> &'static str {
         use i18n::t;
         match self {
-            LinkKind::Symlink => t("Flexible; puede pedir permiso", "Flexible; may need permission"),
+            LinkKind::Symlink => os!(t("Flexible; puede pedir permiso", "Flexible; may need permission"), t("El de siempre en Linux", "The usual one on Linux")),
             LinkKind::Junction => t("La recomendada para carpetas", "Recommended for folders"),
             LinkKind::Hardlink => t("Solo archivos del mismo disco", "Only files on the same drive"),
         }
@@ -82,11 +80,14 @@ impl LinkKind {
     pub fn tooltip(self) -> &'static str {
         use i18n::t;
         match self {
-            LinkKind::Symlink => t(
-                "Enlace simbólico: funciona con archivos y carpetas, incluso en otro disco.\n\
-                 Requiere el Modo de desarrollador o abrir PathShift como administrador.",
-                "Symbolic link: works with files and folders, even on another drive.\n\
-                 Needs Developer Mode or running PathShift as administrator.",
+            LinkKind::Symlink => os!(
+                t(
+                    "Enlace simbólico: funciona con archivos y carpetas, incluso en otro disco.\n\
+                     Requiere el Modo de desarrollador o abrir PathShift como administrador.",
+                    "Symbolic link: works with files and folders, even on another drive.\n\
+                     Needs Developer Mode or running PathShift as administrator.",
+                ),
+                t("Enlace simbólico: funciona con archivos y carpetas, incluso en otro disco.", "Symbolic link: works with files and folders, even on another drive."),
             ),
             LinkKind::Junction => t(
                 "Junction: solo carpetas, puede apuntar a otro disco local.\n\
@@ -131,9 +132,12 @@ impl fmt::Display for LinkError {
             LinkError::TargetNotDir(p) => {
                 f.write_str(&tr!("el destino {} no es una carpeta", "the target {} is not a folder", p.display()))
             }
-            LinkError::PrivilegeNotHeld => f.write_str(t(
-                "Se requiere Developer Mode (o ejecutar como administrador) para crear symlinks",
-                "Creating symlinks needs Developer Mode (or running as administrator)",
+            LinkError::PrivilegeNotHeld => f.write_str(os!(
+                t(
+                    "Se requiere Developer Mode (o ejecutar como administrador) para crear symlinks",
+                    "Creating symlinks needs Developer Mode (or running as administrator)",
+                ),
+                t("Linux no deja crear un enlace en esa carpeta", "Linux does not allow creating a link in that folder"),
             )),
             LinkError::NotImplemented(k) => {
                 f.write_str(&tr!("{} todavía no está implementado", "{} is not implemented yet", k.label()))

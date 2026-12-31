@@ -25,7 +25,7 @@ fn from_langid(id: u16) -> Lang {
 }
 
 /// ¿Tiene Windows las aplicaciones en modo claro? (Si no se sabe, no.)
-pub fn windows_is_light() -> bool {
+pub fn is_light() -> bool {
     let key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     registry_u32(HKEY_CURRENT_USER, key, "AppsUseLightTheme") == Some(1)
 }

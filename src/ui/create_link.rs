@@ -15,8 +15,9 @@ use crate::app::SharedJournal;
 use crate::core::batch::{self, Item};
 use crate::core::preflight::{self, SpaceForecast};
 use crate::core::settings::{Settings, Shortcut};
+use crate::core::sys::links::ASKS_PERMISSION;
 use crate::core::volume::Disk;
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::{self, count, detector, LinkKind};
 use crate::tr;
 
@@ -235,13 +236,16 @@ fn start_dir(near: &str, last: Option<PathBuf>) -> Option<PathBuf> {
             return Some(existing.to_path_buf());
         }
     }
-    // Sin nada: que decida Windows (no la carpeta desde donde se lanzó la app,
+    // Sin nada: que decida el sistema (no la carpeta desde donde se lanzó la app,
     // que suele ser Descargas o la carpeta del .exe).
     last.filter(|p| p.is_dir())
 }
 
 /// Aviso si se eligió Symlink pero este proceso no puede crearlos.
 pub(super) fn symlink_hint(ui: &mut egui::Ui, kind: LinkKind) {
+    if !ASKS_PERMISSION {
+        return;
+    }
     theme::unfold_still(ui, "symlink", kind == LinkKind::Symlink && !detector::can_create_symlinks(), |ui| {
         ui.colored_label(
             yellow(),
@@ -484,7 +488,7 @@ fn link_many_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, di
         |ui| {
             let detail = t("Cada uno con el nombre de su carpeta", "Each with the name of its folder");
             Head { role: t("Los enlaces estarán en", "The links will be in"), side: "", glyph: icon::LINK, name: name_of(&place), empty: t("Elige dónde", "Choose where"), detail, add: false }.show(ui);
-            browse = ui.add_enabled_ui(!finished, |ui| move_visual::path_field(ui, typed, r"C:\Users\X\Juegos")).inner;
+            browse = ui.add_enabled_ui(!finished, |ui| move_visual::path_field(ui, typed, os!(r"C:\Users\X\Juegos", "/home/x/Juegos"))).inner;
         },
         |ui| {
             let name = Some(count(list.len() as u64, t("carpeta", "folder"), t("carpetas", "folders")));
@@ -506,7 +510,6 @@ fn link_many_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState, cfg: &Settings, di
         }
     }
     st.settle();
-    ui.add_space(theme::GAP);
     move_visual::kind_card(ui, &mut st.kind, |k| k == LinkKind::Symlink);
     symlink_hint(ui, st.kind);
     aims
@@ -580,7 +583,7 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         |ui| {
             let detail = inside(&link, t("Una ruta que aún no exista", "A path that does not exist yet"));
             Head { role: t("El enlace estará en", "The link will be at"), side: "", glyph: icon::LINK, name: name_of(&link), empty: t("Elige dónde", "Choose where"), detail: &detail, add: false }.show(ui);
-            pick_link = move_visual::path_field(ui, &mut st.link_path, r"C:\Users\X\Juegos\MiJuego");
+            pick_link = move_visual::path_field(ui, &mut st.link_path, os!(r"C:\Users\X\Juegos\MiJuego", "/home/x/Juegos/MiJuego"));
             // Mientras se cierra sigue hablando de la ruta que ya existía.
             let id = ui.id().with("taken");
             if taken {
@@ -595,7 +598,7 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
         |ui| {
             let detail = inside(&target, t("Una carpeta que ya tengas", "A folder you already have"));
             add = Head { role: t("Apunta a", "Points to"), side: "", glyph: icon::FOLDER, name: name_of(&target), empty: t("Elige la carpeta", "Choose the folder"), detail: &detail, add: true }.show(ui);
-            pick_target = motion::swap(ui, "to", 1, |ui| move_visual::path_field(ui, &mut st.target_path, r"D:\Juegos\MiJuego"));
+            pick_target = motion::swap(ui, "to", 1, |ui| move_visual::path_field(ui, &mut st.target_path, os!(r"D:\Juegos\MiJuego", "/mnt/datos/Juegos/MiJuego")));
         },
     );
     if pick_link {
@@ -612,7 +615,6 @@ fn link_only_boxes(ui: &mut egui::Ui, st: &mut LinkOnlyState) {
             st.use_shortcut(side, &path);
         }
     }
-    ui.add_space(theme::GAP);
     move_visual::kind_card(ui, &mut st.kind, |k| k == LinkKind::Symlink);
     symlink_hint(ui, st.kind);
 }
@@ -719,6 +721,7 @@ fn free_sibling(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::safe_fs::test_util::{native, TempDir};
 
     #[test]
     fn start_dir_prefers_field_then_last_then_windows() {
@@ -735,10 +738,9 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn several_folders_get_their_links_in_one_place() {
-        let tmp = crate::core::safe_fs::test_util::TempDir::new();
-        let dirs = [r"a\Fotos", r"b\Fotos", "Musica"].map(|n| tmp.path().join(n));
+        let tmp = TempDir::new();
+        let dirs = ["a/Fotos", "b/Fotos", "Musica"].map(|n| tmp.path().join(native(n)));
         dirs.iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
         let mut st = LinkOnlyState::default();
         st.add_targets(&dirs[..1]);

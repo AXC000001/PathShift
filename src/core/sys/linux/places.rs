@@ -26,6 +26,11 @@ fn xdg(var: &str, usual: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(home()?.join(usual)))
 }
 
+/// Donde los programas guardan sus ajustes (`~/.config`).
+pub fn config_dir() -> Option<PathBuf> {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
 /// Carpeta de datos (`~/.local/share/PathShift`).
 pub fn data_dir() -> Option<PathBuf> {
     Some(xdg("XDG_DATA_HOME", ".local/share")?.join("PathShift"))
@@ -96,7 +101,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
     let all = [
         (name("Datos", "Data"), xdg("XDG_DATA_HOME", ".local/share")),
         (name("Caché", "Cache"), xdg("XDG_CACHE_HOME", ".cache")),
-        (name("Ajustes", "Config"), xdg("XDG_CONFIG_HOME", ".config")),
+        (name("Ajustes", "Config"), config_dir()),
     ];
     all.into_iter().filter_map(|(name, path)| Some(Shortcut { name, path: path? })).collect()
 }

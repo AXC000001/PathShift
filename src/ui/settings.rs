@@ -21,9 +21,11 @@ use crate::core::i18n::t;
 use crate::core::interface::Interface;
 use crate::core::keys::{Act, Combo};
 use crate::core::settings::{LinksOrder, Settings, WindowPlace};
+use crate::core::sys::links::ASKS_PERMISSION;
 use super::{dock, green, help, red, theme, yellow};
 use super::shortcuts::Lists;
 use super::stepper::{self, Choice};
+use super::sys::tray;
 
 pub use data::DataRequest;
 use data::data_section;
@@ -358,14 +360,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
     }
     // En «Avanzado» sale junto a lo que se acaba de tocar.
     help::notice(ui, "message", st.message.as_ref().filter(|_| st.group != Group::Advanced).map(said), (0.0, 8.0));
-    let sections: &[fn(&mut egui::Ui, &mut SettingsState)] = match st.group {
-        Group::Look => &[look_section, place_section],
-        Group::Effects => &[style_section, sample_section, fx_section],
-        Group::General => &[general_section, closing_section, defaults_section, explorer_section, about_section],
-        Group::Keys => &[page_keys_section, view_keys_section, fixed_keys_section],
-        Group::Help => &[|ui, st| help::show(ui, &mut st.help)],
-        Group::Advanced => &[symlink_section, data_section, expert_section],
-    };
+    let sections = sections(st.group);
     theme::page_turn(ui, "settings", st.group as usize, st.group as u8, |ui| {
         for (n, section) in sections.iter().enumerate() {
             if n > 0 {
@@ -374,6 +369,27 @@ pub fn show(ui: &mut egui::Ui, st: &mut SettingsState) {
             section(ui, st);
         }
     });
+}
+
+type Section = fn(&mut egui::Ui, &mut SettingsState);
+
+/// Lo que hay en cada grupo, sin lo que este sistema no tiene.
+fn sections(group: Group) -> Vec<Section> {
+    let all: &[(bool, Section)] = match group {
+        Group::Look => &[(true, look_section), (true, place_section)],
+        Group::Effects => &[(true, style_section), (true, sample_section), (true, fx_section)],
+        Group::General => &[
+            (true, general_section),
+            (tray::OFFERED, closing_section),
+            (true, defaults_section),
+            (shell_menu::OFFERED, explorer_section),
+            (true, about_section),
+        ],
+        Group::Keys => &[(true, page_keys_section), (true, view_keys_section), (true, fixed_keys_section)],
+        Group::Help => &[(true, |ui, st| help::show(ui, &mut st.help))],
+        Group::Advanced => &[(ASKS_PERMISSION, symlink_section), (true, data_section), (true, expert_section)],
+    };
+    all.iter().filter(|(here, _)| *here).map(|(_, section)| *section).collect()
 }
 
 /// Un mensaje, con su «¿Por qué?» si es un error.

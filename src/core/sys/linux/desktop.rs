@@ -1,8 +1,8 @@
-//! Cómo tiene puesto Linux el usuario: idioma, permisos y versión. Los colores, las animaciones y la rueda del escritorio
-//! faltan (etapa 5): mientras, lo más común.
+//! Cómo tiene puesto Linux el usuario: idioma, colores, animaciones, permisos y versión.
 
 use std::io;
 
+use super::taste::taste;
 use crate::core::i18n::Lang;
 
 /// Idioma del escritorio: español si está en español, inglés en cualquier otro caso.
@@ -17,17 +17,19 @@ fn from_locale(name: &str) -> Lang {
     if name.split(['_', '.', '@']).next() == Some("es") { Lang::Es } else { Lang::En }
 }
 
-pub fn windows_is_light() -> bool {
-    false
+/// ¿Tiene el escritorio en modo claro? (Si no se sabe, no.)
+pub fn is_light() -> bool {
+    taste().light
 }
 
+/// Tiene puestas las animaciones.
 pub fn animations() -> bool {
-    true
+    taste().moves
 }
 
 /// Líneas por giro. `None`: una pantalla entera.
 pub fn wheel_lines() -> Option<f32> {
-    Some(3.0)
+    Some(taste().lines)
 }
 
 /// Para las letras que no tenga la de PathShift.

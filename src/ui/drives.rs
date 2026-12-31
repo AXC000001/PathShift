@@ -91,7 +91,7 @@ pub fn show(ui: &mut egui::Ui, disks: &[Disk], forecast: &[SpaceForecast], look:
 
 /// Lo que llega menos lo que se va.
 fn change(d: &Disk, forecast: &[SpaceForecast]) -> Option<Change> {
-    let sum = |drive: fn(&SpaceForecast) -> &String| forecast.iter().filter(|f| *drive(f) == d.letter).map(|f| f.bytes).sum::<u64>();
+    let sum = |drive: fn(&SpaceForecast) -> &String| forecast.iter().filter(|f| *drive(f) == d.label).map(|f| f.bytes).sum::<u64>();
     let (leaves, arrives) = (sum(|f| &f.source_drive), sum(|f| &f.dest_drive));
     match arrives.cmp(&leaves) {
         std::cmp::Ordering::Greater => Some(Change::Arrives(arrives - leaves)),
@@ -109,7 +109,7 @@ fn narrow(ui: &mut egui::Ui, d: &Disk, height: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let at = |y: f32| rect.center_top() + egui::vec2(0.0, y);
     let full = height >= 60.0;
-    write(ui, at(if full { 14.0 } else { 7.0 }), d.letter.clone(), theme::colors().text);
+    write(ui, at(if full { 14.0 } else { 7.0 }), super::shortcuts::letters(&d.name()), theme::colors().text);
     let (bar, thick) = if full { (28.0, 6.0) } else { (16.5, 2.5) };
     if full {
         write(ui, at(48.0), format!("{:.0} %", d.used() * 100.0), theme::level(d.used()));
@@ -121,19 +121,30 @@ fn narrow(ui: &mut egui::Ui, d: &Disk, height: f32) {
 /// Casilla de la cuadrícula: letra, lo lleno que está y su barra.
 fn tile(ui: &mut egui::Ui, rect: egui::Rect, d: &Disk, change: Option<Change>) {
     let at = |y: f32| rect.center_top() + egui::vec2(0.0, y);
-    ui.painter().text(at(14.0), egui::Align2::CENTER_CENTER, &d.letter, egui::FontId::proportional(theme::SIZE_BODY), theme::colors().text);
+    centered_name(ui, at(14.0), rect.width() - 8.0, d.name());
     write(ui, at(34.0), format!("{:.0} %", d.used() * 100.0), theme::level(d.used()));
     let bar = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 48.0), egui::vec2(rect.width() - 16.0, 6.0));
     theme::inside(ui, bar, egui::Layout::top_down(egui::Align::Min), |ui| super::move_visual::space_meter(ui, d, change));
     help(ui, rect, d, change);
 }
 
+/// El nombre del disco. Si no cabe, se corta y se desliza bajo el mouse.
+fn centered_name(ui: &mut egui::Ui, center: egui::Pos2, width: f32, name: String) {
+    let whole = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(theme::SIZE_BODY), theme::colors().text);
+    if whole.size().x <= width {
+        ui.painter().galley(center - whole.size() / 2.0, whole, theme::colors().text);
+    } else {
+        let room = egui::Rect::from_center_size(center, egui::vec2(width, whole.size().y));
+        theme::inside(ui, room, egui::Layout::left_to_right(egui::Align::Center), |ui| theme::slide_quiet(ui, name));
+    }
+}
+
 /// Al pasar el ratón: los números completos.
 fn help(ui: &egui::Ui, rect: egui::Rect, d: &Disk, change: Option<Change>) {
-    ui.interact(rect, ui.id().with(&d.letter), egui::Sense::hover()).on_hover_ui(|ui| {
+    ui.interact(rect, ui.id().with(&d.label), egui::Sense::hover()).on_hover_ui(|ui| {
         ui.label(tr!(
             "{} {} libres de {}", "{} {} free of {}",
-            d.letter,
+            d.label,
             human_bytes(d.free),
             human_bytes(d.total)
         ));
@@ -151,7 +162,12 @@ fn disk_row(ui: &mut egui::Ui, d: &Disk, change: Option<Change>) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 20.0;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&d.letter).color(theme::colors().text));
+            // Lo que deja «100 % lleno», a la derecha.
+            const FULL_W: f32 = 80.0;
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - FULL_W);
+                theme::slide_quiet(ui, egui::RichText::new(d.name()).color(theme::colors().text));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let text = tr!("{:.0} % lleno", "{:.0} % full", used * 100.0);
                 ui.label(egui::RichText::new(text).size(theme::SIZE_SMALL).color(theme::level(used)));

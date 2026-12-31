@@ -3,8 +3,9 @@
 use eframe::egui;
 use egui_phosphor::regular as icon;
 
+use crate::tr;
 use crate::core::effects::{self, Fx, Preset};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::ui::{motion, theme, yellow};
 use crate::ui::create_link::label_cell;
 use super::SettingsState;
@@ -17,22 +18,23 @@ pub(super) struct Sample {
     window: bool,
 }
 
-/// Estilos ya hechos. Si Windows no quiere animaciones, manda Windows.
+/// Estilos ya hechos. Si el sistema no quiere animaciones, manda el sistema.
 pub(super) fn style_section(ui: &mut egui::Ui, st: &mut SettingsState) {
     let moves = motion::windows_moves(ui.ctx());
-    // Windows puede cambiarlo con esta página delante.
+    // El sistema puede cambiarlo con esta página delante.
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     theme::card(ui, Some(t("Estilo", "Style")), |ui| {
         let now = st.settings.effects.preset();
+        let desktop = os!("Windows", t("Tu escritorio", "Your desktop"));
         if moves {
             // En la misma línea: que ajustar a mano no empuje la página bajo el ratón.
-            let on = t("Windows tiene las animaciones encendidas.", "Windows has animations turned on.");
+            let on = tr!("{desktop} tiene las animaciones encendidas.", "{desktop} has animations turned on.");
             let own = t("Personalizado: lo ajustaste a tu gusto.", "Custom: you adjusted it to your liking.");
-            theme::help(ui, &if now.is_none() { format!("{on} {own}") } else { on.to_owned() });
+            theme::help(ui, &if now.is_none() { format!("{on} {own}") } else { on });
         } else {
-            theme::status(ui, yellow(), t(
-                "Windows tiene las animaciones apagadas, así que aquí también. Tus ajustes se guardan para cuando las enciendas.",
-                "Windows has animations turned off, so they are off here too. Your settings are kept for when you turn them on.",
+            theme::status(ui, yellow(), &tr!(
+                "{desktop} tiene las animaciones apagadas, así que aquí también. Tus ajustes se guardan para cuando las enciendas.",
+                "{desktop} has animations turned off, so they are off here too. Your settings are kept for when you turn them on.",
             ));
         }
         ui.add_space(4.0);

@@ -3,7 +3,7 @@
 use eframe::egui;
 
 use crate::tr;
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::interface::{Interface, MenuPlace, PanelView};
 use crate::core::keys::Act;
 use crate::core::settings::ColorMode;
@@ -78,7 +78,7 @@ fn set_row<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, value: &mut T, o
 /// Colores de la app. Se aplican al momento y se guardan.
 fn colors_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
     let options = [
-        (ColorMode::Windows, t("Según Windows", "Same as Windows")),
+        (ColorMode::Windows, os!(t("Según Windows", "Same as Windows"), t("Según el sistema", "Same as the system"))),
         (ColorMode::Abyss, t("Abismo", "Abyss")),
         (ColorMode::Deep, t("Profundo", "Deep blue")),
         (ColorMode::Retro, t("Retro (el original)", "Retro (the original)")),
@@ -90,8 +90,9 @@ fn colors_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
         st.settings.colors = new;
         st.persist_or_warn();
     }
-    let note = t("Cambia solo cuando cambias Windows entre claro y oscuro.", "Changes by itself when you switch Windows between light and dark.");
-    hint(ui, "windows_colors", st.settings.colors == ColorMode::Windows, note);
+    let desktop = os!("Windows", t("tu escritorio", "your desktop"));
+    let note = tr!("Cambia solo cuando cambias {desktop} entre claro y oscuro.", "Changes by itself when you switch {desktop} between light and dark.");
+    hint(ui, "windows_colors", st.settings.colors == ColorMode::Windows, &note);
 }
 
 /// Una explicación que solo hace falta con cierta opción puesta.

@@ -608,8 +608,7 @@ impl PathShiftApp {
     fn open_requests(&mut self, ctx: &egui::Context) {
         while let Ok(folders) = self.requests.try_recv() {
             self.come_back();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            window::come_front(ctx);
             if !folders.is_empty() && !self.busy() {
                 self.tab = Tab::Move;
                 self.create_link.add_folders(&folders);
@@ -697,7 +696,9 @@ impl PathShiftApp {
                 }
                 return;
             }
-            if let (Some(outer), Some(inner)) = (v.outer_rect, v.inner_rect) {
+            // En Wayland no se sabe dónde está la ventana, pero sí lo que mide.
+            let known = |rect: Option<egui::Rect>| rect.or((!cfg!(windows)).then_some(i.screen_rect));
+            if let (Some(outer), Some(inner)) = (known(v.outer_rect), known(v.inner_rect)) {
                 let title = outer.center_top() + egui::vec2(0.0, 15.0);
                 self.place = Some(WindowPlace {
                     pos: [outer.min.x * zoom, outer.min.y * zoom],

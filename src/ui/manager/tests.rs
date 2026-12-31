@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::app::{lock, SharedJournal};
-use crate::core::LinkKind;
+use crate::core::i18n::os;
 use crate::core::journal::{Journal, Operation, Stage};
-use crate::core::preflight::{BACKUP_SUFFIX, with_suffix};
-use crate::core::safe_fs::test_util::{remove_empty, TempDir};
+use crate::core::preflight::{BACKUP_SUFFIX, drive_label, with_suffix};
+use crate::core::safe_fs::test_util::{full, native, other, remove_empty, TempDir};
 use crate::core::settings::{LinksOrder, Settings};
+use crate::core::sys::links::USUAL;
 use crate::ui::{green, motion, theme};
 use super::{Freeing, ManagerState, show};
 use super::confirm::{Action, Confirm};
@@ -22,9 +23,9 @@ use super::totals::{Moved, moved_totals};
 fn op(id: u64, source: &str, bytes: u64) -> Operation {
     Operation {
         id,
-        source: source.into(),
-        dest: format!(r"D:\{id}").into(),
-        kind: LinkKind::Junction,
+        source: full(source),
+        dest: other(&id.to_string()),
+        kind: USUAL,
         same_volume: false,
         stage: Stage::Done,
         created_dirs: vec![],
@@ -43,7 +44,7 @@ fn op(id: u64, source: &str, bytes: u64) -> Operation {
 #[test]
 fn history_keeps_only_what_needs_nothing() {
     let stage = |id, s| {
-        let mut o = op(id, r"C:\a", 1);
+        let mut o = op(id, "a", 1);
         o.stage = s;
         o
     };
@@ -62,14 +63,13 @@ fn history_keeps_only_what_needs_nothing() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_list_can_be_sorted_and_filtered() {
-    let row = |id, source: &str, dest: &str, bytes| {
+    let row = |id, source: &str, dest: PathBuf, bytes| {
         let mut o = op(id, source, bytes);
-        o.dest = dest.into();
+        o.dest = dest;
         Row { op: o, left: vec![] }
     };
-    let list = || vec![row(4, r"C:\x\beta", r"E:\1", 5), row(3, r"C:\x\Alfa", r"D:\2", 9), row(2, r"C:\x\zeta", r"D:\3", 9)];
+    let list = || vec![row(4, "x/beta", other("1"), 5), row(3, "x/Alfa", full("2"), 9), row(2, "x/zeta", full("3"), 9)];
     for (order, expect) in [
         (LinksOrder::Recent, [4, 3, 2]),
         (LinksOrder::Name, [3, 4, 2]),
@@ -84,7 +84,7 @@ fn the_list_can_be_sorted_and_filtered() {
     let mut rows = list();
     rows[1].op.stage = Stage::RollbackFailed; // con problemas
     rows[2].op.stage = Stage::Undone; // solo ocupa espacio
-    rows[2].left = vec![r"D:\3".into()];
+    rows[2].left = vec![full("3")];
     let ids = |shown| rows.iter().filter(|r| is_shown(r, shown, &HashMap::new(), r.op.id == 4)).map(|r| r.op.id).collect::<Vec<_>>();
     assert_eq!(ids(Shown::All), [4, 3, 2]);
     assert_eq!(ids(Shown::Problems), [3]);
@@ -92,29 +92,32 @@ fn the_list_can_be_sorted_and_filtered() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn totals_count_only_linked_moves_per_source_drive() {
-    let mut undone = op(3, r"C:\c", 1000);
+    let mut undone = op(3, "c", 1000);
     undone.stage = Stage::Undone;
-    let mut registered = op(4, r"C:\d", 1000);
+    let mut registered = op(4, "d", 1000);
     registered.registered = true;
-    let mut same = op(5, r"C:\e", 1000);
+    let mut same = op(5, "e", 1000);
     same.same_volume = true;
+    let mut low = op(2, "b", 50);
+    low.source = os!(r"c:\b".into(), low.source);
+    let mut far = op(6, "", 7);
+    far.source = other("f");
     let ops = [
-        op(1, r"C:\a", 100),
-        op(2, r"c:\b", 50),
+        op(1, "a", 100),
+        low,
         undone,
         registered,
         same,
-        op(6, r"E:\f", 7),
+        far,
     ];
     // Solo la operación 1 conserva su respaldo.
     let totals = moved_totals(&ops, |o| o.id == 1);
     assert_eq!(
         totals,
         vec![
-            Moved { drive: "C:".into(), bytes: 150, folders: 2, pending: 100 },
-            Moved { drive: "E:".into(), bytes: 7, folders: 1, pending: 0 },
+            Moved { drive: drive_label(&full("a")), bytes: 150, folders: 2, pending: 100 },
+            Moved { drive: drive_label(&other("f")), bytes: 7, folders: 1, pending: 0 },
         ]
     );
 }
@@ -252,7 +255,7 @@ fn a_row_opens_with_its_actions() {
 #[test]
 fn the_history_folds_little_by_little_both_ways() {
     let ctx = egui::Context::default();
-    let history = [op(1, r"C:\uno", 10), op(2, r"C:\dos", 10)];
+    let history = [op(1, "uno", 10), op(2, "dos", 10)];
     let mut time = 0.0;
     let mut frame = |events: Vec<egui::Event>| {
         time += 0.03;
@@ -374,11 +377,10 @@ fn what_changes_on_disk_shows_up_by_itself() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn what_is_ticked_is_what_gets_freed() {
     let mut b = Bench::new(&[("a", "Google"), ("b", "Google"), ("a", "Juego"), ("a", "Roto")]);
     // El respaldo del que no funciona no se ofrece.
-    remove_empty(&b.tmp.path().join(r"Datos\a-Roto"));
+    remove_empty(&b.tmp.path().join(native("Datos/a-Roto")));
     let asked = |b: &mut Bench| b.st.confirm.take().map(|c| c.many.iter().map(|(o, _)| o.id).collect::<Vec<_>>());
     b.press("Liberar todo: 3.0 GB");
     assert!(asked(&mut b).is_some_and(|ids| ids.len() == 3 && !ids.contains(&4)));
@@ -398,31 +400,29 @@ fn what_is_ticked_is_what_gets_freed() {
 
 /// Los que ya no existen salen aparte y se quitan sin tocar nada más.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn links_that_no_longer_exist_are_taken_off_the_list() {
     let mut b = Bench::new(&[("a", "Perdido"), ("a", "Conserva"), ("a", "Bien")]);
-    let at = |b: &Bench, p: &str| b.tmp.path().join(p);
+    let at = |b: &Bench, p: &str| b.tmp.path().join(native(p));
     for name in ["Perdido", "Conserva"] {
-        crate::core::safe_fs::remove_link(&at(&b, &format!(r"a\{name}"))).unwrap();
-        remove_empty(&at(&b, &format!(r"Datos\a-{name}")));
+        crate::core::safe_fs::remove_link(&at(&b, &format!("a/{name}"))).unwrap();
+        remove_empty(&at(&b, &format!("Datos/a-{name}")));
     }
     // El segundo todavía tiene su respaldo: no se ofrece quitarlo.
-    remove_empty(&with_suffix(&at(&b, r"a\Perdido"), BACKUP_SUFFIX));
+    remove_empty(&with_suffix(&at(&b, "a/Perdido"), BACKUP_SUFFIX));
     assert!(b.reads("1 enlace ya no existe") && b.reads("Conserva"));
     assert!(!b.reads("Perdido"));
     b.press("1 enlace ya no existe");
     assert!(b.reads("Perdido"), "dice cuál es");
     b.press("Quitar de la lista");
     assert_eq!(lock(&b.journal).ops().iter().map(|o| o.id).collect::<Vec<_>>(), [2, 3]);
-    assert!(!b.reads("ya no existe") && with_suffix(&at(&b, r"a\Conserva"), BACKUP_SUFFIX).is_dir());
+    assert!(!b.reads("ya no existe") && with_suffix(&at(&b, "a/Conserva"), BACKUP_SUFFIX).is_dir());
 }
 
 /// Con varios, uno que falla no detiene a los demás y se dice cuál fue.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn several_are_undone_even_if_one_fails() {
     let b = Bench::new(&[("a", "Uno"), ("a", "Dos"), ("a", "Tres")]);
-    remove_empty(&b.tmp.path().join(r"Datos\a-Dos"));
+    remove_empty(&b.tmp.path().join(native("Datos/a-Dos")));
     let many = lock(&b.journal).ops().iter().map(|o| (o.clone(), PathBuf::new())).collect();
     let job = start_job(&b.ctx, b.journal.clone(), &Confirm::many(Action::UndoMany, many).unwrap(), false);
     let done = job.rx.recv().unwrap().ok().unwrap();

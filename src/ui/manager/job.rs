@@ -12,7 +12,7 @@ use crate::tr;
 use crate::app::{lock, SharedJournal};
 use crate::core::{count, health, human_bytes, mover};
 use crate::core::awake::Awake;
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t, BIN};
 use crate::core::journal::{Journal, Operation};
 use crate::ui::{green, motion, red, theme, yellow};
 use crate::ui::rate::Rate;
@@ -76,7 +76,7 @@ pub(super) fn start_job(ctx: &egui::Context, journal: SharedJournal, c: &Confirm
                     if permanent {
                         tr!("\u{E184} {what} borrados para siempre: {size} libres.", "\u{E184} {what} deleted forever: {size} freed.")
                     } else {
-                        tr!("\u{E184} {what} en la Papelera. Vacíala para recuperar {size}.", "\u{E184} {what} in the Recycle Bin. Empty it to get {size} back.")
+                        tr!("\u{E184} {what} en la Papelera. Vacíala para recuperar {size}.", "\u{E184} {what} in the {BIN}. Empty it to get {size} back.")
                     }
                 };
                 each(&many, |op, _| mover::release_space(&mut j, op.id, permanent), done)
@@ -111,7 +111,7 @@ fn one_job(j: &mut Journal, action: Action, op: &Operation, target: &Path, count
                 )
             } else {
                 tr!(
-                    "\u{E184} Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.", "\u{E184} Backup sent to the Recycle Bin. Empty it to free the space on {}.",
+                    "\u{E184} Respaldo enviado a la Papelera. Vacíala para liberar el espacio en {}.", "\u{E184} Backup sent to the {BIN}. Empty it to free the space on {}.",
                     drive_of(&op.source)
                 )
             }
@@ -126,7 +126,7 @@ fn one_job(j: &mut Journal, action: Action, op: &Operation, target: &Path, count
             if permanent {
                 t("\u{E184} Sobrantes borrados para siempre.", "\u{E184} Leftovers deleted forever.").to_owned()
             } else {
-                t("\u{E184} Sobrantes enviados a la Papelera.", "\u{E184} Leftovers sent to the Recycle Bin.").to_owned()
+                tr!("\u{E184} Sobrantes enviados a la Papelera.", "\u{E184} Leftovers sent to the {BIN}.")
             }
         }),
         Action::Rename => {
@@ -195,7 +195,7 @@ pub(super) fn show_progress(ui: &mut egui::Ui, job: &Job) {
                 Action::Repair | Action::Relink | Action::RepairMany => t("Reparando el enlace…", "Repairing the link…"),
                 Action::Rename => t("Renombrando…", "Renaming…"),
                 _ if job.permanent => t("Borrando…", "Deleting…"),
-                _ => t("Enviando a la Papelera…", "Sending to the Recycle Bin…"),
+                _ => os!(t("Enviando a la Papelera…", "Sending to the Recycle Bin…"), t("Enviando a la Papelera…", "Sending to the trash…")),
             });
         });
     }

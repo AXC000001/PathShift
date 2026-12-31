@@ -6,9 +6,11 @@ use eframe::egui;
 
 use crate::tr;
 use crate::core::{LinkKind, shell_menu, update};
-use crate::core::i18n::{Lang, t};
+use crate::core::sys::links::KINDS;
+use crate::core::i18n::{Lang, os, t};
 use crate::ui::{green, help, red, theme, yellow};
 use crate::ui::create_link::{path_row, pick_folder, symlink_hint};
+use crate::ui::move_visual::OTHER_DRIVE;
 use crate::ui::stepper::Choice;
 use super::{choice_row, SettingsState};
 use super::look::hint;
@@ -124,7 +126,7 @@ fn language_rows(ui: &mut egui::Ui, st: &mut SettingsState) {
         st.settings.language = Some(chosen);
         st.persist_or_warn();
     }
-    hint(ui, "windows_language", st.settings.language.is_none(), t("Elegido según el idioma de Windows.", "Chosen from the Windows language."));
+    hint(ui, "windows_language", st.settings.language.is_none(), os!(t("Elegido según el idioma de Windows.", "Chosen from the Windows language."), t("Elegido según el idioma del sistema.", "Chosen from the system language.")));
 }
 
 pub(super) fn defaults_section(ui: &mut egui::Ui, st: &mut SettingsState) {
@@ -139,16 +141,20 @@ pub(super) fn defaults_section(ui: &mut egui::Ui, st: &mut SettingsState) {
                  + the folder's name. Leave it empty to suggest nothing.",
             ),
             &mut st.settings.default_dest,
-            r"D:\AppData",
+            OTHER_DRIVE,
         ) {
             if let Some(p) = pick_folder(t("Carpeta de destino por defecto", "Default destination folder"), &st.settings.default_dest) {
                 st.settings.default_dest = p.display().to_string();
             }
         }
+        // Con uno solo no hay nada que elegir.
+        if KINDS.len() < 2 {
+            return;
+        }
         // Hardlink no sirve para carpetas: solo sale si ya estaba puesto a mano en el archivo.
         let current = st.settings.default_kind;
         let kinds: Vec<_> =
-            LinkKind::ALL.iter().filter(|k| **k != LinkKind::Hardlink || **k == current).map(|k| Choice::new(*k, k.label())).collect();
+            KINDS.iter().filter(|k| **k != LinkKind::Hardlink || **k == current).map(|k| Choice::new(*k, k.label())).collect();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(kind) = choice_row(ui, t("Tipo de enlace", "Link type"), current, &kinds) {

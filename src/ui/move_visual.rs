@@ -7,10 +7,12 @@ use eframe::egui::{self, Color32, RichText};
 use egui_phosphor::regular as icon;
 
 use super::shortcuts::{drop_on, Side};
+use super::sys::window;
 use super::{motion, theme};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::preflight::{self, drive_label, Scan};
 use crate::core::volume::{self, Disk};
+use crate::core::sys::links::KINDS;
 use crate::core::LinkKind;
 use crate::core::{count, human_bytes};
 use crate::tr;
@@ -65,9 +67,12 @@ pub enum Trip {
 
 /// «D: 210 GB libres», del disco de `p` (vacío si no se sabe).
 pub fn free_on(disks: &[Disk], p: &Path) -> String {
-    let disk = disks.iter().find(|d| d.letter == drive_label(p));
-    disk.map_or_else(String::new, |d| tr!("{} {} libres", "{} {} free", d.letter, human_bytes(d.free)))
+    let disk = disks.iter().find(|d| d.label == drive_label(p));
+    disk.map_or_else(String::new, |d| tr!("{} {} libres", "{} {} free", d.name(), human_bytes(d.free)))
 }
+
+/// Ejemplo de dónde guardar.
+pub const OTHER_DRIVE: &str = os!(r"D:\AppData", "/mnt/datos");
 
 /// Los dos recuadros. `scan` es lo medido por la última simulación (si vale).
 pub fn show(
@@ -97,14 +102,15 @@ pub fn show(
                 Some(s) => format!("{}, {}", human_bytes(s.bytes), count(s.files, t("archivo", "file"), t("archivos", "files"))),
                 None => match from.parent().filter(|_| from.file_name().is_some()) {
                     Some(parent) => parent.display().to_string(),
-                    None => t("Arrastra aquí una o varias, o usa un atajo", "Drag one or more here, or use a shortcut").to_owned(),
+                    None if window::takes_drops() => t("Arrastra aquí una o varias, o usa un atajo", "Drag one or more here, or use a shortcut").to_owned(),
+                    None => t("Copia una o varias y pulsa Ctrl + V, o usa un atajo", "Copy one or more and press Ctrl + V, or use a shortcut").to_owned(),
                 },
             };
             let glyph = if done { icon::LINK } else { icon::FOLDER };
             let head = Head { role: t("Desde", "From"), side: &if same_disk { String::new() } else { free(&from) }, glyph, name: name_of(&from), empty: t("Elige una carpeta", "Choose a folder"), detail: &detail, add: !done };
             clicked.add = head.show(ui);
             // Con varias, aquí va la lista (`move_link::list_boxes`).
-            clicked.browse_source = motion::swap(ui, "from", 1, |ui| path_field(ui, source, r"C:\Users\X\AppData\Roaming\Discord"));
+            clicked.browse_source = motion::swap(ui, "from", 1, |ui| path_field(ui, source, os!(r"C:\Users\X\AppData\Roaming\Discord", "/home/x/.config/discord")));
         },
         |ui| {
             let detail = match to.parent().filter(|_| to.file_name().is_some()) {
@@ -112,7 +118,7 @@ pub fn show(
                 None => t("Puede ser una carpeta que ya tengas", "It can be a folder you already have").to_owned(),
             };
             Head { role: t("Hacia", "To"), side: &free(&to), glyph: icon::FOLDER_PLUS, name: name_of(&to), empty: t("Elige dónde guardarla", "Choose where to keep it"), detail: &detail, add: false }.show(ui);
-            clicked.browse_dest = path_field(ui, dest, r"D:\AppData");
+            clicked.browse_dest = path_field(ui, dest, OTHER_DRIVE);
         },
     );
     clicked.dropped_from = drop_on(ui, top, Side::From);
@@ -133,25 +139,30 @@ pub fn pair(ui: &mut egui::Ui, trip: Trip, top: impl FnOnce(&mut egui::Ui), bott
     .inner
 }
 
-/// Tarjetas con los tipos de enlace, en su recuadro.
+/// Tarjetas con los tipos de enlace, en su recuadro. Si el sistema solo tiene uno, no hay nada que elegir.
 pub fn kind_card(ui: &mut egui::Ui, kind: &mut LinkKind, enabled: impl Fn(LinkKind) -> bool) {
+    if KINDS.len() < 2 {
+        return;
+    }
+    ui.add_space(theme::GAP);
     theme::card(ui, None, |ui| {
         ui.label(t("Tipo de enlace", "Link type"));
-        let options = LinkKind::ALL.map(|k| {
+        let option = |k: &LinkKind| {
             let glyph = match k {
                 LinkKind::Symlink => icon::LINK,
                 LinkKind::Junction => icon::FOLDER_SIMPLE_PLUS,
                 LinkKind::Hardlink => icon::FILE_PLUS,
             };
-            (k, glyph, k.label(), k.summary())
-        });
+            (*k, glyph, k.label(), k.summary())
+        };
+        let options: Vec<_> = KINDS.iter().map(option).collect();
         kind_help(theme::choices(ui, kind, &options, enabled));
     });
 }
 
 /// Ayuda de cada tipo de enlace al pasar el ratón.
 fn kind_help(resps: Vec<egui::Response>) {
-    for (k, resp) in LinkKind::ALL.iter().zip(resps) {
+    for (k, resp) in KINDS.iter().zip(resps) {
         if resp.sense.click {
             resp.on_hover_text(k.tooltip());
         } else {
@@ -229,7 +240,12 @@ impl Head<'_> {
             ui.label(RichText::new(self.glyph).size(theme::ICON_HUGE).color(theme::colors().teal));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let text = format!("{} {}", icon::PLUS, t("Agregar", "Add"));
-                let tip = t("Añadir más carpetas. Puedes marcar varias a la vez, arrastrarlas aquí o copiarlas en el Explorador y pegarlas con Ctrl + V.", "Add more folders. You can select several at once, drag them here, or copy them in File Explorer and paste them with Ctrl + V.");
+                let files = super::explorer();
+                let tip = if window::takes_drops() {
+                    tr!("Añadir más carpetas. Puedes marcar varias a la vez, arrastrarlas aquí o copiarlas en {files} y pegarlas con Ctrl + V.", "Add more folders. You can select several at once, drag them here, or copy them in {files} and paste them with Ctrl + V.")
+                } else {
+                    tr!("Añadir más carpetas. Puedes marcar varias a la vez, o copiarlas en {files} y pegarlas con Ctrl + V.", "Add more folders. You can select several at once, or copy them in {files} and paste them with Ctrl + V.")
+                };
                 let add = self.add && ui.add(theme::button(text).min_size(egui::vec2(0.0, theme::ROW_H))).on_hover_text(tip).clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -322,6 +338,7 @@ fn missing_space(free: u64, bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::safe_fs::test_util::full;
 
     #[test]
     fn missing_space_counts_the_safety_margin() {
@@ -331,13 +348,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn preview_adds_the_name_to_an_existing_folder() {
         let tmp = std::env::temp_dir();
         let mut p = DestPreview::default();
-        let source = r"C:\Users\X\AppData\Roaming\Discord-inventado";
+        let source = &full("x/Discord-inventado").display().to_string();
         assert_eq!(p.update(source, &tmp.display().to_string()), tmp.join("Discord-inventado"));
-        assert_eq!(p.update(source, r"\\servidor\carpeta"), Path::new(r"\\servidor\carpeta"));
+        let network = os!(r"\\servidor\carpeta", "/red/carpeta");
+        assert_eq!(p.update(source, network), Path::new(network));
         assert_eq!(p.update("", ""), Path::new(""));
     }
 }

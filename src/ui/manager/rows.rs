@@ -9,9 +9,10 @@ use crate::core::batch::clean_name;
 use crate::tr;
 use crate::core::{count, human_bytes};
 use crate::core::health::{self, Health};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::journal::{Operation, Stage};
 use crate::core::preflight::{self, BACKUP_SUFFIX, with_suffix};
+use crate::core::volume::drive_name;
 use crate::ui::{green, help, motion, red, theme, yellow};
 use crate::ui::link_groups::{Entry, Kind};
 use super::{drive_of, folder_name, ManagerState, recycle, small, toggle};
@@ -206,7 +207,7 @@ fn next_step(ui: &mut egui::Ui, st: &mut ManagerState, row: &Row, repairs: &[Pat
         let how = if permanent {
             t("Borra para siempre las copias sobrantes.", "Deletes the leftover copies forever.")
         } else {
-            t("Manda las copias sobrantes a la Papelera.", "Sends the leftover copies to the Recycle Bin.")
+            os!(t("Manda las copias sobrantes a la Papelera.", "Sends the leftover copies to the Recycle Bin."), t("Manda las copias sobrantes a la Papelera.", "Sends the leftover copies to the trash."))
         };
         if ui.add(recycle(t("Quitar sobrantes", "Remove leftovers"), permanent)).on_hover_text(how).clicked() {
             st.confirm = Some(Confirm::new(Action::DiscardLeftovers, op));
@@ -336,7 +337,7 @@ fn undo_text(op: &Operation, ok: bool) -> String {
     if !ok {
         return t("Primero hay que reparar el enlace.", "The link has to be repaired first.").to_owned();
     }
-    let drive = preflight::drive_label(&op.source);
+    let drive = drive_name(&preflight::drive_label(&op.source));
     tr!("Regresa {} a {drive} y quita el enlace.", "Brings {} back to {drive} and removes the link.", human_bytes(op.bytes))
 }
 
@@ -359,7 +360,7 @@ fn release_button(ui: &mut egui::Ui, st: &mut ManagerState, op: &Operation, bak:
     let how = if permanent {
         t("Lo borra para siempre.", "It is deleted forever.")
     } else {
-        t("Lo manda a la Papelera.", "It goes to the Recycle Bin.")
+        os!(t("Lo manda a la Papelera.", "It goes to the Recycle Bin."), t("Lo manda a la Papelera.", "It goes to the trash."))
     };
     let hover = tr!(
         "El original sigue en {} ocupando unos {}. {how}", "The original is still at {} using about {}. {how}",
@@ -463,8 +464,9 @@ fn health_text(op: &Operation, health: &Health) -> (egui::Color32, String) {
             Some(now) if drive_of(now) != drive_of(&op.dest) => (
                 yellow(),
                 tr!(
-                    "El disco{} cambió de letra: {} a {}", "The disk{} changed letter: {} to {}",
+                    "El disco{} cambió de {}: {} a {}", "The disk{} changed {}: {} to {}",
                     label_hint(op),
+                    os!(t("letra", "letter"), t("sitio", "place")),
                     drive_of(&op.dest),
                     drive_of(now)
                 ),

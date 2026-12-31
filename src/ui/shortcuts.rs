@@ -300,7 +300,7 @@ fn with_help(ui: &egui::Ui, resp: &egui::Response, s: &Shortcut, temp: bool) {
 }
 
 /// Las dos primeras letras: «Ro» de Roaming, «D:» de un disco.
-fn letters(name: &str) -> String {
+pub(super) fn letters(name: &str) -> String {
     name.trim().chars().take(2).collect()
 }
 
@@ -445,12 +445,14 @@ pub fn drop_on(ui: &egui::Ui, rect: Rect, side: Side) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::i18n::os;
+    use crate::core::safe_fs::test_util::full;
 
     const TITLE_H: f32 = ROW_H;
     const SPLIT_H: f32 = 16.0;
 
     fn lists(from: &[&str], to: &[&str]) -> Lists {
-        let make = |names: &[&str]| names.iter().map(|n| Shortcut::new(Path::new(r"C:\").join(n))).collect();
+        let make = |names: &[&str]| names.iter().map(|n| Shortcut::new(full(n))).collect();
         Lists { from: make(from), to: make(to), temp: vec![] }
     }
 
@@ -487,17 +489,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn the_same_folder_is_added_once() {
         let mut l = lists(&["a"], &[]);
-        l.add(Side::From, r"c:\A".into());
-        l.add(Side::To, r"C:\a".into());
+        l.add(Side::From, os!(r"c:\A".into(), full("a")));
+        l.add(Side::To, full("a"));
         assert_eq!(l, lists(&["a"], &["a"]));
     }
 
     /// Se arrastra el primer atajo hasta un campo que está al lado del menú.
     #[test]
-    #[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
     fn a_shortcut_can_be_dropped_on_a_field() {
         use egui::{pos2, Event, PointerButton};
         let mut l = lists(&["a", "b"], &["d"]);
@@ -533,8 +533,8 @@ mod tests {
             frame(l, vec![]);
             out
         };
-        assert_eq!(drag(&mut l, first), (Some((Side::From, r"C:\a".into())), None), "sin moverlo, se usa");
-        assert_eq!(drag(&mut l, field.center()), (None, Some(r"C:\a".into())), "soltado en el campo");
+        assert_eq!(drag(&mut l, first), (Some((Side::From, full("a"))), None), "sin moverlo, se usa");
+        assert_eq!(drag(&mut l, field.center()), (None, Some(full("a"))), "soltado en el campo");
         assert_eq!(l, before);
         // Al final del otro grupo: 2 títulos, 3 filas y la línea.
         let end = pos2(60.0, 2.0 * TITLE_H + 3.0 * ROW_H + SPLIT_H - 2.0);

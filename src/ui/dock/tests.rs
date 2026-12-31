@@ -4,6 +4,7 @@ use egui::{Event, PointerButton};
 use eframe::egui::{self, Id, Order, pos2, Rect, vec2};
 
 use crate::core::interface::{Interface, MenuPlace, PanelView, Zones};
+use crate::core::safe_fs::test_util::full;
 use crate::core::settings::Shortcut;
 use crate::core::volume::Disk;
 use crate::ui::theme;
@@ -120,8 +121,8 @@ impl Bench {
     fn new(i: Interface) -> Self {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let lists = Lists { from: vec![Shortcut::new(r"C:\aa".into())], to: vec![Shortcut::new(r"C:\bb".into())], temp: vec![] };
-        let disks = Disks::fixed(vec![Disk { letter: "C:".into(), free: 1 << 30, total: 1 << 31 }]);
+        let lists = Lists { from: vec![Shortcut::new(full("aa"))], to: vec![Shortcut::new(full("bb"))], temp: vec![] };
+        let disks = Disks::fixed(vec![Disk { label: "C:".into(), root: "C:\\".into(), open: true, free: 1 << 30, total: 1 << 31 }]);
         let mut b = Self { ctx, dock: Dock { disks, ..Dock::new(&i) }, i, lists, time: 0.0, got: None, used: None, page: None };
         b.wait(5);
         b
@@ -206,7 +207,7 @@ fn a_shortcut_leaves_the_card_and_lands_on_a_field() {
     assert_eq!(b.rect(card_layer()).width(), CARD_SHUT, "se quita de en medio");
     b.press(FIELD.center(), false);
     b.wait(1);
-    assert_eq!((b.got.clone(), b.used.clone()), (Some(r"C:\aa".into()), None));
+    assert_eq!((b.got.clone(), b.used.clone()), (Some(full("aa")), None));
     assert!(!shortcuts::dragging(&b.ctx));
 }
 
@@ -214,7 +215,7 @@ fn a_shortcut_leaves_the_card_and_lands_on_a_field() {
 fn the_pointed_shortcut_stays_under_the_mouse() {
     for panel_right in [false, true] {
         let mut b = Bench::new(Interface { panel_right, ..aside() });
-        b.lists.from.push(Shortcut::new(r"C:\cc".into()));
+        b.lists.from.push(Shortcut::new(full("cc")));
         b.wait(5);
         let shut = b.rect(card_layer());
         let second = pos2(shut.center().x, shut.top() + PAD + 2.0 * theme::ROW_H + 48.0);
@@ -222,7 +223,7 @@ fn the_pointed_shortcut_stays_under_the_mouse() {
         let open = b.rect(card_layer());
         assert_eq!((open.width(), open.y_range()), (240.0, shut.y_range()), "solo se ensancha");
         b.click(second);
-        assert_eq!((b.used, b.lists.from.len()), (Some((Side::From, r"C:\cc".into())), 2));
+        assert_eq!((b.used, b.lists.from.len()), (Some((Side::From, full("cc"))), 2));
     }
 }
 
@@ -250,7 +251,7 @@ fn the_card_moves_and_widens_with_the_mouse() {
 #[test]
 fn many_shortcuts_scroll_and_the_line_changes_their_room() {
     let mut b = Bench::new(Interface { panel: PanelView::Always, panel_y: 1.0, ..aside() });
-    b.lists.from = (0..30).map(|n| Shortcut::new(format!(r"C:\carpeta{n}").into())).collect();
+    b.lists.from = (0..30).map(|n| Shortcut::new(full(&format!("carpeta{n}")))).collect();
     b.wait(5);
     let card = b.rect(card_layer());
     assert_eq!((card.top(), card.bottom()), (PAD, 692.0), "hasta donde cabe");
@@ -273,14 +274,13 @@ fn many_shortcuts_scroll_and_the_line_changes_their_room() {
     b.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -320.0), modifiers: Default::default() }]);
     b.wait(30);
     b.click(first);
-    assert_eq!(b.used, Some((Side::From, r"C:\carpeta10".into())));
+    assert_eq!(b.used, Some((Side::From, full("carpeta10"))));
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_grid_keeps_everything_the_list_does() {
     let mut b = Bench::new(Interface { shortcuts_grid: true, drives_grid: true, ..aside() });
-    b.lists.from = (0..5).map(|n| Shortcut::new(format!(r"C:\carpeta{n}").into())).collect();
+    b.lists.from = (0..5).map(|n| Shortcut::new(full(&format!("carpeta{n}")))).collect();
     b.wait(5);
     let shut = b.rect(card_layer());
     // Título, «Desde» y su primera fila de casillas.
@@ -291,7 +291,7 @@ fn the_grid_keeps_everything_the_list_does() {
     assert_eq!((open.width(), open.y_range()), (240.0, shut.y_range()), "solo se ensancha");
     assert_eq!(open.height(), 2.0 * PAD + GAP + theme::ROW_H + 3.0 * TITLE_H + 2.0 * LINE_H + 4.0 * 64.0, "dos filas, una y una");
     b.click(second);
-    assert_eq!(b.used.take(), Some((Side::From, r"C:\carpeta1".into())));
+    assert_eq!(b.used.take(), Some((Side::From, full("carpeta1"))));
     // La «X» de la esquina lo quita.
     b.click(pos2(64.0 + PAD + 2.0 * (224.0 / 3.0) - 13.0, top + 14.0));
     assert_eq!((b.lists.from.len(), b.lists.from[1].name.as_str(), b.used.clone()), (4, "carpeta2", None));

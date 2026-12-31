@@ -10,11 +10,13 @@ use egui_phosphor::regular as icon;
 use crate::app::SharedJournal;
 use crate::core::LinkKind;
 use crate::core::batch::{self, Event, Finished, Trip, Watch};
+use crate::core::i18n::os;
 use crate::core::journal::{Journal, Operation, Stage};
 use crate::core::mover::MoveError;
 use crate::core::preflight::{BACKUP_SUFFIX, Plan, Step, StepKind, with_suffix};
-use crate::core::safe_fs::test_util::TempDir;
+use crate::core::safe_fs::test_util::{full, native, TempDir};
 use crate::core::settings::{Settings, Shortcut};
+use crate::core::sys::links::USUAL;
 use crate::ui::{green, theme};
 use crate::ui::manager::Freeing;
 use crate::ui::shortcuts::Side;
@@ -44,7 +46,7 @@ impl Bench {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let journal = Journal::open(tmp.path().join("journal.json")).unwrap();
-        let st = MoveState { kind: LinkKind::Junction, ..st };
+        let st = MoveState { kind: USUAL, ..st };
         Self { ctx, st, journal: Arc::new(std::sync::Mutex::new(journal)), size, texts: vec![], see_links: false, to_free: vec![], cfg: Settings::default() }
     }
 
@@ -121,10 +123,15 @@ impl Bench {
 }
 
 fn folder(tmp: &TempDir, name: &str) -> PathBuf {
-    let dir = tmp.path().join(name);
+    let dir = tmp.path().join(native(name));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("dato.txt"), "hola").unwrap();
     dir
+}
+
+/// Una ruta que no existe, como se escribe en un campo.
+fn text(parts: &str) -> String {
+    full(parts).display().to_string()
 }
 
 fn is_link(path: &Path) -> bool {
@@ -135,7 +142,6 @@ const WIDE: egui::Vec2 = egui::vec2(1000.0, 700.0);
 
 /// De principio a fin, a clics y con una carpeta de verdad: en ventana ancha y en estrecha.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_folder_is_moved_by_pressing_what_the_page_says() {
     for size in [WIDE, egui::vec2(700.0, 460.0)] {
         let tmp = TempDir::new();
@@ -176,7 +182,6 @@ fn a_folder_is_moved_by_pressing_what_the_page_says() {
 
 /// Donde se guardó algo queda como atajo temporal, hasta que pasa a ser uno del usuario.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn used_places_become_temporary_shortcuts() {
     let tmp = TempDir::new();
     let (source, place) = (folder(&tmp, "Origen"), tmp.path().join("Sitio"));
@@ -188,13 +193,13 @@ fn used_places_become_temporary_shortcuts() {
     b.wait("movida", |b| matches!(b.st.phase(), Phase::Moved));
     assert_eq!(b.st.temp_shortcuts(&[]), [Shortcut::new(place.clone())]);
     // Los últimos, sin repetir.
-    for n in ["a", "b", "A", "c"] {
+    for n in ["a", "b", os!("A", "a"), "c"] {
         b.st.remember_place(&tmp.path().join(n));
     }
     let names = |l: Vec<Shortcut>| l.into_iter().map(|s| s.name).collect::<Vec<_>>();
     assert_eq!(names(b.st.temp_shortcuts(&[])), ["Sitio", "a", "b", "c"]);
     b.st.remember_place(&tmp.path().join("d"));
-    assert_eq!(names(b.st.temp_shortcuts(&[Shortcut::new(tmp.path().join("B"))])), ["a", "c", "d"]);
+    assert_eq!(names(b.st.temp_shortcuts(&[Shortcut::new(tmp.path().join(os!("B", "b")))])), ["a", "c", "d"]);
 }
 
 /// Los archivos sueltos se avisan y las carpetas entran igual.
@@ -211,7 +216,6 @@ fn loose_files_are_named() {
 
 /// En «Listo» se ofrece liberar mientras el respaldo siga ahí.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_backup_can_be_freed_from_the_done_screen() {
     let tmp = TempDir::new();
     let source = folder(&tmp, "Origen");
@@ -241,7 +245,6 @@ fn the_backup_can_be_freed_from_the_done_screen() {
 
 /// Un programa abierto dentro: se cierra desde aquí y la página se da cuenta sola.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_program_in_the_way_is_closed_from_the_page() {
     for many in [false, true] {
         let tmp = TempDir::new();
@@ -255,18 +258,24 @@ fn a_program_in_the_way_is_closed_from_the_page() {
         }
         b.checked();
         assert!(b.reads("Hay algo que resolver"));
-        // El nombre lo pone Windows, en su idioma.
-        b.wait("botón", |b| b.texts.iter().any(|(seen, _)| seen.starts_with("Cerrar ")));
-        let button = b.texts.iter().find(|(seen, _)| seen.starts_with("Cerrar ")).unwrap().0.clone();
-        b.press(&button);
-        b.wait("sin ventana", |b| b.reads("no tiene ninguna ventana"));
-        // Con niñera también: sin ventana no hay otra forma.
-        b.press("Forzar cierre");
-        assert!(child.try_wait().unwrap().is_none(), "antes pregunta");
-        b.press("No, dejarlo");
-        b.press(&button);
-        b.press("Forzar cierre");
-        b.press("Cerrar de golpe");
+        if cfg!(windows) {
+            // El nombre lo pone Windows, en su idioma.
+            b.wait("botón", |b| b.texts.iter().any(|(seen, _)| seen.starts_with("Cerrar ")));
+            let button = b.texts.iter().find(|(seen, _)| seen.starts_with("Cerrar ")).unwrap().0.clone();
+            b.press(&button);
+            b.wait("sin ventana", |b| b.reads("no tiene ninguna ventana"));
+            // Con niñera también: sin ventana no hay otra forma.
+            b.press("Forzar cierre");
+            assert!(child.try_wait().unwrap().is_none(), "antes pregunta");
+            b.press("No, dejarlo");
+            b.press(&button);
+            b.press("Forzar cierre");
+            b.press("Cerrar de golpe");
+        } else {
+            // Aquí no se cierra ninguno: se dice cuál es, y al cerrarlo el usuario se sigue.
+            assert!(b.reads("estorba.exe") && !b.texts.iter().any(|(seen, _)| seen.starts_with("Cerrar ")), "{:?}", b.texts);
+            child.kill().unwrap();
+        }
         child.wait().unwrap();
         b.wait("revisado solo", |b| matches!(b.st.phase(), Phase::Planned(c) if c.plans.iter().all(Plan::can_execute)));
         assert!(!b.reads("estorba.exe"));
@@ -297,11 +306,10 @@ fn the_new_window_gets_what_was_chosen() {
 
 /// Varias, con una que no puede ir: las demás se mueven y luego se sigue con la que falta.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn several_folders_are_moved_in_one_go() {
     for size in [WIDE, egui::vec2(700.0, 460.0)] {
         let tmp = TempDir::new();
-        let sources = [r"a\Google", r"b\Google", "Discord", "Abierta"].map(|n| folder(&tmp, n));
+        let sources = ["a/Google", "b/Google", "Discord", "Abierta"].map(|n| folder(&tmp, n));
         let mut b = Bench::new(&tmp, size, MoveState::default());
         let place = tmp.path().join("Sitio");
         b.st.add_sources(&sources[..1]);
@@ -337,7 +345,6 @@ fn several_folders_are_moved_in_one_go() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn each_folder_can_have_its_own_place_and_name() {
     let tmp = TempDir::new();
     let (one, two) = (folder(&tmp, "Uno"), folder(&tmp, "Dos"));
@@ -363,21 +370,20 @@ fn each_folder_can_have_its_own_place_and_name() {
     b.st.list[1].name = Some("Chat".into());
     b.checked();
     let dests: Vec<_> = b.st.result.as_ref().unwrap().trips.iter().map(|t| t.dest.clone()).collect();
-    assert_eq!(dests, [tmp.path().join(r"Sitio\Uno"), tmp.path().join(r"Otro sitio\Chat")]);
+    assert_eq!(dests, ["Sitio/Uno", "Otro sitio/Chat"].map(|d| tmp.path().join(native(d))));
     // Al quitar la primera, la que queda conserva su sitio y su nombre.
     b.st.list.remove(0);
     b.st.settle();
     b.frame(vec![]);
-    assert_eq!((b.st.source.clone(), b.st.dest.clone()), (two.display().to_string(), tmp.path().join(r"Otro sitio\Chat").display().to_string()));
+    assert_eq!((b.st.source.clone(), b.st.dest.clone()), (two.display().to_string(), tmp.path().join(native("Otro sitio/Chat")).display().to_string()));
 }
 
 /// Dos que se llaman igual, juntas en una maestra; la que falla va luego a la misma, y otra
 /// más adelante también se ofrece.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn folders_with_the_same_name_can_share_a_master_folder() {
     let tmp = TempDir::new();
-    let sources = [r"a\Google", r"b\Google", "Discord"].map(|n| folder(&tmp, n));
+    let sources = ["a/Google", "b/Google", "Discord"].map(|n| folder(&tmp, n));
     let place = tmp.path().join("Sitio");
     let mut b = Bench::new(&tmp, egui::vec2(1000.0, 1000.0), MoveState::default());
     b.st.add_sources(&sources);
@@ -385,8 +391,8 @@ fn folders_with_the_same_name_can_share_a_master_folder() {
     b.press("Juntar");
     b.checked();
     let dests = |b: &Bench| b.st.result.as_ref().unwrap().trips.iter().map(|t| (t.dest.strip_prefix(&place).unwrap().display().to_string(), t.master)).collect::<Vec<_>>();
-    let row = |d: &str, m| (d.to_owned(), m);
-    assert_eq!(dests(&b), [row(r"Google\Google a", true), row(r"Google\Google b", true), row("Discord", false)]);
+    let row = |d: &str, m| (native(d), m);
+    assert_eq!(dests(&b), [row("Google/Google a", true), row("Google/Google b", true), row("Discord", false)]);
     assert!(b.reads("2 carpetas dentro") && !b.reads("Suelta, con"), "una línea, sin abrir");
     // «+ Agregar» de la maestra ofrece antes las sueltas de la lista.
     b.press(&format!("{}  Agregar", icon::PLUS));
@@ -396,7 +402,7 @@ fn folders_with_the_same_name_can_share_a_master_folder() {
     let at = b.texts.iter().find(|(s, _)| s == "Discord").unwrap().1;
     b.click(at);
     b.checked();
-    assert_eq!(dests(&b)[2], row(r"Google\Discord", true));
+    assert_eq!(dests(&b)[2], row("Google/Discord", true));
     let held = std::fs::File::open(sources[1].join("dato.txt")).unwrap();
     b.st.check_again();
     b.press("Mover las 2 listas");
@@ -404,31 +410,30 @@ fn folders_with_the_same_name_can_share_a_master_folder() {
     b.wait("fin", |b| b.st.ended.is_some());
     drop(held);
     b.press("Seguir con las que faltan");
-    assert_eq!(b.st.dest, place.join(r"Google\Google b").display().to_string(), "a la misma, aunque ya exista");
+    assert_eq!(b.st.dest, place.join(native("Google/Google b")).display().to_string(), "a la misma, aunque ya exista");
     b.checked();
     b.press("Mover carpeta");
     b.press("Sí, mover");
     b.wait("movida", |b| matches!(b.st.phase(), Phase::Moved));
     assert!(b.journal.lock().unwrap().ops().iter().all(|o| o.master() == Some(&place.join("Google"))));
     // Otra carpeta va al lado, no dentro; si se llama igual, se ofrece.
-    b.st.add_sources(&[folder(&tmp, r"c\Google")]);
+    b.st.add_sources(&[folder(&tmp, "c/Google")]);
     b.frame(vec![]);
-    assert_ne!(b.st.dest, place.join(r"Google\Google c").display().to_string(), "nunca sola");
+    assert_ne!(b.st.dest, place.join(native("Google/Google c")).display().to_string(), "nunca sola");
     b.press("Meter ahí");
-    assert_eq!(b.st.dest, place.join(r"Google\Google c").display().to_string());
+    assert_eq!(b.st.dest, place.join(native("Google/Google c")).display().to_string());
     b.checked();
     assert!(b.st.result.as_ref().unwrap().trips[0].master && !b.reads("Meter ahí"));
     // Al añadir otra, esa sigue en la maestra y la nueva no.
     b.st.add_sources(&[folder(&tmp, "Fotos")]);
     b.checked();
-    assert_eq!(dests(&b), [row(r"Google\Google c", true), row("Fotos", false)]);
+    assert_eq!(dests(&b), [row("Google/Google c", true), row("Fotos", false)]);
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_folder_dropped_on_a_master_goes_inside() {
     let tmp = TempDir::new();
-    let sources = [r"a\Google", r"b\Google"].map(|n| folder(&tmp, n));
+    let sources = ["a/Google", "b/Google"].map(|n| folder(&tmp, n));
     let mut b = Bench::new(&tmp, egui::vec2(1000.0, 900.0), MoveState::default());
     b.st.save_in(tmp.path().join("Sitio"));
     b.st.add_sources(&sources);
@@ -477,7 +482,6 @@ fn what_was_left_comes_back_as_it_was() {
 
 /// Tras un fallo se queda explicado; no se vuelve a revisar hasta que se cambie o se pida.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_failure_stays_on_screen() {
     let tmp = TempDir::new();
     let source = folder(&tmp, "Origen");
@@ -540,14 +544,13 @@ fn cancelling_is_offered_only_while_it_copies() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_cancelled_one_says_that_nothing_moved() {
     let (tx, rx) = mpsc::channel();
-    let trip = Trip { source: r"C:\Datos\X".into(), dest: r"D:\X".into(), master: false };
+    let trip = Trip { source: full("Datos/X"), dest: r"D:\X".into(), master: false };
     let inputs = Inputs { trips: vec![trip.clone()], kind: LinkKind::Junction, opts: Default::default(), data: vec![] };
     let cargo = vec![Cargo { trip, bytes: 1, same_volume: false, steps: vec![] }];
     let job = RunJob { inputs: inputs.clone(), rx, watch: Arc::default(), step: Arc::default(), kind: Arc::default(), cargo, at: 0, ends: vec![None], rate: RefCell::default(), off: Cell::default(), asking: true };
-    let mut st = MoveState { run: Some(job), source: r"C:\Datos\X".into(), ..Default::default() };
+    let mut st = MoveState { run: Some(job), source: text("Datos/X"), ..Default::default() };
     tx.send(Event::Done(0, Err(MoveError::Cancelled))).unwrap();
     drop(tx);
     st.poll_run();
@@ -618,26 +621,23 @@ fn the_steps_are_ticked_as_the_engine_goes() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn a_chosen_folder_is_kept_for_the_next_source() {
-    let source = r"C:\Users\X\AppData\Roaming\Discord";
-    let mut st = MoveState { source: source.to_owned(), ..Default::default() };
-    st.use_shortcut(Side::To, Path::new(r"E:\AppData"));
-    assert_eq!(st.dest, r"E:\AppData\Discord");
+    let mut st = MoveState { source: text("x/Roaming/Discord"), ..Default::default() };
+    st.use_shortcut(Side::To, &full("Datos"));
+    assert_eq!(st.dest, text("Datos/Discord"));
     // Al elegir otra carpeta sigue en ese sitio; si se escribe a mano, manda lo escrito.
-    st.source = r"C:\Users\X\AppData\Local\Otra".into();
+    st.source = text("x/Local/Otra");
     st.suggest_dest(&Settings::default());
-    assert_eq!(st.dest, r"E:\AppData\Otra");
-    st.dest = r"F:\Mio".into();
+    assert_eq!(st.dest, text("Datos/Otra"));
+    st.dest = text("Mio");
     st.suggest_dest(&Settings::default());
-    assert_eq!((st.dest.as_str(), st.chosen_root.is_none()), (r"F:\Mio", true));
+    assert_eq!((st.dest.clone(), st.chosen_root.is_none()), (text("Mio"), true));
 }
 
 /// Pasó de verdad: la segunda carpeta se metía dentro de la primera.
 #[test]
-#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn the_next_folder_goes_beside_the_last_one_not_inside() {
-    let mut st = MoveState { source: r"C:\X\Uno".into(), dest: r"D:\Datos\Primera".into(), ..Default::default() };
+    let mut st = MoveState { source: text("X/Uno"), dest: text("Datos/Primera"), ..Default::default() };
     let done = |st: &mut MoveState| {
         let root = Path::new(&st.dest).parent().unwrap().to_path_buf();
         st.last_trip = Some(LastTrip { source: st.source.clone(), dest: st.dest.clone(), root });
@@ -649,23 +649,23 @@ fn the_next_folder_goes_beside_the_last_one_not_inside() {
         st.suggest_dest(&cfg);
         st.dest.clone()
     };
-    assert_eq!(next(&mut st), r"D:\Datos\Primera", "mientras no se cambie de carpeta, no se toca");
-    st.source = r"C:\X\Dos".into();
-    assert_eq!(next(&mut st), r"D:\Datos\Dos");
-    st.source = r"C:\X\Tres".into();
-    assert_eq!(next(&mut st), r"D:\Datos\Tres");
+    assert_eq!(next(&mut st), text("Datos/Primera"), "mientras no se cambie de carpeta, no se toca");
+    st.source = text("X/Dos");
+    assert_eq!(next(&mut st), text("Datos/Dos"));
+    st.source = text("X/Tres");
+    assert_eq!(next(&mut st), text("Datos/Tres"));
     // Con «Mover otra carpeta» también se recuerda el sitio.
-    st.dest = r"E:\Otro\Tres".into();
+    st.dest = text("Otro/Tres");
     next(&mut st);
     done(&mut st);
     st.start_over();
-    assert_eq!(next(&mut st), r"E:\Otro");
-    st.source = r"C:\X\Cuatro".into();
-    assert_eq!(next(&mut st), r"E:\Otro\Cuatro");
+    assert_eq!(next(&mut st), text("Otro"));
+    st.source = text("X/Cuatro");
+    assert_eq!(next(&mut st), text("Otro/Cuatro"));
     // Lo que se escribe a mano para la siguiente manda.
     done(&mut st);
-    (st.source, st.dest) = (r"C:\X\Cinco".into(), r"F:\Mio".into());
-    assert_eq!(next(&mut st), r"F:\Mio");
+    (st.source, st.dest) = (text("X/Cinco"), text("Mio"));
+    assert_eq!(next(&mut st), text("Mio"));
 }
 
 #[test]

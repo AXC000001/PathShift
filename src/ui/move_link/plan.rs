@@ -7,9 +7,9 @@ use egui_phosphor::regular as icon;
 
 use crate::tr;
 use crate::core::{count, human_bytes};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t};
 use crate::core::preflight::{self, Level, Plan, Step};
-use crate::core::volume::Disk;
+use crate::core::volume::{drive_name, Disk};
 use crate::ui::{green, help, motion, red, theme, yellow};
 use crate::ui::guide::{self};
 use crate::ui::move_visual::{self, Change};
@@ -20,7 +20,7 @@ use super::page::Wish;
 fn freed_when(opts: preflight::Options) -> &'static str {
     match (opts.no_backups, opts.permanent) {
         (true, true) => t("Al terminar", "When it finishes"),
-        (true, false) => t("Al vaciar la Papelera", "Once you empty the Recycle Bin"),
+        (true, false) => os!(t("Al vaciar la Papelera", "Once you empty the Recycle Bin"), t("Al vaciar la Papelera", "Once you empty the trash")),
         (false, _) => t("Al liberar el respaldo", "Once you free the backup"),
     }
 }
@@ -36,7 +36,7 @@ pub(super) fn show_plan(ui: &mut egui::Ui, plan: &Plan, opts: preflight::Options
         if plan.spec.as_ref().is_some_and(|s| s.same_volume) {
             guide::line(ui, fine, t("Mismo disco: al instante", "Same drive: instant"), t("No libera espacio.", "It frees no space."));
         } else if let Some(space) = &plan.space {
-            guide::line(ui, fine, &tr!("Cabe en {}", "It fits on {}", space.dest_drive), "");
+            guide::line(ui, fine, &tr!("Cabe en {}", "It fits on {}", drive_name(&space.dest_drive)), "");
         }
         guide::line(ui, fine, t("Nada abierto dentro", "Nothing open inside"), "");
         guide::line(ui, fine, t("Se puede deshacer", "It can be undone"), "");
@@ -206,12 +206,12 @@ fn disk_change(ui: &mut egui::Ui, disks: &[Disk], drive: &str, (now, after): (u6
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
-            ui.label(drive);
+            ui.label(drive_name(drive));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(tr!("{} a {}", "{} to {}", human_bytes(now), human_bytes(after)));
             });
         });
-        if let Some(d) = disks.iter().find(|d| d.letter == drive) {
+        if let Some(d) = disks.iter().find(|d| d.label == drive) {
             move_visual::space_meter(ui, d, Some(change));
         }
         theme::help(ui, when);

@@ -3,8 +3,8 @@
 El plan por etapas y el catálogo de lo que cambia. Meta: la 0.4.0 en Windows y Linux, con un solo código y un solo
 Release (`.exe`, AppImage y `.tar.gz`).
 
-**La ventana no se ha abierto todavía en un Linux**: lo hecho se prueba en las máquinas de GitHub, sin escritorio ni discos
-externos. Los otros discos de esas pruebas son archivos que Linux conecta como si lo fueran (ext4, btrfs y FAT32).
+**La ventana no se ha usado todavía en un Linux de verdad**: lo hecho se prueba en las máquinas de GitHub, sin escritorio ni
+discos externos; ahí solo se comprueba que abre y dibuja, en una pantalla de mentira. Los otros discos de esas pruebas son archivos que Linux conecta como si lo fueran (ext4, btrfs y FAT32).
 Lo marcado «por probar» sale de cómo funciona Linux, no de una prueba.
 
 ## Etapas
@@ -17,10 +17,10 @@ Cada una termina con clippy y pruebas sin avisos, y se enseña antes de seguir. 
 | 2. Vigilante | GitHub compila, pasa clippy y prueba en los dos sistemas (`ci.yml`) | Hecha |
 | 3. Base | Rutas, discos, carpetas prohibidas, bloqueo, guardado seguro y números de error de Linux | Hecha |
 | 4. Motor | Copiar, comprobar, ver qué está en uso, apartar, enlazar, deshacer y Papelera. La más delicada | Hecha; falta probarla en una PC |
-| 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Pendiente |
+| 5. Interfaz | Barra, discos, atajos, textos y Ayuda | Hecha; falta probarla en una PC |
 | 6. Entrega | Revisión final, AppImage y `.tar.gz` | Pendiente |
 
-Mover y deshacer con la ventana se prueba en la 5, en un Linux de verdad (CachyOS) y con carpetas de prueba.
+Mover y deshacer con la ventana se prueba en un Linux de verdad (CachyOS) y con carpetas de prueba, antes de la 6.
 
 ## Cómo está organizado
 
@@ -47,6 +47,7 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
 | `desktop` | Idioma, claro u oscuro, animaciones, rueda, permisos y versión |
 | `awake`, `power`, `tools` | No suspender, batería y apagar; programas del sistema |
 | `alert`, `clipboard` | Mensaje sin ventana; archivos copiados |
+| `taste` (solo Linux) | Colores, animaciones y rueda elegidos en el escritorio; lo usa `desktop` |
 | `elevate`, `shell_menu` | Abrir como administrador; clic derecho |
 
 ## Cómo se decide en Linux
@@ -82,6 +83,21 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
   respaldo se queda.
 - **No suspender:** `systemd-inhibit`. **Apagar:** `systemctl poweroff`, sin forzar.
 
+### La interfaz
+
+- **Es la misma.** Cambia lo que depende del sistema, y cada pieza dice si aquí existe: `links::KINDS` (los tipos de enlace),
+  `ASKS_PERMISSION` (el permiso de los symlinks), `OFFERED` (bandeja y clic derecho), `elevate::possible`, `window::takes_drops`.
+  Lo que no existe no sale; con un solo tipo de enlace tampoco sale su selector.
+- **Barra de arriba:** la nuestra (`ui/sys/linux/window_bar`). Mover, estirar y el menú de la ventana se le piden al escritorio. Con
+  `PATHSHIFT_SYSTEM_BAR=1` queda la del escritorio, por si en alguno falla.
+- **Colores, animaciones y rueda:** los del escritorio, preguntados por el portal y, en KDE, leídos de sus ajustes (`taste`). Si no
+  contesta: animaciones encendidas y tres líneas por giro.
+- **Discos:** por el nombre de su carpeta (`volume::drive_name`; `/` es «Sistema»). Uno donde no se puede escribir sale en la tarjeta,
+  pero no se ofrece como destino.
+- **Escribir o pegar una ruta:** también `~/…` y `file://…` (`preflight::spelled_out`).
+- **Textos:** `{SYSTEM}`, `{BIN}` y `os!(Windows, Linux)`, en `core/i18n`. En la Ayuda, un error sin título (`NOT_HERE`) no pasa en ese
+  sistema y no sale. Una prueba falla si en Linux se fuera a leer algo de Windows (`linux_never_talks_about_windows`).
+
 ### Lo que no se puede ver
 
 - Los programas de otros usuarios, en `/proc`. Lo que cambien se nota al apartar y, después, al liberar.
@@ -91,15 +107,17 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
 
 ## Pruebas que en Linux esperan
 
-- `ignore = "etapa 5"`: usan rutas o textos de Windows en la interfaz. Al acabarla no debe quedar ninguna.
 - `ignore = "comprueba cosas de Windows"`: se quedan. Lo parecido de Linux se prueba en `sys/linux/` y en `mover/tests/linux.rs`.
 - `ignore = "necesita otros discos"`: las pasa GitHub, que los prepara en `ci.yml`.
-- Para una ruta que no existe, `test_util::full("a/b")`: `C:\a\b` o `/a/b`.
+- Para una ruta que no existe, `test_util::full("a/b")`: `C:\a\b` o `/a/b`. En otro disco, `other`. Solo cambiar las barras, `native`.
+- La ventana, en GitHub: se abre con Xvfb, tiene que seguir viva y dibujar algo. La foto queda en el resultado (`ventana-linux`).
 
 ## Pendiente, por etapa
 
-- **5:** en la tarjeta y en `folder_list`, los discos aún se tratan como letras (`Disk::letter`); textos que dicen Windows, NTFS o
-  AppData; ofrecer solo Symlink; `~` al escribir una ruta; colores, animaciones y rueda del escritorio.
+- **Antes de la 6, en una PC:** la barra y sus botones (con Wayland y con X11: `WAYLAND_DISPLAY= ./pathshift`), Ctrl + V con carpetas
+  copiadas, colores y animaciones de KDE, abrir PathShift dos veces, mover y deshacer carpetas de prueba, un disco externo, que la PC
+  no se suspenda al copiar y «Apagar al terminar».
+- **6:** en una AppImage, los programas que abre PathShift (`curl`, gestor de archivos, `systemctl`) no deben heredar su `LD_LIBRARY_PATH`.
 
 ## Resumen del catálogo
 
@@ -186,8 +204,9 @@ Aquí están el menú, la tarjeta de atajos, el teclado, los efectos y casi toda
 Vistos en el código de `winit` 0.30.13, la librería de ventanas:
 
 - No se puede saber ni elegir la posición de la ventana: se recordará el tamaño, no el sitio.
-- No llegan los archivos arrastrados desde fuera. En X11, el sistema de ventanas anterior, sí.
+- No llegan los archivos arrastrados desde fuera. En X11, el sistema de ventanas anterior, sí. Por eso ahí no se ofrece
+  (`window::takes_drops`) y la Ayuda explica cómo hacerlo: «Agregar» o copiar y Ctrl + V.
 - Una ventana minimizada no se puede restaurar desde el código. Por eso, abrir PathShift otra vez quizá no la ponga delante.
 
-Ctrl + V con carpetas parece más fácil de lo previsto: `arboard`, que ya viene incluida, sabe leer archivos copiados.
-En Wayland puede hacer falta activar una opción. **Por probar**; si sale bien, entra en la 0.4.0.
+Ctrl + V con carpetas copiadas no necesita nada especial: el gestor de archivos las deja también como texto (rutas o `file://…`) y
+`core/clipboard` lo entiende. **Por probar** en una PC.

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::tr;
 use crate::core::{count, detector, human_bytes, place};
 use crate::core::busy::{self, Busy};
-use crate::core::i18n::t;
+use crate::core::i18n::{os, t, SYSTEM};
 use crate::core::place::Owner;
 use crate::core::safe_fs::BACKUP_SUFFIX;
 use crate::core::sys::files::{only_online, owner};
@@ -111,17 +111,24 @@ fn warn_risks(plan: &mut Plan, risks: &[(Risk, PathBuf)]) {
 
 /// Qué hacer cuando lo que falta es permiso.
 pub(super) fn permission_advice() -> &'static str {
-    if detector::is_admin() {
+    os!(
+        if detector::is_admin() {
+            t(
+                "Ni siquiera como administrador: suele ser de Windows o de un programa protegido. Lo mejor es dejar esta carpeta donde está.",
+                "Not even as administrator: it usually belongs to Windows or a protected program. It is best to leave this folder where it is.",
+            )
+        } else {
+            t(
+                "Suele ser de un programa instalado para todo el equipo. Puedes abrir PathShift como administrador o dejar esta carpeta donde está.",
+                "It usually belongs to a program installed for the whole computer. You can open PathShift as administrator or leave this folder where it is.",
+            )
+        },
+        // Con permisos de administrador lo copiado sería suyo, y el programa dejaría de poder usarlo.
         t(
-            "Ni siquiera como administrador: suele ser de Windows o de un programa protegido. Lo mejor es dejar esta carpeta donde está.",
-            "Not even as administrator: it usually belongs to Windows or a protected program. It is best to leave this folder where it is.",
+            "Suele ser del sistema, de otro usuario o de un programa protegido. Lo mejor es dejar esta carpeta donde está.",
+            "It usually belongs to the system, to another user or to a protected program. It is best to leave this folder where it is.",
         )
-    } else {
-        t(
-            "Suele ser de un programa instalado para todo el equipo. Puedes abrir PathShift como administrador o dejar esta carpeta donde está.",
-            "It usually belongs to a program installed for the whole computer. You can open PathShift as administrator or leave this folder where it is.",
-        )
-    }
+    )
 }
 
 /// `same_volume`: no se copia nada, así que no hace falta poder leer los archivos.
@@ -240,8 +247,8 @@ fn tell_busy(plan: &mut Plan, source: &Path, open: Vec<PathBuf>) {
 fn tell_contents(plan: &mut Plan, scan: &Scan, links: &[PathBuf], unreadable: &[PathBuf]) {
     if let Some(first) = unreadable.first() {
         plan.deny(tr!(
-            "Windows no deja leer {} (p. ej. {}). {}",
-            "Windows does not allow reading {} (e.g. {}). {}",
+            "{SYSTEM} no deja leer {} (p. ej. {}). {}",
+            "{SYSTEM} does not allow reading {} (e.g. {}). {}",
             count(unreadable.len() as u64, t("elemento", "item"), t("elementos", "items")),
             first.display(),
             permission_advice()

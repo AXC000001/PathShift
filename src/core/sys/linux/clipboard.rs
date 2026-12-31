@@ -1,4 +1,5 @@
-//! Los archivos copiados en el gestor de archivos. Falta (etapa 5).
+//! Los archivos copiados en el gestor de archivos: en Linux llegan también como texto (rutas o `file://…`), que ya entiende
+//! `clipboard::paths_in`. Pedirlos aparte no añade nada.
 
 use std::path::PathBuf;
 

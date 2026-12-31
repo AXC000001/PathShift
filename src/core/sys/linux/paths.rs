@@ -5,6 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::mounts::{self, holder, main_of};
+use crate::core::i18n::t;
 use crate::core::volume::VolumeId;
 
 /// El disco de `p`, por la carpeta donde está conectado: `/`, `/mnt/datos`… Vacío si la ruta no es completa. Las partes de
@@ -15,6 +16,15 @@ pub fn drive_label(p: &Path) -> String {
     }
     let mounts = mounts::recent();
     holder(&mounts, p).map_or_else(String::new, |m| main_of(&mounts, m).at.display().to_string())
+}
+
+/// Como se le enseña al usuario el disco que `drive_label` llama así: solo el nombre de su carpeta.
+pub fn drive_name(label: &str) -> String {
+    match Path::new(label).file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None if label == "/" => t("Sistema", "System").to_owned(),
+        None => label.to_owned(),
+    }
 }
 
 /// La carpeta donde está conectado el disco de `p`. `None` si la ruta no es completa o es de la red, que puede tardar en
@@ -36,6 +46,32 @@ pub fn strip_root(p: &Path, disk: Option<&VolumeId>) -> PathBuf {
 pub fn full_path(p: &Path) -> Option<PathBuf> {
     let clear = p.is_absolute() && !p.components().any(|c| c == Component::ParentDir);
     clear.then(|| p.components().collect())
+}
+
+/// Lo que en una ruta escrita o pegada se dice de otra forma: `~` es la casa del usuario y los gestores de archivos copian
+/// `file:///home/ana/Mi%20carpeta`. `None` si ya es una ruta tal cual.
+pub fn spelled_out(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix("~/") {
+        let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'))?;
+        return Some(format!("{}/{rest}", home.trim_end_matches('/')));
+    }
+    let path = text.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    // Uno que se llame «50%20» de verdad viene sin cambiar en algunos.
+    let clear = unescaped(path).filter(|p| !Path::new(path).exists() || Path::new(p).exists());
+    path.starts_with('/').then(|| clear.unwrap_or_else(|| path.to_owned()))
+}
+
+/// Los `%20` y demás, como lo que son.
+fn unescaped(text: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let code = after.get(..2).filter(|_| first == b'%').and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        out.push(code.unwrap_or(first));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Sus partes, para comparar. «Datos» y «datos» son dos carpetas.
@@ -91,6 +127,30 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::core::safe_fs::test_util::{link, precious_dir, TempDir};
+
+    #[test]
+    fn a_drive_is_called_by_its_folder() {
+        assert_eq!(["/", "/mnt/datos", "/run/media/ana/Mi USB", ""].map(drive_name), ["Sistema", "datos", "Mi USB", ""]);
+    }
+
+    #[test]
+    fn what_is_written_or_pasted_becomes_a_path() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(spelled_out("~/Juegos"), Some(format!("{home}/Juegos")));
+        for (text, path) in [
+            ("file:///home/ana/Mi%20carpeta%C3%B1", "/home/ana/Mi carpetañ"), ("file:///home/ana/Mi carpeta", "/home/ana/Mi carpeta"),
+            ("file://localhost/x", "/x"), ("file:///x/100%", "/x/100%"), ("file:///x/%zz", "/x/%zz"),
+        ] {
+            assert_eq!(spelled_out(text).as_deref(), Some(path), "{text}");
+        }
+        for same in ["/home/ana", "~", "~ana/x", "", "file://servidor/x", "Juegos"] {
+            assert_eq!(spelled_out(same), None, "{same}");
+        }
+        let tmp = TempDir::new();
+        let odd = tmp.path().join("a%20b");
+        fs::create_dir(&odd).unwrap();
+        assert_eq!(spelled_out(&format!("file://{}", odd.display())), Some(odd.display().to_string()));
+    }
 
     #[test]
     fn only_clear_paths_are_taken() {
