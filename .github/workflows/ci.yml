@@ -98,6 +98,21 @@ jobs:
           path: ${{ runner.temp }}/ventana.png
           if-no-files-found: ignore
 
+      # Para probarlo en una PC mientras no hay descargas. En un .tar.gz: dentro de un .zip perdería el permiso de abrirse.
+      - name: Programa para probar
+        if: matrix.name == 'Linux' && github.ref == 'refs/heads/linux'
+        run: |
+          cargo build --release --locked
+          tar -czf "$RUNNER_TEMP/pathshift-linux.tar.gz" -C target/release pathshift
+
+      - name: Dejarlo para descargar
+        if: matrix.name == 'Linux' && github.ref == 'refs/heads/linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pathshift-linux
+          path: ${{ runner.temp }}/pathshift-linux.tar.gz
+          if-no-files-found: error
+
       # Lo que falló, en la portada: sin esto hay que buscarlo en el registro entero.
       - name: Qué falló
         if: failure()
