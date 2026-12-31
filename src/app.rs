@@ -243,10 +243,22 @@ impl PathShiftApp {
                 self.revert = None;
                 self.create_link.check_again();
                 self.revert_msg = Some(match result {
-                    Ok(new) => {
-                        let done = t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.");
-                        (ui::green(), new.map_or_else(|| done.to_owned(), |new| format!("{done} {}", mover::kept_at(&new))))
+                    Ok(mover::Reverted::Back(kept)) => {
+                        let done = if kept.is_empty() {
+                            t("\u{E184} Operación revertida: todo quedó como al principio.", "\u{E184} Operation reverted: everything is back as it was.")
+                        } else {
+                            t("\u{E184} Operación revertida: tu carpeta está de vuelta en su sitio.", "\u{E184} Operation reverted: your folder is back in its place.")
+                        };
+                        (ui::green(), kept.iter().fold(done.to_owned(), |text, kept| format!("{text} {kept}")))
                     }
+                    Ok(mover::Reverted::Finished) => (
+                        ui::green(),
+                        t(
+                            "\u{E184} La carpeta ya estaba movida y el enlace puesto: no se tocó nada. Si quieres volver atrás, usa «Deshacer» en Mis enlaces.",
+                            "\u{E184} The folder was already moved and the link in place: nothing was touched. If you want to go back, use «Undo» in My links.",
+                        )
+                        .into(),
+                    ),
                     Err(e) => (red(), tr!("\u{E4F8} No se pudo revertir: {e}. No se borró nada.", "\u{E4F8} Could not revert: {e}. Nothing was deleted.")),
                 });
             }
@@ -449,8 +461,7 @@ impl PathShiftApp {
     }
 }
 
-/// Cómo acabó una reversión y, si hubo que apartar una carpeta nueva, dónde quedó.
-type Reverted = Result<Option<PathBuf>, String>;
+type Reverted = Result<mover::Reverted, String>;
 
 fn start_revert(
     ctx: &egui::Context,

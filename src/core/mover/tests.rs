@@ -253,7 +253,7 @@ fn a_failure_after_the_copy_is_not_a_cancellation() {
         Ok(())
     };
     let err = perform(o, &mut f.journal, &AtomicU64::new(0), &cancel, &fail).unwrap_err();
-    assert!(matches!(err, MoveError::Failed { rollback: Ok(None), .. }), "{err}");
+    assert!(matches!(&err, MoveError::Failed { rollback: Ok(kept), .. } if kept.is_empty()), "{err}");
     assert_original_intact(&f, "tarde");
 }
 
@@ -273,7 +273,14 @@ fn crash_mid_operation_is_recovered_on_restart() {
             let mut journal = Journal::open(f.journal_path()).unwrap();
             let pending: Vec<u64> = journal.incomplete().map(|o| o.id).collect();
             assert_eq!(pending, vec![1], "{ctx}");
-            rollback_incomplete(&mut journal, 1).unwrap();
+            let how = rollback_incomplete(&mut journal, 1).unwrap();
+            // Con el enlace ya puesto, el movimiento había terminado.
+            if stage == Stage::VerifyingLink {
+                assert_eq!(how, Reverted::Finished, "{ctx}");
+                assert_linked(&f);
+                continue;
+            }
+            assert_eq!(how, Reverted::Back(Vec::new()), "{ctx}");
             assert_original_intact(&f, &ctx);
         }
     }
@@ -548,7 +555,7 @@ fn what_a_program_saves_while_copying_is_never_left_behind() {
     let save = |s: Stage| if s == Stage::Verifying { fs::write(&file, b"lo ultimo que guardo") } else { Ok(()) };
     let op = op(&f, false);
     let err = perform(op, &mut f.journal, &AtomicU64::new(0), &Cancel::default(), &save).unwrap_err();
-    assert!(matches!(&err, MoveError::Failed { rollback: Ok(None), error, .. } if error.contains("config.json")), "{err}");
+    assert!(matches!(&err, MoveError::Failed { rollback: Ok(kept), error, .. } if kept.is_empty() && error.contains("config.json")), "{err}");
     assert!(!safe_fs::is_link(&f.src).unwrap() && !present(&f.dst), "sigue en su sitio");
     assert_eq!(fs::read(f.src.join("config.json")).unwrap(), b"lo ultimo que guardo");
 
@@ -587,7 +594,7 @@ fn program_that_opens_the_folder_while_copying_is_named() {
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().into_owned();
         assert!(err.to_string().contains(&me), "{err}");
-        assert!(matches!(err, MoveError::Failed { rollback: Ok(None), .. }));
+        assert!(matches!(&err, MoveError::Failed { rollback: Ok(kept), .. } if kept.is_empty()));
         assert_original_intact(&f, "en uso");
     }
 }

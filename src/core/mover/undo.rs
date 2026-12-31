@@ -1,11 +1,12 @@
 //! «Deshacer» un movimiento terminado, y recuperarse de un apagón a la mitad.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use super::aside::clear_the_way;
-use super::{check_link, create_link, get_op, is_home, is_real_dir, present, Fault};
+use super::rollback::{is_home, Kept};
+use super::{check_link, create_link, get_op, is_real_dir, present, Fault};
 use crate::core::copier::{self, Cancel};
 use crate::core::durable::{self, FRESH, SHORT};
 use crate::core::i18n::t;
@@ -50,6 +51,7 @@ pub fn undo(
     op.stage = Stage::Undoing;
     // En el mismo disco vuelve la propia carpeta. Si hay que copiar, se apunta cuál es cuando la copia sea buena.
     op.home = if op.same_volume { files::id(&op.dest).ok() } else { None };
+    op.spare_mark = None;
     journal.put(&op)?;
     let result = undo_steps(&mut op, journal, &restore, copied_bytes, fault);
     op.stage = if result.is_ok() { Stage::Undone } else { Stage::Done };
@@ -124,10 +126,10 @@ fn nothing_saved(seen: &copier::Seen, dst: &Path) -> io::Result<u64> {
 ///
 /// Solo se da por deshecha si se comprueba que los datos volvieron. Si no, los buenos son los del destino, enteros: se
 /// vuelve al enlace.
-pub(super) fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Result<Option<PathBuf>> {
+pub(super) fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Result<Vec<Kept>> {
     let (src, dst) = (op.source.clone(), op.dest.clone());
     let restore = with_suffix(&src, STAGING_SUFFIX);
-    let mut new = None;
+    let mut kept = Vec::new();
     op.stage = if safe_fs::is_link(&src).unwrap_or(false) {
         // No se llegó a cambiar el enlace: se descarta la copia a medias.
         if present(&restore) {
@@ -146,7 +148,7 @@ pub(super) fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Res
             return Err(io::Error::other(tr!("no se encuentran tus datos en {}", "your data cannot be found at {}", dst.display())));
         }
         if present(&src) {
-            new = Some(clear_the_way(&src, ready.unwrap_or(&dst))?);
+            kept.push(Kept::New(clear_the_way(&src, ready.unwrap_or(&dst))?));
         }
         if let Some(back) = ready {
             durable::rename(back, &src, FRESH)?;
@@ -160,5 +162,5 @@ pub(super) fn recover_undo(op: &mut Operation, journal: &mut Journal) -> io::Res
         }
     };
     journal.put(op)?;
-    Ok(new)
+    Ok(kept)
 }

@@ -27,7 +27,7 @@ fn names(source: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// Para decir dónde quedó.
-pub fn kept_at(aside: &Path) -> String {
+pub(super) fn kept_at(aside: &Path) -> String {
     tr!(
         "Mientras tanto un programa creó una carpeta nueva con ese nombre: quedó en {}.", "Meanwhile a program created a new folder with that name: it is at {}.",
         aside.display()

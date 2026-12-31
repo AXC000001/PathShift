@@ -33,7 +33,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `pieces`), `manager/` (`list`, `rows`, `totals`, `confirm`, `job`) y `move_link/` (`page`, `check`, `now`, `plan`,
   `run`, `notes`), `motion/` (`clock`, `follow`, `press`, `page`, `floating`, `swap`, `lines`, `wheel`, `drawn`, `whole`),
   `settings/` (un archivo por sección), `dock/` (`menu`, `card`, `room`, `attention`) y, en el motor, `core/preflight/`
-  (`source`, `target`, `places`, `paths`) y `core/mover/` (`undo`, `release`, `aside`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
+  (`source`, `target`, `places`, `paths`) y `core/mover/` (`undo`, `rollback`, `release`, `aside`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
   Las pruebas, en su `tests.rs`.
 - **Lo que depende del sistema va en `sys`** y en ningún otro sitio: `core/sys/windows/` (rutas, discos, archivos, enlaces,
   procesos, escritorio…), `ui/sys/windows/` (ventana, ventanita, bandeja, barra de tareas) y `core/safe_fs/windows.rs` (cómo
@@ -118,6 +118,9 @@ usuario confirme.
 - Si un programa crea su carpeta donde va el original o el enlace, NO es la de verdad: se sabe por el número que le da el disco
   (`Operation.home`, `files::id`). Al revertir se aparta como `*.pathshift-new` y se dice dónde quedó. «Deshacer» solo se da
   por terminado tras un apagón si la carpeta del origen es la apuntada; si no, se vuelve al enlace.
+- «Revertir» tras un apagón (`mover/rollback.rs`): si el enlace ya está puesto, el movimiento TERMINÓ y solo se apunta: volver
+  al respaldo perdería lo guardado desde entonces. Del destino solo se quita la copia que hizo PathShift y tal como la dejó
+  (`spare_mark`); lo que no se quita (otra carpeta, copia cambiada, disco desconectado) se dice con `mover::Kept`.
 - Un borrado que falla a medias lo dice (`mover::was_halfway`): «No se borró nada» solo se añade cuando es verdad.
 - Para buscar lo abierto, `busy::walk` (cada carpeta DESPUÉS de lo de dentro): mientras se recorre la tenemos abierta
   nosotros, y con 24 subcarpetas tapaba al programa de verdad.

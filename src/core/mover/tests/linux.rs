@@ -59,7 +59,7 @@ fn real_drives_there_and_back() {
             // FAT quita el punto final: la copia no vale y todo vuelve.
             fs::create_dir(f.src.join("R.E.M.")).unwrap();
             let e = run(&mut f).unwrap_err();
-            assert!(matches!(&e, MoveError::Failed { rollback: Ok(None), error, .. } if error.contains("los mismos nombres")), "{e}");
+            assert!(matches!(&e, MoveError::Failed { rollback: Ok(kept), error, .. } if kept.is_empty() && error.contains("los mismos nombres")), "{e}");
             assert!(!disk.join("Datos").exists() && f.src.join("R.E.M.").exists());
             fs::rename(f.src.join("R.E.M."), f.tmp.path().join("R.E.M.")).unwrap();
             f.original = snapshot(&f.src);

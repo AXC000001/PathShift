@@ -95,7 +95,7 @@ pub struct Operation {
     /// Cómo quedó el respaldo (`copier::mark`), para no quitarlo si un programa siguió guardando ahí.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_mark: Option<u64>,
-    /// Lo mismo de la copia que sobra en el destino tras deshacer.
+    /// Lo mismo de la copia del destino, que sobra si se revierte y tras deshacer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spare_mark: Option<u64>,
     /// Qué carpeta tiene que acabar en el origen si se revierte o se deshace, para no confundirla con otra que cree un

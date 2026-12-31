@@ -1,6 +1,6 @@
 //! Identificar discos (volúmenes) aunque cambien de letra.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,11 @@ pub struct VolumeId {
     /// Dónde estaba conectado. En Windows no se guarda: la ruta ya lleva la letra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
+}
+
+/// ¿Está conectado ese disco donde estaba, y no otro en su lugar?
+pub fn is_connected(path: &Path, disk: &VolumeId) -> bool {
+    is_here(path, Some(disk)) && volume_of(path).is_some_and(|now| now.serial == disk.serial)
 }
 
 /// Espacio de un disco, para el menú lateral.

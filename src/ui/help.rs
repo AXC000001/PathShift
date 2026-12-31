@@ -346,7 +346,7 @@ mod tests {
         // Lo que se pidió, no un fallo.
         "Cancelada. No se movió nada.", "cancelada",
         // Se añade a cómo acabó: nada falló por eso.
-        "Mientras tanto un programa creó una carpeta nueva",
+        "Mientras tanto un programa creó una carpeta nueva", "Lo que hay en {} no se borró", "El disco de {} no está conectado, y puede quedar",
         // El informe que se copia, no un fallo.
         "PathShift {VERSION}", "sí",
         // Lo que lee Linux sobre por qué no puede suspender la PC.
