@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use crate::tr;
-use crate::core::{data_dir, shell_menu};
+use crate::core::{app_menu, data_dir, shell_menu};
 use crate::core::effects::Fx;
 use crate::core::i18n::t;
 use crate::core::interface::Interface;
@@ -31,7 +31,7 @@ pub use data::DataRequest;
 use data::data_section;
 use effects::{fx_section, Sample, sample_section, style_section};
 use expert::{expert_section, Toggle};
-use general::{about_section, closing_section, defaults_section, explorer_section, general_section, Update};
+use general::{app_menu_section, about_section, closing_section, defaults_section, explorer_section, general_section, Update};
 use keyboard::{act_name, fixed_keys_section, not_that_one, page_keys_section, view_keys_section};
 use look::{look_section, place_section, SIZES};
 use symlinks::{symlink_section, SymlinkStatus};
@@ -80,6 +80,9 @@ pub struct SettingsState {
     /// «Mover con PathShift» está en el clic derecho del Explorador.
     shell_menu: bool,
     shell_error: Option<String>,
+    /// PathShift está en el menú de aplicaciones o en Inicio.
+    app_menu: bool,
+    app_menu_error: Option<String>,
     update: Update,
 }
 
@@ -113,6 +116,8 @@ impl SettingsState {
             scale_draft: None,
             shell_menu: shell_menu::is_on(),
             shell_error: None,
+            app_menu: app_menu::is_on(),
+            app_menu_error: None,
             update: Update::default(),
         }
     }
@@ -301,6 +306,7 @@ impl SettingsState {
         self.message = None;
         self.data_message = None;
         self.shell_error = None;
+        self.app_menu_error = None;
         if !matches!(self.update, Update::Asking(_)) {
             self.update = Update::NotAsked;
         }
@@ -382,6 +388,7 @@ fn sections(group: Group) -> Vec<Section> {
             (true, general_section),
             (tray::OFFERED, closing_section),
             (true, defaults_section),
+            (true, app_menu_section),
             (shell_menu::OFFERED, explorer_section),
             (true, about_section),
         ],

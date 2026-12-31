@@ -662,13 +662,14 @@ pub const FAULTS: &[Fault] = &[
     Fault {
         title: ("No se guardó el ajuste", "The setting was not saved"),
         what: os!(
-            ("Windows no dejó escribir el archivo de ajustes o el menú del Explorador.", "Windows did not allow writing the settings file or the File Explorer menu."),
-            ("Linux no dejó escribir el archivo de ajustes.", "Linux did not allow writing the settings file."),
+            ("Windows no dejó escribir el archivo de ajustes, el menú Inicio o el del Explorador.", "Windows did not allow writing the settings file, the Start menu or the File Explorer menu."),
+            ("Linux no dejó escribir el archivo de ajustes o el menú de aplicaciones, o ya hay otro PathShift en ese menú.", "Linux did not allow writing the settings file or the application menu, or there is already another PathShift in that menu."),
         ),
         data: UNTOUCHED,
         todo: ("Comprueba que la carpeta de datos esté disponible y con espacio, y repite el cambio.", "Check that the data folder is available and has room, and make the change again."),
         marks: &[
             "No se pudo guardar el ajuste", "The setting could not be saved", "No se pudo cambiar la carpeta", "The folder could not be changed", "No se pudo cambiar el menú", "The Explorer menu could not be changed",
+            "The menu could not be changed", "ya hay otro", "there is already another", "tiene letras que el menú no admite", "has characters the menu does not take", "no lo puso PathShift", "was not made by PathShift",
             "No se pudo guardar la lista", "The list could not be saved",
         ],
         cause: None,

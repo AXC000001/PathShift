@@ -29,7 +29,7 @@ pub mod sys;
 pub mod update;
 pub mod volume;
 
-pub use sys::{awake, elevate, power, shell_menu};
+pub use sys::{app_menu, awake, elevate, power, shell_menu};
 
 use std::fmt;
 use std::io;

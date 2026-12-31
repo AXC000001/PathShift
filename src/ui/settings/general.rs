@@ -1,11 +1,11 @@
-//! General: idioma, qué pasa al cerrar, valores de partida, clic derecho y versión.
+//! General: idioma, qué pasa al cerrar, valores de partida, menú de aplicaciones, clic derecho y versión.
 
 use std::sync::mpsc;
 
 use eframe::egui;
 
 use crate::tr;
-use crate::core::{LinkKind, shell_menu, update};
+use crate::core::{LinkKind, app_menu, shell_menu, update};
 use crate::core::sys::links::KINDS;
 use crate::core::i18n::{Lang, os, t};
 use crate::ui::{green, help, red, theme, yellow};
@@ -22,6 +22,24 @@ pub(super) enum Update {
     NotAsked,
     Asking(mpsc::Receiver<Result<Option<String>, String>>),
     Answer(Result<Option<String>, String>),
+}
+
+/// PathShift en el menú de aplicaciones o en Inicio.
+pub(super) fn app_menu_section(ui: &mut egui::Ui, st: &mut SettingsState) {
+    theme::card(ui, Some(os!(t("Menú Inicio", "Start menu"), t("Menú de aplicaciones", "Application menu"))), |ui| {
+        let mut on = st.app_menu;
+        let text = os!(t("PathShift en el menú Inicio", "PathShift in the Start menu"), t("PathShift en el menú de aplicaciones, con su icono", "PathShift in the application menu, with its icon"));
+        if ui.checkbox(&mut on, text).changed() {
+            let result = if on { app_menu::turn_on() } else { app_menu::turn_off() };
+            st.app_menu = app_menu::is_on();
+            st.app_menu_error = result.err().map(|e| tr!("No se pudo cambiar el menú: {e}", "The menu could not be changed: {e}"));
+        }
+        theme::help(ui, t(
+            "Si cambias PathShift de carpeta, se corrige al abrirlo. Apágalo antes de borrar PathShift.",
+            "If you move PathShift to another folder, it is fixed when you open it. Turn it off before deleting PathShift.",
+        ));
+        help::notice(ui, "app menu", st.app_menu_error.as_ref().map(|e| (red(), e.as_str(), true)), (0.0, 0.0));
+    });
 }
 
 /// «Mover con PathShift» en el clic derecho de las carpetas.

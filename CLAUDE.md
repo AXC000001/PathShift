@@ -58,6 +58,7 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
    `remove_file` están prohibidos en el resto del código vía `clippy.toml`
    (`disallowed-methods`). No usar `fs_extra` para borrar.
    - `remove_link(p)`: se niega si `p` no es un reparse point; borra solo el enlace.
+   - `remove_menu_file(p)`: solo lo que PathShift pone en el menú de aplicaciones o en Inicio, por su nombre.
    - `remove_staging(p)`: solo borra carpetas con sufijo `.pathshift-partial`
      y nunca entra en enlaces internos (los quita sin seguirlos).
 2. **Ningún recorrido sigue enlaces** (`walkdir` con `follow_links(false)`).
@@ -240,6 +241,8 @@ Una operación deshecha no reclama los respaldos de otra posterior
   Profundo, Retro (los originales), Oscuro (casi negro) y Claro. El valor antiguo `PathShift` se lee como Abismo.
   Son paletas en `theme.rs`: pedir siempre `theme::colors().x` al dibujar, nunca
   guardar un color fijo; un test exige contraste >= 4.5 en todas.
+- Menú Inicio o de aplicaciones (`core/sys/*/app_menu.rs`): un acceso directo o un `.desktop`, apagado hasta encenderlo en
+  Configuración; al abrir se corrige si PathShift cambió de carpeta.
 - Clic derecho (`core/sys/windows/shell_menu.rs`): `HKCU\Software\Classes\Directory\shell\PathShift`,
   apagado de fábrica; al abrir se pone al día la ruta del .exe. Solo rellena el origen.
 - Actualizaciones (`core/update.rs`): única conexión a internet, SOLO al pulsar el

@@ -1,6 +1,7 @@
 //! Las piezas de Windows.
 
 pub mod alert;
+pub mod app_menu;
 pub mod awake;
 pub mod causes;
 pub mod clipboard;

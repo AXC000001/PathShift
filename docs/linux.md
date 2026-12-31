@@ -48,7 +48,8 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
 | `awake`, `power`, `tools` | No suspender, batería y apagar; programas del sistema |
 | `alert`, `clipboard` | Mensaje sin ventana; archivos copiados |
 | `taste` (solo Linux) | Colores, animaciones y rueda elegidos en el escritorio; lo usa `desktop` |
-| `elevate`, `shell_menu` | Abrir como administrador; clic derecho |
+| `app_menu`, `shell_menu` | PathShift en el menú de aplicaciones (o en Inicio); clic derecho |
+| `elevate` | Abrir como administrador |
 
 ## Cómo se decide en Linux
 
@@ -94,6 +95,9 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
   contesta: animaciones encendidas y tres líneas por giro.
 - **Discos:** por el nombre de su carpeta (`volume::drive_name`; `/` es «Sistema»). Uno donde no se puede escribir sale en la tarjeta,
   pero no se ofrece como destino.
+- **Menú de aplicaciones:** `~/.local/share/applications/pathshift.desktop` y su icono, solo si se enciende en Configuración. Con Wayland el
+  icono de la ventana sale de ahí, porque el archivo se llama como la ventana (`app_id`): sin él puede verse uno genérico. Lleva una marca
+  propia (`X-PathShift-Entry`): una entrada con ese nombre que no puso PathShift no se toca. **Por probar** en una PC.
 - **«Ver»:** se le pide al gestor de archivos del escritorio, sea cual sea, que seleccione el enlace (`FileManager1`). Si no hay ninguno que
   sepa, `xdg-open` abre la carpeta donde está. **Por probar** en una PC.
 - **Escribir o pegar una ruta:** también `~/…` y `file://…` (`preflight::spelled_out`).

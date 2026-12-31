@@ -31,14 +31,19 @@ pub fn config_dir() -> Option<PathBuf> {
     xdg("XDG_CONFIG_HOME", ".config")
 }
 
+/// Donde los programas guardan sus datos (`~/.local/share`).
+pub fn data_home() -> Option<PathBuf> {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
 /// Carpeta de datos (`~/.local/share/PathShift`).
 pub fn data_dir() -> Option<PathBuf> {
-    Some(xdg("XDG_DATA_HOME", ".local/share")?.join("PathShift"))
+    Some(data_home()?.join("PathShift"))
 }
 
 /// La Papelera del usuario (`~/.local/share/Trash`). Solo sirve para lo de su mismo disco.
 pub fn trash() -> Option<PathBuf> {
-    Some(xdg("XDG_DATA_HOME", ".local/share")?.join("Trash"))
+    Some(data_home()?.join("Trash"))
 }
 
 /// Las carpetas de OneDrive de este usuario (la del programa libre que lo trae a Linux).

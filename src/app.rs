@@ -8,7 +8,7 @@ use crate::core::keys::Act;
 use crate::core::journal::{Journal, Operation, Stage};
 use crate::core::settings::{Settings, WindowPlace};
 use crate::core::awake::Awake;
-use crate::core::{batch, clipboard, data_dir, instance, power, shell_menu};
+use crate::core::{app_menu, batch, clipboard, data_dir, instance, power, shell_menu};
 use crate::ui::sys::{taskbar::Taskbar, tray::Tray, window};
 use crate::ui::window_bar::WindowBar;
 use crate::core::i18n::{self, t};
@@ -172,6 +172,7 @@ impl PathShiftApp {
         let lang = settings.get().lang();
         i18n::set(lang);
         shell_menu::refresh();
+        app_menu::refresh();
         let journal = open_journal();
         // Revisar los enlaces al abrir, para avisar si alguno se rompió.
         let mut manager = ui::manager::ManagerState::default();

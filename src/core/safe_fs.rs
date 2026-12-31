@@ -8,6 +8,7 @@
 //! - `recycle_owned` solo manda a la Papelera respaldos propios
 //!   (`*.pathshift-bak`, `*.pathshift-old`); nunca borra de forma definitiva sin
 //!   que Windows lo pregunte.
+//! - `remove_menu_file` solo borra lo que PathShift pone en el menú de aplicaciones o en Inicio, por su nombre.
 //! - `delete_owned` (modo experto) borra para siempre, pero solo esos mismos
 //!   respaldos propios y sin entrar en enlaces.
 //!
@@ -43,9 +44,13 @@ pub const OLD_SUFFIX: &str = ".pathshift-old";
 /// usuario: PathShift nunca la borra (no está en `is_owned`).
 pub const REPLACED_SUFFIX: &str = ".pathshift-new";
 
+/// Los archivos con los que PathShift sale en el menú de aplicaciones o en Inicio (`sys::app_menu`).
+const MENU_FILES: [&str; 3] = ["pathshift.desktop", "pathshift.png", "PathShift.lnk"];
+
 #[derive(Debug)]
 pub enum SafeFsError {
     NotALink(PathBuf),
+    NotOurs(PathBuf),
     NotStaging(PathBuf),
     Io(io::Error),
 }
@@ -61,6 +66,9 @@ impl fmt::Display for SafeFsError {
                 "{} is not a PathShift temporary copy; not deleted",
                 p.display()
             )),
+            SafeFsError::NotOurs(p) => {
+                f.write_str(&tr!("{} no lo puso PathShift; no se borra", "{} was not made by PathShift; not deleted", p.display()))
+            }
             SafeFsError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -98,6 +106,16 @@ pub fn remove_empty_dir(path: &Path) -> Result<(), SafeFsError> {
         return Err(SafeFsError::Io(io::Error::other(t("es un enlace, no una carpeta", "it is a link, not a folder"))));
     }
     fs::remove_dir(path)?;
+    Ok(())
+}
+
+/// Quita a PathShift del menú de aplicaciones o de Inicio: solo un archivo normal, y con uno de esos nombres.
+pub fn remove_menu_file(path: &Path) -> Result<(), SafeFsError> {
+    let named = path.file_name().is_some_and(|n| MENU_FILES.iter().any(|m| n == *m));
+    if !named || !fs::symlink_metadata(path)?.is_file() {
+        return Err(SafeFsError::NotOurs(path.to_path_buf()));
+    }
+    fs::remove_file(path)?;
     Ok(())
 }
 
