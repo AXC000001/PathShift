@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
+use super::cause::Cause;
 use super::preflight::{strip_verbatim, verbatim};
 use super::sys::files::{flush, sync};
 use crate::tr;
@@ -40,9 +41,8 @@ pub fn rename(from: &Path, to: &Path, patience: Duration) -> io::Result<()> {
     let limit = Instant::now() + patience;
     loop {
         match fs::rename(from, to) {
-            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION. Una carpeta que ya
-            // está ahí no se va a ir.
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < limit && !to.is_dir() => {
+            // Una carpeta que ya está ahí no se va a ir.
+            Err(e) if matches!(Cause::of(&e), Some(Cause::Denied | Cause::InUse)) && Instant::now() < limit && !to.is_dir() => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             done => return done,

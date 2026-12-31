@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::cause::Cause;
 use super::durable::{self, FRESH, SHORT};
 use super::journal::{Journal, Operation, Stage};
 use super::preflight::{self, path_key, same_path, with_suffix, Level, BACKUP_SUFFIX};
@@ -460,8 +461,7 @@ fn perform(
 /// El error de Windows y, si fue porque algo tiene abierto el original (se abrió
 /// durante la copia), qué programa es.
 fn explain_failure(op: &Operation, stage: Stage, e: &io::Error) -> String {
-    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION y ERROR_LOCK_VIOLATION.
-    let in_use = matches!(copier::os_code(e), Some(5 | 32 | 33));
+    let in_use = matches!(copier::cause(e), Some(Cause::Denied | Cause::InUse));
     let touches_source = matches!(stage, Stage::Copying | Stage::Moving | Stage::SettingAside);
     match (in_use && touches_source).then(|| busy::find(&op.source)).flatten() {
         Some(busy) => format!("{e} {}", busy.explain()),

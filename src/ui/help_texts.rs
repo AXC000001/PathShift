@@ -1,8 +1,10 @@
 //! Lo que dice la Ayuda: preguntas y errores, en español e inglés.
 //!
-//! Cada error se reconoce por un trozo de su texto (`marks`), en los dos idiomas. Gana el
+//! Cada error se reconoce por un trozo de su texto (`marks`), en los dos idiomas, o por su causa. Gana el
 //! primero que coincide: primero las causas y al final los mensajes que las envuelven. Un test
 //! lee el código y falla si aparece un error que no está aquí.
+
+use crate::core::cause::Cause;
 
 /// Español e inglés.
 pub type Two = (&'static str, &'static str);
@@ -17,7 +19,10 @@ pub struct Fault {
     pub what: Two,
     pub data: Two,
     pub todo: Two,
+    /// Lo que se reconoce en el mensaje.
     pub marks: &'static [&'static str],
+    /// Y la causa que dice su número, si es una de las que se distinguen.
+    pub cause: Option<Cause>,
 }
 
 const fn q(ask: Two, answer: Two) -> Question {
@@ -187,6 +192,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Están bien: todo se movió antes de intentar apagar.", "They are fine: everything was moved before trying to turn it off."),
         todo: ("Apágala tú desde el menú Inicio.", "Turn it off yourself from the Start menu."),
         marks: &["No se pudo apagar la PC", "The PC could not be turned off"],
+        cause: None,
     },
     Fault {
         title: ("El disco no terminó de guardar", "The drive did not finish saving"),
@@ -194,6 +200,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("El respaldo sigue en su sitio.", "The backup is still in its place."),
         todo: ("Mira que el disco siga bien conectado y repite. Si se repite, no borres el respaldo: el disco puede estar fallando.", "Check that the drive is still properly connected and try again. If it happens again, do not delete the backup: the drive may be failing."),
         marks: &["el disco no terminó de guardar", "the drive did not finish saving"],
+        cause: None,
     },
     // Primero: aunque se sepa la causa, lo que importa es que quedó algo a medias.
     Fault {
@@ -205,13 +212,15 @@ pub const FAULTS: &[Fault] = &[
             "La reversión automática no pudo terminar", "The automatic rollback could not finish", "Operación a medias", "Unfinished operation", "La reversión automática falló", "The automatic revert failed",
             "No se pudo revertir", "Could not revert", "Quedó a medias", "It was left unfinished", "Tampoco se pudo devolver el nombre", "The name could not be put back either",
         ],
+        cause: None,
     },
     Fault {
         title: ("Falta espacio en el disco", "Not enough drive space"),
         what: ("Lo que quieres llevar no cabe en el disco elegido. PathShift deja además un 10 % de margen.", "What you want to take does not fit on the chosen drive. PathShift also keeps a 10% margin."),
         data: SAFE,
         todo: ("Libera sitio en ese disco, vacía la Papelera o elige otro.", "Free some room on that drive, empty the Recycle Bin or choose another one."),
-        marks: &["Espacio insuficiente en destino", "Not enough space at destination", "No cabe en", "It does not fit on", "os error 112)", "os error 39)"],
+        marks: &["Espacio insuficiente en destino", "Not enough space at destination", "No cabe en", "It does not fit on"],
+        cause: Some(Cause::Full),
     },
     Fault {
         title: ("Un programa la está usando", "A program is using it"),
@@ -225,8 +234,8 @@ pub const FAULTS: &[Fault] = &[
             "Un programa tiene abierta esta carpeta", "A program has this folder open", "La carpeta está en uso por", "The folder is in use by",
             "Cierra los programas que usen", "Close the programs that use", "Ciérralo del todo", "Close it completely", "un programa protegido", "a protected program",
             "Hay programas de esta carpeta en marcha", "Programs from this folder are running",
-            "os error 32)", "os error 33)",
         ],
+        cause: Some(Cause::InUse),
     },
     Fault {
         title: ("El programa no se cerró", "The program did not close"),
@@ -234,6 +243,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Mira si el programa muestra una pregunta y ciérralo tú. Si no, reinicia Windows.", "See whether the program shows a question and close it yourself. Otherwise, restart Windows."),
         marks: &["No se pudo cerrar", " could not be closed:"],
+        cause: None,
     },
     Fault {
         title: ("Windows no deja cambiar el nombre de la carpeta", "Windows does not let the folder be renamed"),
@@ -241,6 +251,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Prueba a abrir PathShift como administrador. Si tampoco deja, es mejor no mover esa carpeta.", "Try opening PathShift as administrator. If it still refuses, it is better not to move that folder."),
         marks: &["no te deja cambiar el nombre", "does not let you rename"],
+        cause: None,
     },
     Fault {
         title: ("Hay archivos que Windows no deja leer", "Some files cannot be read"),
@@ -251,6 +262,7 @@ pub const FAULTS: &[Fault] = &[
             "Windows no deja leer", "Windows does not allow reading", "Windows no dejó copiar", "Windows did not allow copying", "Ni siquiera como administrador", "Not even as administrator",
             "Suele ser de un programa instalado", "It usually belongs to a program installed", "sin permiso de lectura", "without read permission",
         ],
+        cause: None,
     },
     Fault {
         title: ("No se puede guardar en ese lugar", "That place cannot be written to"),
@@ -258,6 +270,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Elige otra carpeta, por ejemplo una tuya, o abre PathShift como administrador.", "Choose another folder, for example one of your own, or open PathShift as administrator."),
         marks: &["no te deja guardar en", "does not let you save in"],
+        cause: None,
     },
     Fault {
         title: ("Es una carpeta protegida", "It is a protected folder"),
@@ -265,6 +278,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Elige la carpeta concreta de un programa, no la que los contiene a todos.", "Choose the folder of one program, not the one that holds them all."),
         marks: &["la raíz de una unidad", "A drive root cannot", "carpeta protegida del sistema", "protected system folder", "es un componente de Windows", "is a Windows component"],
+        cause: None,
     },
     Fault {
         title: ("Ese disco no admite enlaces", "That drive does not take links"),
@@ -272,6 +286,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Si es el disco de destino, elige uno NTFS. Si es donde está la carpeta, muévela a mano: no se puede dejar un enlace ahí.", "If it is the destination drive, choose an NTFS one. If it is where the folder is, move it by hand: a link cannot be left there."),
         marks: &["no se pueden crear enlaces: su formato", "Links cannot be created on", "Dentro hay enlaces y", "There are links inside and"],
+        cause: None,
     },
     Fault {
         title: ("Un archivo es demasiado grande para ese disco", "A file is too big for that drive"),
@@ -279,6 +294,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Elige otro disco. Cambiarle el formato a NTFS lo arregla, pero borra todo lo que tenga: guarda antes lo que quieras conservar.", "Choose another drive. Changing its format to NTFS fixes it, but erases everything on it: save what you want to keep first."),
         marks: &["tiene formato FAT32 y no admite", "is formatted as FAT32 and does not take"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: el disco no es NTFS", "Warning: the drive is not NTFS"),
@@ -286,6 +302,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Se copian enteros; lo que se pierde son los permisos.", "It is copied whole; what is lost are the permissions."),
         todo: ("Para fotos, videos o descargas no importa. Para programas y juegos, mejor un disco NTFS.", "For photos, videos or downloads it does not matter. For programs and games, an NTFS drive is better."),
         marks: &["no NTFS. No guarda los permisos", "not NTFS. It does not keep file permissions"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: el disco se puede desconectar", "Warning: the drive can be unplugged"),
@@ -293,6 +310,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Siguen en el disco externo; vuelven al conectarlo.", "It is still on the external drive; it comes back when you plug it in."),
         todo: ("Úsalo para cosas que no necesites siempre. Quítalo con «Quitar hardware de forma segura» y con los programas cerrados.", "Use it for things you do not always need. Remove it with «Safely remove hardware» and with the programs closed."),
         marks: &["se puede desconectar. Mientras", "can be unplugged. While"],
+        cause: None,
     },
     Fault {
         title: ("El destino es una unidad de red", "The destination is a network drive"),
@@ -300,6 +318,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Elige un disco de esta PC. Si de verdad la quieres en la red, usa Symlink y prueba antes con una carpeta pequeña.", "Choose a drive of this computer. If you really want it on the network, use Symlink and try a small folder first."),
         marks: &["es una unidad de red", "is a network drive"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: OneDrive y los enlaces", "Warning: OneDrive and links"),
@@ -307,6 +326,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("No corren peligro en esta PC; lo que cambia es la copia de la nube.", "It is not at risk on this computer; what changes is the copy in the cloud."),
         todo: ("Si la quieres en la nube, déjala donde está. Para ganar sitio, usa «Liberar espacio» de OneDrive en el Explorador.", "If you want it in the cloud, leave it where it is. To gain room, use OneDrive's «Free up space» in File Explorer."),
         marks: &["Esta carpeta está en OneDrive", "This folder is in OneDrive", "El destino está en OneDrive", "The destination is in OneDrive"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: hay archivos que solo están en la nube", "Warning: some files are only in the cloud"),
@@ -314,6 +334,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Siguen en la nube.", "It is still in the cloud."),
         todo: ("Comprueba que tienes internet y sitio para la descarga, o deja esa carpeta donde está.", "Check that you have internet and room for the download, or leave that folder where it is."),
         marks: &["solo están en la nube: ", "are only in the cloud: "],
+        cause: None,
     },
     Fault {
         title: ("Aviso: la PC va con batería", "Warning: the computer is on battery"),
@@ -321,6 +342,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Un apagón no los daña: el original no se toca hasta comprobar la copia.", "A power cut does not harm it: the original is not touched until the copy is checked."),
         todo: ("Enchúfala y sigue. Si se apagó a medias, abre PathShift y pulsa «Revertir».", "Plug it in and go on. If it turned off halfway, open PathShift and press «Revert»."),
         marks: &["La PC no está enchufada", "The computer is not plugged in"],
+        cause: None,
     },
     Fault {
         title: ("Los ajustes estaban dañados", "The settings were damaged"),
@@ -328,6 +350,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Tus carpetas y enlaces no dependen de ese archivo.", "Your folders and links do not depend on that file."),
         todo: ("Vuelve a poner tus ajustes en Configuración. El archivo dañado se guardó aparte, por si lo quieres mirar.", "Set your options again in Settings. The damaged file was kept aside, in case you want to look at it."),
         marks: &["No se pudieron leer tus ajustes", "Your settings could not be read"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: está en una carpeta de programas", "Warning: it is in a program folder"),
@@ -335,6 +358,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("No corren peligro; lo que puede fallar es el programa.", "They are not at risk; what may fail is the program."),
         todo: ("Puedes seguir. Si algo deja de funcionar, usa «Deshacer» en Mis enlaces.", "You can go on. If something stops working, use «Undo» in My links."),
         marks: &["está en una carpeta de programas", "is in a program folder"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: aquí hay un navegador", "Warning: there is a browser here"),
@@ -342,6 +366,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Los archivos se conservan, pero quizá tengas que volver a iniciar sesión.", "Files are kept, but you may have to sign in again."),
         todo: ("Mejor no lo muevas. Si ya lo hiciste y algo va mal, usa «Deshacer» en Mis enlaces.", "Better not to move it. If you already did and something is wrong, use «Undo» in My links."),
         marks: &["Aquí hay un navegador", "There is a web browser here"],
+        cause: None,
     },
     Fault {
         title: ("Aviso: aquí hay un antitrampas", "Warning: there is an anti-cheat here"),
@@ -349,6 +374,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("No corren peligro; lo que puede fallar es el juego.", "They are not at risk; what may fail is the game."),
         todo: ("Si el juego deja de abrir, usa «Deshacer» en Mis enlaces.", "If the game stops opening, use «Undo» in My links."),
         marks: &["sistema antitrampas (", "anti-cheat system here ("],
+        cause: None,
     },
     Fault {
         title: ("Unas carpetas están dentro de otras", "Some folders are inside others"),
@@ -359,6 +385,7 @@ pub const FAULTS: &[Fault] = &[
             "Origen y destino no pueden ser la misma", "Source and destination cannot be the same", "que también está en la lista", "which is also on the list",
             "Su destino se cruza con", "Its destination overlaps with",
         ],
+        cause: None,
     },
     Fault {
         title: ("Dos carpetas acabarían mezcladas", "Two folders would get mixed"),
@@ -366,6 +393,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Ponle otro nombre o elige otro lugar.", "Give it another name or choose another place."),
         marks: &["Quedaría con el mismo nombre", "It would have the same name", "son los datos de otra carpeta", "is the data of another folder"],
+        cause: None,
     },
     Fault {
         title: ("Quedan restos de una vez anterior", "There are leftovers from before"),
@@ -373,6 +401,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Esa copia puede ser la única buena: PathShift no la toca.", "That copy may be the only good one: PathShift does not touch it."),
         todo: ("Mira primero en Mis enlaces si puedes liberarla o deshacer. Si no sale ahí, ábrela y comprueba qué tiene antes de moverla a otro sitio.", "First look in My links in case you can free it or undo. If it is not there, open it and see what it holds before moving it elsewhere."),
         marks: &["de una operación anterior", "from a previous operation", "de una copia anterior", "from a previous copy", "hay demasiadas carpetas apartadas", "too many set-aside folders"],
+        cause: None,
     },
     Fault {
         title: ("La carpeta ya es un enlace", "The folder is already a link"),
@@ -380,6 +409,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Búscala en Mis enlaces. Si no la movió PathShift, encuéntrala en Buscar enlaces.", "Look for it in My links. If PathShift did not move it, find it in Find links."),
         marks: &["ya es un enlace", "is already a link", "ya está registrado", "is already registered"],
+        cause: None,
     },
     Fault {
         title: ("No se encuentra el disco", "The drive cannot be found"),
@@ -387,9 +417,9 @@ pub const FAULTS: &[Fault] = &[
         data: ("Lo que haya en ese disco sigue en él.", "Whatever is on that drive is still there."),
         todo: ("Conéctalo y espera a que salga en el Explorador. Después vuelve a intentarlo.", "Plug it in and wait for it to show in File Explorer. Then try again."),
         marks: &[
-            "La unidad de destino no existe", "The destination drive does not exist", "no está disponible; conecta", "is not available; connect", "os error 21)", "os error 53)", "os error 55)",
-            "os error 64)", "os error 67)", "os error 1167)",
+            "La unidad de destino no existe", "The destination drive does not exist", "no está disponible; conecta", "is not available; connect",
         ],
+        cause: Some(Cause::NoDrive),
     },
     Fault {
         title: ("El enlace apunta a otro sitio", "The link points somewhere else"),
@@ -401,6 +431,7 @@ pub const FAULTS: &[Fault] = &[
             "El enlace ahora apunta a", "The link now points to", "cambió el enlace por una carpeta nueva", "replaced the link with a new folder",
             "hay una carpeta normal; no se toca", "there is a normal folder at", "no es un enlace", "is not a link",
         ],
+        cause: None,
     },
     Fault {
         title: ("El enlace desapareció", "The link disappeared"),
@@ -408,6 +439,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Siguen en el sitio que dice el mensaje.", "It is still in the place the message says."),
         todo: ("Pulsa «Reparar» en Mis enlaces para rehacerlo.", "Press «Repair» in My links to remake it."),
         marks: &["El enlace desapareció, pero", "The link disappeared, but"],
+        cause: None,
     },
     Fault {
         title: ("No se encuentran tus datos", "Your data cannot be found"),
@@ -418,6 +450,7 @@ pub const FAULTS: &[Fault] = &[
             "No se encuentra ", " cannot be found: was it", "tampoco encuentro tus datos", "I cannot find your data", "no se encuentran tus datos", "your data cannot be found", "no es una carpeta con tus datos",
             "is not a folder with your data", "ya no existe", "no longer exist",
         ],
+        cause: None,
     },
     Fault {
         title: ("Problema con el enlace", "Problem with the link"),
@@ -425,6 +458,7 @@ pub const FAULTS: &[Fault] = &[
         data: SAFE,
         todo: ("Comprueba que el disco esté conectado y pulsa «Revisar».", "Check that the drive is connected and press «Check»."),
         marks: &["Problema con el enlace", "Problem with the link", " con problemas.", " with problems."],
+        cause: None,
     },
     Fault {
         title: ("La copia no salió igual", "The copy did not match"),
@@ -432,13 +466,15 @@ pub const FAULTS: &[Fault] = &[
         data: ("El original sigue siendo el bueno y está en su sitio.", "The original is still the good one and is in its place."),
         todo: ("Cierra los programas que usen esa carpeta y vuelve a intentarlo.", "Close the programs that use that folder and try again."),
         marks: &["la copia no coincide", "the copy does not match", "la copia de vuelta no coincide", "the copy back does not match"],
+        cause: None,
     },
     Fault {
         title: ("No hay permiso para crear symlinks", "No permission to create symlinks"),
         what: ("Windows solo deja crear este tipo de enlace con el Modo de desarrollador o como administrador.", "Windows only allows this type of link with Developer Mode or as administrator."),
         data: UNTOUCHED,
         todo: ("Elige Junction, que no lo necesita y sirve igual para carpetas.", "Choose Junction, which does not need it and works just as well for folders."),
-        marks: &["Sin permiso para crear symlinks", "No permission to create symlinks", "Se requiere Developer Mode", "needs Developer Mode (or", "NO se pueden crear symlinks", "symlinks CANNOT be created", "os error 1314)"],
+        marks: &["Sin permiso para crear symlinks", "No permission to create symlinks", "Se requiere Developer Mode", "needs Developer Mode (or", "NO se pueden crear symlinks", "symlinks CANNOT be created"],
+        cause: Some(Cause::NoSymlinks),
     },
     Fault {
         title: ("Ese tipo de enlace no sirve aquí", "That type of link does not work here"),
@@ -446,34 +482,39 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Elige Junction o Symlink.", "Choose Junction or Symlink."),
         marks: &["Hardlink solo sirve", "Hardlink only works", "un hardlink no sirve", "a hardlink does not work", "todavía no está implementado", "is not implemented yet"],
+        cause: None,
     },
     Fault {
         title: ("No es una carpeta", "It is not a folder"),
         what: ("Elegiste un archivo o un enlace, y aquí solo valen carpetas de verdad.", "You chose a file or a link, and only real folders work here."),
         data: UNTOUCHED,
         todo: ("Elige la carpeta que lo contiene.", "Choose the folder that holds it."),
-        marks: &["El origen es un archivo", "The source is a file", "no es una carpeta", "is not a folder", "is not a real folder", "es un enlace, no una carpeta", "it is a link, not a folder", "os error 267)"],
+        marks: &["El origen es un archivo", "The source is a file", "no es una carpeta", "is not a folder", "is not a real folder", "es un enlace, no una carpeta", "it is a link, not a folder"],
+        cause: Some(Cause::NotAFolder),
     },
     Fault {
         title: ("Ese nombre no sirve", "That name cannot be used"),
         what: ("Windows no admite algunos signos (\\ / : * ? \" < > |), ciertos nombres reservados ni las rutas demasiado largas.", "Windows does not accept some signs (\\ / : * ? \" < > |), certain reserved names or paths that are too long."),
         data: UNTOUCHED,
         todo: ("Escribe otro nombre, más corto y sin signos.", "Type another name, shorter and without signs."),
-        marks: &["ese nombre no sirve", "that name cannot be used", "os error 123)", "os error 206)"],
+        marks: &["ese nombre no sirve", "that name cannot be used"],
+        cause: Some(Cause::BadName),
     },
     Fault {
         title: ("Ya hay algo con ese nombre", "Something with that name already exists"),
         what: ("PathShift nunca escribe encima de una carpeta que ya existe: tus archivos se mezclarían con los suyos.", "PathShift never writes over a folder that already exists: your files would mix with the ones in it."),
         data: UNTOUCHED,
         todo: ("Usa el nombre libre que te propone o elige otro lugar. Al deshacer, aparta antes la carpeta que estorba.", "Use the free name it suggests or choose another place. When undoing, first set aside the folder in the way."),
-        marks: &["ya existe", "Ya existe", "already exists", "os error 183)", "os error 80)"],
+        marks: &["ya existe", "Ya existe", "already exists"],
+        cause: Some(Cause::Exists),
     },
     Fault {
         title: ("La carpeta no existe", "The folder does not exist"),
         what: ("No hay nada en esa ruta. Puede estar mal escrita, o la carpeta se movió o se borró.", "There is nothing at that path. It may be misspelled, or the folder was moved or deleted."),
         data: UNTOUCHED,
         todo: ("Comprueba la ruta o elige la carpeta con el botón, sin escribirla.", "Check the path or choose the folder with the button instead of typing it."),
-        marks: &["no existe", "does not exist", "no se encuentra ", " cannot be found", "no se encontró ", " was not found", "os error 2)", "os error 3)"],
+        marks: &["no existe", "does not exist", "no se encuentra ", " cannot be found", "no se encontró ", " was not found"],
+        cause: Some(Cause::Missing),
     },
     Fault {
         title: ("El respaldo no está donde debía", "The backup is not where it should be"),
@@ -481,6 +522,7 @@ pub const FAULTS: &[Fault] = &[
         data: SAFE,
         todo: ("Nada. Pulsa «Revisar» en Mis enlaces para poner la lista al día.", "Nothing. Press «Check» in My links to refresh the list."),
         marks: &["el original no está en", "the original is not at", "no tiene respaldo que liberar", "has no backup to free", "esto ya no hace falta", "this is no longer needed"],
+        cause: None,
     },
     Fault {
         title: ("Eso no se puede hacer con este enlace", "That cannot be done with this link"),
@@ -493,6 +535,7 @@ pub const FAULTS: &[Fault] = &[
             "solo se puede dejar de vigilar", "only a registered link can be unwatched", "todavía tiene algo que gestionar", "still has something to manage", "operación no encontrada", "operation not found",
             "hay una operación a medias en esa carpeta", "there is an unfinished operation in that folder", "dentro hay un enlace", "there is a link inside",
         ],
+        cause: None,
     },
     Fault {
         title: ("PathShift se negó a borrar", "PathShift refused to delete"),
@@ -500,6 +543,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Siguen ahí, sin tocar.", "It is still there, untouched."),
         todo: ("Abre la carpeta y mira qué es. Si no la necesitas, bórrala tú.", "Open the folder and see what it is. If you do not need it, delete it yourself."),
         marks: &["no es una copia temporal de PathShift", "is not a PathShift temporary copy"],
+        cause: None,
     },
     Fault {
         title: ("Un nombre que la Papelera no admite", "A name the Recycle Bin does not take"),
@@ -507,6 +551,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("El respaldo sigue en su sitio, y la carpeta movida funciona igual.", "The backup is still in its place, and the moved folder works as usual."),
         todo: ("En el modo experto, activa «Borrar para siempre» y vuelve a pulsar «Liberar espacio». Así no pasa por la Papelera y no se puede recuperar.", "In expert mode, turn on «Delete forever» and press «Free space» again. That way it skips the Recycle Bin and cannot be recovered."),
         marks: &["la Papelera no admite nombres", "the Recycle Bin does not take names"],
+        cause: None,
     },
     Fault {
         title: ("La Papelera no lo aceptó", "The Recycle Bin did not take it"),
@@ -514,27 +559,31 @@ pub const FAULTS: &[Fault] = &[
         data: ("El respaldo sigue en su sitio.", "The backup is still in its place."),
         todo: ("Vuelve a intentarlo y acepta la pregunta. Si es por tamaño, haz más grande la Papelera en sus Propiedades.", "Try again and accept the question. If it is the size, make the Recycle Bin bigger in its Properties."),
         marks: &["no se envió a la Papelera", "it was not sent to the Recycle Bin", "la Papelera rechazó", "the Recycle Bin refused", "No se pudo quitar el original", "The original could not be removed"],
+        cause: None,
     },
     Fault {
         title: ("Se canceló", "It was cancelled"),
         what: ("Se respondió que no a una pregunta de Windows, por ejemplo la de permiso de administrador.", "A Windows question was answered with no, for example the one about administrator permission."),
         data: UNTOUCHED,
         todo: ("Si fue sin querer, vuelve a intentarlo y acepta.", "If it was by accident, try again and accept."),
-        marks: &["operación cancelada", "operation cancelled", "os error 1223)"],
+        marks: &["operación cancelada", "operation cancelled"],
+        cause: Some(Cause::Declined),
     },
     Fault {
         title: ("El disco está protegido o falla", "The drive is protected or failing"),
         what: ("El disco no deja escribir, o Windows encontró datos que no puede leer. Puede estar dañado.", "The drive cannot be written to, or Windows found data it cannot read. It may be damaged."),
         data: ("PathShift no los cambió, pero el disco puede estar fallando.", "PathShift did not change it, but the drive may be failing."),
         todo: ("Guarda en otro sitio lo importante y revisa el disco: en el Explorador, Propiedades, Herramientas, Comprobar.", "Save anything important elsewhere and check the drive: in File Explorer, Properties, Tools, Check."),
-        marks: &["os error 19)", "os error 23)", "os error 1117)", "os error 1392)", "os error 483)"],
+        marks: &[],
+        cause: Some(Cause::BadDrive),
     },
     Fault {
         title: ("Windows negó el permiso", "Windows denied access"),
         what: ("El archivo o la carpeta es de otro usuario, de Windows o de un programa protegido. A veces es solo un antivirus mirándolo.", "The file or folder belongs to another user, to Windows or to a protected program. Sometimes it is just an antivirus looking at it."),
         data: SAFE,
         todo: ("Espera un momento y repite. Si sigue igual, abre PathShift como administrador.", "Wait a moment and try again. If nothing changes, open PathShift as administrator."),
-        marks: &["os error 5)"],
+        marks: &[],
+        cause: Some(Cause::Denied),
     },
     Fault {
         title: ("El enlace no funcionó al probarlo", "The link did not work when tested"),
@@ -542,6 +591,7 @@ pub const FAULTS: &[Fault] = &[
         data: SAFE,
         todo: ("Prueba con otro tipo de enlace o con otro disco. Los de red y algunos USB no los admiten.", "Try another type of link or another drive. Network drives and some USB ones do not support them."),
         marks: &["el enlace se creó pero no se pudo leer", "the link was created but could not be read"],
+        cause: None,
     },
     Fault {
         title: ("No se sabe cuánto espacio hay", "The free space is unknown"),
@@ -549,6 +599,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Mira tú en el Explorador si cabe, o elige otro disco.", "Check in File Explorer whether it fits, or choose another drive."),
         marks: &["No se pudo comprobar el espacio libre", "Could not check the destination's free space"],
+        cause: None,
     },
     Fault {
         title: ("Los datos de PathShift están dañados", "PathShift's data is damaged"),
@@ -559,6 +610,7 @@ pub const FAULTS: &[Fault] = &[
             "está dañado:", "is damaged:", "No se pudo abrir el registro", "Could not open the operations log", "The operations log could not be opened", "no se pudo abrir el registro", "the operations log could not be opened",
             "No se pueden leer los datos", "The data cannot be read", "%LOCALAPPDATA%",
         ],
+        cause: None,
     },
     Fault {
         title: ("No se pudo escribir el registro", "The record could not be written"),
@@ -566,6 +618,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Comprueba que haya espacio en el disco donde PathShift guarda sus datos (Configuración, Avanzado).", "Check that there is room on the drive where PathShift keeps its data (Settings, Advanced)."),
         marks: &["No se pudo escribir el registro", "Could not write the operations log"],
+        cause: None,
     },
     Fault {
         title: ("No se guardó el ajuste", "The setting was not saved"),
@@ -576,6 +629,7 @@ pub const FAULTS: &[Fault] = &[
             "No se pudo guardar el ajuste", "The setting could not be saved", "No se pudo cambiar la carpeta", "The folder could not be changed", "No se pudo cambiar el menú", "The Explorer menu could not be changed",
             "No se pudo guardar la lista", "The list could not be saved",
         ],
+        cause: None,
     },
     Fault {
         title: ("No se abrió la ventana de Windows", "The Windows window did not open"),
@@ -583,6 +637,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Ábrelo tú: clic derecho en PathShift, «Ejecutar como administrador».", "Open it yourself: right-click PathShift, «Run as administrator»."),
         marks: &["No se pudo abrir la configuración", "Settings could not be opened", "No se pudo abrir como administrador", "It could not be opened as administrator"],
+        cause: None,
     },
     Fault {
         title: ("No se pudo buscar una versión nueva", "The check for a new version failed"),
@@ -590,6 +645,7 @@ pub const FAULTS: &[Fault] = &[
         data: UNTOUCHED,
         todo: ("Revisa tu conexión y prueba más tarde. Todo lo demás funciona sin internet.", "Check your connection and try later. Everything else works offline."),
         marks: &["no se pudo consultar GitHub", "GitHub could not be reached", "No se pudo buscar", "The check failed"],
+        cause: None,
     },
     Fault {
         title: ("Todavía está trabajando", "It is still working"),
@@ -597,6 +653,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("Están bien mientras termina.", "They are fine while it finishes."),
         todo: ("Espera a que acabe. La barra de tareas enseña cuánto falta.", "Wait for it to finish. The taskbar shows how much is left."),
         marks: &["Hay una operación en curso", "An operation is in progress"],
+        cause: None,
     },
     Fault {
         title: ("No se pudo copiar un archivo", "A file could not be copied"),
@@ -604,6 +661,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("El original sigue completo en su sitio.", "The original is still complete in its place."),
         todo: ("Mira si ese archivo se abre bien y si el otro disco sigue conectado. Después repite.", "See whether that file opens and whether the other drive is still connected. Then try again."),
         marks: &["no se pudo copiar", "could not be copied"],
+        cause: None,
     },
     Fault {
         title: ("Se detuvo de golpe", "It stopped suddenly"),
@@ -611,6 +669,7 @@ pub const FAULTS: &[Fault] = &[
         data: ("No se borró nada. Si quedó algo a medias, saldrá un aviso con «Revertir».", "Nothing was deleted. If something was left halfway, a notice with «Revert» shows up."),
         todo: ("Cierra y abre PathShift. Si se repite, cuéntalo en la página del proyecto en GitHub, sin poner rutas personales.", "Close and open PathShift. If it happens again, report it on the project's GitHub page, without personal paths."),
         marks: &["inesperadamente", "unexpectedly"],
+        cause: None,
     },
     Fault {
         title: ("No se hizo el cambio", "The change was not made"),
@@ -621,6 +680,7 @@ pub const FAULTS: &[Fault] = &[
             "Se revirtió todo", "Everything was rolled back", "No se hizo nada. Problemas", "Nothing was done. Problems", "no se pudo deshacer", "could not undo", "No se pudo mover", "It could not be moved", "No se pudo con",
             "It was not possible with", "con problemas: ", "with problems: ",
         ],
+        cause: None,
     },
     Fault {
         title: ("Otro error de Windows", "Another Windows error"),
@@ -628,5 +688,6 @@ pub const FAULTS: &[Fault] = &[
         data: SAFE,
         todo: ("Repite la operación. Si sigue igual, busca en internet «error» y ese número.", "Try again. If nothing changes, search the web for «Windows error» and that number."),
         marks: &["os error "],
+        cause: None,
     },
 ];

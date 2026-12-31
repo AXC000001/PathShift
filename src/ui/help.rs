@@ -5,6 +5,7 @@ use egui_phosphor::regular as icon;
 
 use super::help_texts::{Fault, Question, Two, BASICS, FAULTS, KEYS, LINKS, MOVING};
 use super::theme;
+use crate::core::cause::{codes_in, Cause};
 use crate::core::i18n::{is_en, t};
 use crate::core::report;
 
@@ -22,7 +23,8 @@ fn say(text: Two) -> &'static str {
 
 /// Lo que explica un mensaje, si se reconoce.
 fn about(msg: &str) -> Option<&'static Fault> {
-    FAULTS.iter().find(|f| f.marks.iter().any(|m| msg.contains(m)))
+    let causes: Vec<Cause> = codes_in(msg).filter_map(Cause::of_code).collect();
+    FAULTS.iter().find(|f| f.marks.iter().any(|m| msg.contains(m)) || f.cause.is_some_and(|c| causes.contains(&c)))
 }
 
 /// «¿Por qué?» debajo de un error: se abre ahí mismo, sin cambiar de página.
@@ -153,6 +155,9 @@ impl Entry {
             for mark in f.marks {
                 out.push(' ');
                 out.push_str(mark);
+            }
+            for code in f.cause.into_iter().flat_map(Cause::codes) {
+                out.push_str(&format!(" os error {code})"));
             }
         }
         plain(&out)

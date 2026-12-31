@@ -3,6 +3,7 @@
 pub mod alert;
 pub mod batch;
 pub mod busy;
+pub mod cause;
 pub mod clipboard;
 pub mod copier;
 pub mod data_dir;
@@ -37,10 +38,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::tr;
+use cause::Cause;
 use i18n::t;
-
-/// Código de Windows ERROR_PRIVILEGE_NOT_HELD (falta Developer Mode o admin).
-const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum LinkKind {
@@ -152,7 +151,7 @@ impl fmt::Display for LinkError {
 
 impl From<io::Error> for LinkError {
     fn from(e: io::Error) -> Self {
-        if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+        if Cause::of(&e) == Some(Cause::NoSymlinks) {
             LinkError::PrivilegeNotHeld
         } else {
             LinkError::Io(e)

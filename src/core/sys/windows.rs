@@ -2,6 +2,7 @@
 
 pub mod alert;
 pub mod awake;
+pub mod causes;
 pub mod clipboard;
 pub mod copy;
 pub mod desktop;

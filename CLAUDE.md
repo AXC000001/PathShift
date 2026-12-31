@@ -35,6 +35,12 @@ symlinks, junctions y hardlinks. Caso principal: mover carpetas pesadas de
   `settings/` (un archivo por sección), `dock/` (`menu`, `card`, `room`, `attention`) y, en el motor, `core/preflight/`
   (`source`, `target`, `places`, `paths`). El archivo de arriba guarda el estado; lo demás se sigue pidiendo como `theme::row`.
   Las pruebas, en su `tests.rs`.
+- **Lo que depende del sistema va en `sys`** y en ningún otro sitio: `core/sys/windows/` (rutas, discos, archivos, enlaces,
+  procesos, escritorio…), `ui/sys/windows/` (ventana, ventanita, bandeja, barra de tareas) y `core/safe_fs/windows.rs` (cómo
+  se borra). `windows-sys`, `std::os::windows` y `junction` solo se usan ahí. Fuera se decide qué hacer; dentro, solo cómo.
+  Linux irá al lado con los mismos nombres: el plan y el catálogo, en `docs/linux.md`.
+- Los errores se preguntan por su causa (`core/cause.rs`: `Cause::Denied`, `InUse`, `Full`…), nunca por su número. Qué
+  número es cada una, en `core/sys/windows/causes.rs`; la Ayuda también las usa (`Fault::cause`).
 - Cada archivo empieza con `//!` diciendo para qué es. Si pasa de unas 700 líneas o una función de 100, partirlo.
 
 ## Reglas de seguridad (invariantes, no negociables)
@@ -81,7 +87,7 @@ usuario confirme.
 ## Motor
 
 - Sin `fs_extra`: copiador propio (control de enlaces internos, progreso, verificación).
-- Detectar qué programa usa la carpeta: `core/busy.rs` (pedido por el usuario tras
+- Detectar qué programa usa la carpeta: `core/busy.rs` (cómo se pregunta, en `sys/windows/in_use.rs`; pedido por el usuario tras
   un fallo real en «apartar original»). Windows no deja renombrar una carpeta con
   algo abierto dentro (archivo, subcarpeta o carpeta de trabajo de un programa).
   Dos fases: abrir cada elemento sin compartir (rápido) y, solo de lo ocupado, pedir
@@ -159,20 +165,20 @@ Una operación deshecha no reclama los respaldos de otra posterior
   journal, `Operation.in_master`: su maestra es la carpeta que contiene a `dest`. Renombrarla
   (`health::rename_master`, desde «Mis enlaces») rehace los enlaces o deja todo como estaba; si se
   renombró a mano, `renamed_master` la encuentra para «Reparar». Soltar encima de una maestra: la
-  posición se pide a Windows (`app::mouse_in`), porque al arrastrar no llegan sucesos del ratón.
+  posición se pide a Windows (`sys::window::mouse`), porque al arrastrar no llegan sucesos del ratón.
 - Lo que estorba (`core/program.rs`, `ui/unblock.rs`): se pide cerrar con WM_CLOSE solo a los procesos
   que tienen algo abierto y a su «padre» del mismo .exe, no a todo lo que se llame igual (python,
   java…). Cada proceso se reconoce por número Y hora de arranque, y se comprueba justo antes. Forzar:
   siempre preguntando, y solo sin niñera o si el programa no tiene ninguna ventana (`may_force`). Nunca Windows, otra sesión, procesos vitales ni PathShift.
   Al cerrarse algo se revisa solo (`busy::Watcher`). No se cambian permisos ni dueños, ni se saltan
   archivos ilegibles.
-- Comodidad: `core/awake.rs` (la PC no se suspende sola; se pide y se suelta en el MISMO hilo que
+- Comodidad: `core/sys/windows/awake.rs` (la PC no se suspende sola; se pide y se suelta en el MISMO hilo que
   copia). Ctrl + V (`App::paste`): si lo copiado son archivos, egui no avisa, así que la tecla se ve
-  en `window_bar`; escribiendo en un campo, un texto se pega ahí. Clic derecho con varias: Windows
+  en `sys/windows/window_bar`; escribiendo en un campo, un texto se pega ahí. Clic derecho con varias: Windows
   abre un PathShift por carpeta; cada uno deja su línea en `open-request.json` (`core/instance.rs`,
   con el archivo bloqueado) y las de más de 30 s no valen. Atajos temporales (`Lists.temp`, los
   guarda `MoveState` y nunca van a los ajustes): sitios elegidos o usados, 4 como mucho.
-- Administrador (`core/elevate.rs`): solo si es la misma cuenta (si no, serían otros datos). La lista
+- Administrador (`core/sys/windows/elevate.rs`): solo si es la misma cuenta (si no, serían otros datos). La lista
   pasa por `pending.json` (`batch::hand_over`) y la ventana nueva espera al candado (`--take-over`).
 - «Cancelar» una copia (`copier::Cancel`, aprobado por el usuario): solo mientras se copia o se comprueba la
   copia, cuando el original no se ha tocado. `run_steps` lo cierra (`close`) antes de renombrar la copia: desde
@@ -185,7 +191,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   carpetas se renombran con `durable::rename`, que insiste si algo las tiene un instante: `FRESH` (8 s) lo recién
   copiado, `SHORT` (2 s) lo del usuario, para decir pronto qué programa estorba.
 - Tiempo restante (`ui/rate.rs`): según los últimos 20 s, no la media desde el principio.
-- «Apagar la PC al terminar» (`core/power.rs`, `App::power_off`): solo a otro disco, vale para esa copia y no se
+- «Apagar la PC al terminar» (`core/sys/windows/power.rs`, `App::power_off`): solo a otro disco, vale para esa copia y no se
   guarda. Solo si TODO acabó bien; avisa 60 s en cualquier página y se para con «No apagar», Esc o empezando otra
   cosa. Sin forzar (`/t 0`: con espera, Windows cerraría todo a la fuerza). No probarlo de verdad en tests ni capturas.
 
@@ -216,7 +222,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   Profundo, Retro (los originales), Oscuro (casi negro) y Claro. El valor antiguo `PathShift` se lee como Abismo.
   Son paletas en `theme.rs`: pedir siempre `theme::colors().x` al dibujar, nunca
   guardar un color fijo; un test exige contraste >= 4.5 en todas.
-- Clic derecho (`core/shell_menu.rs`): `HKCU\Software\Classes\Directory\shell\PathShift`,
+- Clic derecho (`core/sys/windows/shell_menu.rs`): `HKCU\Software\Classes\Directory\shell\PathShift`,
   apagado de fábrica; al abrir se pone al día la ruta del .exe. Solo rellena el origen.
 - Actualizaciones (`core/update.rs`): única conexión a internet, SOLO al pulsar el
   botón, con el `curl.exe` de Windows. Nunca descargar ni instalar solo.
@@ -302,7 +308,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
 - Atajos (`ui/shortcuts.rs`): dos grupos, «Desde» y «Hacia». Se pulsan o se arrastran a
   los campos (`drop_on`) y entre grupos; el arrastre es interno, así que funciona también
   como administrador. Roaming y Local vienen de fábrica y se pueden quitar.
-- Bandeja (`ui/tray.rs`, `App::closing`): apagada de fábrica (`close_to_tray`). Escondida queda MINIMIZADA y sin botón
+- Bandeja (`ui/sys/windows/tray.rs`, `App::closing`): apagada de fábrica (`close_to_tray`). Escondida queda MINIMIZADA y sin botón
   en la barra de tareas, no con `SW_HIDE` a secas: a una ventana oculta no le llega el dibujo y no se recogería lo que
   termina. Cerrar del todo desde el código, con `tray::quit`, no con `ViewportCommand::Close`.
 
@@ -380,7 +386,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
 
 - Listas de los selectores (`ui/stepper.rs`): la elegida se abre SIEMPRE sobre el nombre y el orden no cambia
   nunca. Si así no cabe en `theme::room`, la lista sale en una ventanita propia que puede sobresalir de la app
-  (`ui/popup.rs`: con dueña, sin icono en la barra y sin quitar el foco; el teclado lo lleva la ventana
+  (`ui/popup.rs` y `ui/sys/windows/popup.rs`: con dueña, sin icono en la barra y sin quitar el foco; el teclado lo lleva la ventana
   principal). Si Windows no la abre, sale debajo, dentro. Nace fuera de la pantalla y se coloca ya dibujada,
   sin la animación con la que Windows abre las ventanas (salía torcida).
   Al elegir deja de estorbar en el acto (`Popup::let_go`): con el ratón moviéndose encima, Windows solo dibuja la ventanita y
@@ -391,7 +397,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
   se recoge (`LEAVING`) no recibe el ratón ni se dibuja, por lo mismo de los turnos: volver a medir si se toca.
   Diferida y no inmediata: con `panic = "abort"`, un fallo al crear una inmediata cerraría la app.
 - En una lista abierta, una letra o un número señala la siguiente opción que empieza así (`stepper::typed`).
-- Barra de arriba propia (`ui/window_bar.rs`), a todo lo ancho: logo y nombre, el menú si
+- Barra de arriba propia (`ui/window_bar.rs`; lo que se le pide a Windows, en `ui/sys/windows/window_bar.rs`), a todo lo ancho: logo y nombre, el menú si
   va arriba, y los botones de la ventana. La ventana
   sigue siendo normal (NO usar `with_decorations(false)`); una subclase quita el hueco
   en `WM_NCCALCSIZE` y contesta `WM_NCHITTEST`, así Windows sigue moviendo, estirando,
@@ -401,7 +407,7 @@ Una operación deshecha no reclama los respaldos de otra posterior
 - egui: en ventanas modales usar `ui.set_width`, no `set_max_width` (tiembla).
 - egui: `allocate_new_ui` puede mover el cursor hacia atrás; para dibujar en un hueco ya
   reservado, `theme::inside`.
-- Barra de tareas (`ui/taskbar.rs`, ITaskbarList3) y ventana recordada
+- Barra de tareas (`ui/sys/windows/taskbar.rs`, ITaskbarList3) y ventana recordada
   (`Settings.window`, ignorada si ese monitor ya no está).
 
 ## Publicar

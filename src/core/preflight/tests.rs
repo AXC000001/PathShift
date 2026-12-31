@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use crate::core::{LinkKind, safe_fs};
+use crate::core::cause::Cause;
 use crate::core::place::{self, Drive, Plug};
 use crate::core::safe_fs::test_util::{precious_dir, TempDir};
 use crate::core::sys::paths::drive_label;
@@ -360,7 +361,7 @@ fn what_windows_does_not_let_read_is_known_before_copying() {
     // Y si pasa durante la copia, el error también dice qué archivo fue.
     let e = super::super::copier::copy_tree(&src, &tmp.path().join("copia"), &AtomicU64::new(0), &Default::default()).unwrap_err();
     assert!(e.to_string().contains(&file.display().to_string()) && !e.to_string().contains("os error"), "{e}");
-    assert_eq!(super::super::copier::os_code(&e), Some(5));
+    assert_eq!(super::super::copier::cause(&e), Some(Cause::Denied));
     drop(denied);
     assert!(scan(false).can_execute());
 }

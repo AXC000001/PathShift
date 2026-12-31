@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use walkdir::WalkDir;
 
+use super::cause::Cause;
 use super::preflight::{strip_verbatim, verbatim};
 use super::sys::{copy::copy_file, files, links};
 use crate::tr;
@@ -54,8 +55,7 @@ impl Cancel {
     }
 
     fn check(&self) -> io::Result<()> {
-        // ERROR_REQUEST_ABORTED, el mismo que da Windows al cortar una copia.
-        if self.asked() { Err(io::Error::from_raw_os_error(1235)) } else { Ok(()) }
+        if self.asked() { Err(Cause::Cancelled.into()) } else { Ok(()) }
     }
 }
 
@@ -78,8 +78,8 @@ struct NotCopied {
 impl fmt::Display for NotCopied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path.display();
-        f.write_str(&match self.error.raw_os_error() {
-            Some(ACCESS_DENIED) => tr!("Windows no dejó copiar {path} (acceso denegado)", "Windows did not allow copying {path} (access denied)"),
+        f.write_str(&match Cause::of(&self.error) {
+            Some(Cause::Denied) => tr!("Windows no dejó copiar {path} (acceso denegado)", "Windows did not allow copying {path} (access denied)"),
             _ => tr!("no se pudo copiar {path}: {}", "{path} could not be copied: {}", self.error),
         })
     }
@@ -87,16 +87,14 @@ impl fmt::Display for NotCopied {
 
 impl std::error::Error for NotCopied {}
 
-const ACCESS_DENIED: i32 = 5;
-
 fn not_copied(path: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
     move |error| io::Error::new(error.kind(), NotCopied { path: strip_verbatim(path), error })
 }
 
-/// El código de error de Windows, también si viene de copiar un archivo.
-pub fn os_code(e: &io::Error) -> Option<i32> {
+/// La causa de un error, también si viene de copiar un archivo.
+pub fn cause(e: &io::Error) -> Option<Cause> {
     let inner = e.get_ref().and_then(|e| e.downcast_ref::<NotCopied>());
-    inner.map_or(e.raw_os_error(), |n| n.error.raw_os_error())
+    Cause::of(inner.map_or(e, |n| &n.error))
 }
 
 /// Cómo estaba el origen al copiarlo, para saber si un programa lo cambió después.
@@ -214,7 +212,7 @@ mod tests {
         });
         // En un PC muy rápido puede acabar antes: entonces está entera.
         match result {
-            Err(e) => assert!(e.raw_os_error() == Some(1235) && !dst.exists(), "{e}"),
+            Err(e) => assert!(cause(&e) == Some(Cause::Cancelled) && !dst.exists(), "{e}"),
             Ok(n) => assert_eq!(n, 64 << 20),
         }
         assert_eq!(fs::metadata(&src).unwrap().len(), 64 << 20);
@@ -325,7 +323,7 @@ mod tests {
         // El enlace se copió como enlace al mismo sitio, sin duplicar su contenido.
         let new_link = dst.join("a").join("enlace");
         assert!(is_link(&new_link).unwrap());
-        assert!(same_path(&junction::get_target(&new_link).unwrap(), &outside));
+        assert!(same_path(&fs::read_link(&new_link).unwrap(), &outside));
     }
 
     #[test]

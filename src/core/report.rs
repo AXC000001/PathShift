@@ -1,6 +1,7 @@
 //! Un informe de error que se puede pegar en internet: la causa y los códigos de Windows. Nunca
 //! lleva el mensaje tal cual, porque dentro van rutas y nombres.
 
+use super::cause::codes_in;
 use super::detector;
 use super::i18n::{is_en, t};
 use super::sys::desktop;
@@ -8,10 +9,10 @@ use super::update::VERSION;
 use crate::tr;
 
 pub fn text(cause: &str, msgs: &[&str]) -> String {
-    let mut codes: Vec<u32> = msgs.iter().flat_map(|m| codes(m)).collect();
+    let mut codes: Vec<i32> = msgs.iter().flat_map(|m| codes_in(m)).collect();
     codes.sort_unstable();
     codes.dedup();
-    let codes = if codes.is_empty() { "-".to_owned() } else { codes.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") };
+    let codes = if codes.is_empty() { "-".to_owned() } else { codes.iter().map(i32::to_string).collect::<Vec<_>>().join(", ") };
     let admin = if detector::is_admin() { t("sí", "yes") } else { "no" };
     tr!(
         "PathShift {VERSION}\n{} ({})\nAdministrador: {admin}\nProblema: {cause}\nCódigo de Windows: {codes}\n",
@@ -19,11 +20,6 @@ pub fn text(cause: &str, msgs: &[&str]) -> String {
         desktop::version(),
         if is_en() { "en" } else { "es" }
     )
-}
-
-/// Los «(os error 5)» de un mensaje.
-fn codes(msg: &str) -> impl Iterator<Item = u32> + '_ {
-    msg.split("(os error ").skip(1).filter_map(|rest| rest.split(')').next()?.parse().ok())
 }
 
 #[cfg(test)]

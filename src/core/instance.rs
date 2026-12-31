@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::cause::Cause;
 use super::sys::files::open_alone;
 pub use super::sys::places::data_dir;
 
@@ -17,7 +18,6 @@ pub use super::sys::places::data_dir;
 pub const TAKE_OVER: &str = "--take-over";
 const LOCK: &str = "pathshift.lock";
 const REQUEST: &str = "open-request.json";
-const ERROR_SHARING_VIOLATION: i32 = 32;
 
 pub enum Instance {
     /// La primera. El archivo queda bloqueado mientras viva (Windows lo suelta
@@ -32,7 +32,7 @@ pub fn acquire(dir: &Path) -> Instance {
         .and_then(|()| open_alone(OpenOptions::new().write(true).create(true).truncate(false), &dir.join(LOCK)));
     match lock {
         Ok(file) => Instance::First(Some(file)),
-        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Instance::AlreadyOpen,
+        Err(e) if Cause::of(&e) == Some(Cause::InUse) => Instance::AlreadyOpen,
         Err(_) => Instance::First(None),
     }
 }
@@ -69,7 +69,7 @@ fn requests(dir: &Path) -> io::Result<File> {
     let limit = Instant::now() + Duration::from_secs(10);
     loop {
         match open_alone(OpenOptions::new().read(true).write(true).create(true).truncate(false), &dir.join(REQUEST)) {
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) && Instant::now() < limit => {
+            Err(e) if Cause::of(&e) == Some(Cause::InUse) && Instant::now() < limit => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             other => return other,
