@@ -118,7 +118,7 @@ mod tests {
         let home = home().unwrap();
         let blocked = |source: &Path| {
             let plan = build_plan(source, Path::new("/mnt/datos/x"), crate::core::LinkKind::Symlink, Options::default(), &Default::default());
-            plan.checks.iter().any(|c| c.level == Level::Block && (c.msg.contains("protegida") || c.msg.contains("sistema")))
+            plan.checks.iter().any(|c| c.level == Level::Block && ["protegida", "componente", "raíz"].iter().any(|w| c.msg.contains(w)))
         };
         for bad in [".config", ".local/share", ".cache", ".ssh", ".ssh/llaves", ".local/share/Trash/files", ".var/app/juego", ".local/share/PathShift"] {
             assert!(blocked(&home.join(bad)), "{bad}");

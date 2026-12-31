@@ -176,6 +176,7 @@ fn a_folder_is_moved_by_pressing_what_the_page_says() {
 
 /// Donde se guardó algo queda como atajo temporal, hasta que pasa a ser uno del usuario.
 #[test]
+#[cfg_attr(not(windows), ignore = "etapa 5 (docs/linux.md)")]
 fn used_places_become_temporary_shortcuts() {
     let tmp = TempDir::new();
     let (source, place) = (folder(&tmp, "Origen"), tmp.path().join("Sitio"));

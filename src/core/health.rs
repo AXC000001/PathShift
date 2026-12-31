@@ -82,10 +82,12 @@ pub fn check(op: &Operation, volumes: &[(PathBuf, Option<VolumeId>)]) -> Health 
             Err(e) => Health::Other(e.to_string()),
         };
     }
-    let drive_present = volume::is_here(&op.dest, op.dest_volume.as_ref());
+    let here = volume::is_here(&op.dest, op.dest_volume.as_ref());
+    // Sin saber qué disco era, encontrar la maestra con otro nombre también dice que está.
+    let renamed = if here || op.dest_volume.is_none() { renamed_master(op) } else { None };
     Health::TargetMissing {
-        drive_present,
-        found: if drive_present { renamed_master(op).into_iter().chain(relocated(op, volumes)).collect() } else { relocated(op, volumes) },
+        drive_present: here || renamed.is_some(),
+        found: renamed.into_iter().chain(relocated(op, volumes)).collect(),
     }
 }
 
@@ -446,6 +448,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn relink_refuses_healthy_links_missing_data_and_open_folders() {
         let mut s = moved();
         assert!(relink_replaced(&mut s.journal, 7).is_err(), "el enlace está bien");

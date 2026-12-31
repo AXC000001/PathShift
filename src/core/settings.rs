@@ -282,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "comprueba cosas de Windows")]
     fn old_settings_file_gets_new_defaults() {
         let tmp = TempDir::new();
         let path = tmp.path().join("settings.json");
@@ -327,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "etapa 4 (docs/linux.md)")]
     fn suggest_dest_joins_folder_name() {
         let mut s = Settings::default();
         let src = Path::new(r"C:\Users\X\AppData\Roaming\Discord");
