@@ -94,6 +94,8 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
   contesta: animaciones encendidas y tres líneas por giro.
 - **Discos:** por el nombre de su carpeta (`volume::drive_name`; `/` es «Sistema»). Uno donde no se puede escribir sale en la tarjeta,
   pero no se ofrece como destino.
+- **«Ver»:** se le pide al gestor de archivos del escritorio, sea cual sea, que seleccione el enlace (`FileManager1`). Si no hay ninguno que
+  sepa, `xdg-open` abre la carpeta donde está. **Por probar** en una PC.
 - **Escribir o pegar una ruta:** también `~/…` y `file://…` (`preflight::spelled_out`).
 - **Textos:** `{SYSTEM}`, `{BIN}` y `os!(Windows, Linux)`, en `core/i18n`. En la Ayuda, un error sin título (`NOT_HERE`) no pasa en ese
   sistema y no sale. Una prueba falla si en Linux se fuera a leer algo de Windows (`linux_never_talks_about_windows`).

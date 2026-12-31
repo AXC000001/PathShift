@@ -62,6 +62,13 @@ pub fn spelled_out(text: &str) -> Option<String> {
     path.starts_with('/').then(|| clear.unwrap_or_else(|| path.to_owned()))
 }
 
+/// Al revés: como se le dice una ruta a otro programa del escritorio.
+pub fn file_uri(path: &Path) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/-._~".contains(&b);
+    let letters = path.as_os_str().as_encoded_bytes().iter();
+    letters.fold("file://".to_owned(), |uri, &b| if plain(b) { uri + char::from(b).encode_utf8(&mut [0]) } else { uri + &format!("%{b:02X}") })
+}
+
 /// Los `%20` y demás, como lo que son.
 fn unescaped(text: &str) -> Option<String> {
     let mut out = Vec::with_capacity(text.len());
@@ -150,6 +157,8 @@ mod tests {
         let odd = tmp.path().join("a%20b");
         fs::create_dir(&odd).unwrap();
         assert_eq!(spelled_out(&format!("file://{}", odd.display())), Some(odd.display().to_string()));
+        assert_eq!(spelled_out(&file_uri(&odd)), Some(odd.display().to_string()));
+        assert_eq!(file_uri(Path::new("/home/ana/Mi #1 (ñ)?")), "file:///home/ana/Mi%20%231%20%28%C3%B1%29%3F");
     }
 
     #[test]

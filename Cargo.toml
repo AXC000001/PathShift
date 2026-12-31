@@ -52,6 +52,10 @@ rustix = { version = "1", features = ["fs", "process"] }
 # Preguntarle al escritorio. Ya la trae «Examinar» (rfd), que habla con él igual.
 zbus = "5"
 
+# Para hablar en las pruebas con un escritorio de mentira.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
+
 [build-dependencies]
 winresource = "0.1"
 
