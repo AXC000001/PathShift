@@ -123,3 +123,27 @@ jobs:
           for parte in parte.*; do
             echo "::error title=${{ matrix.name }}::$(sed 's/%/%25/g' "$parte" | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
           done
+
+  # El mismo programa sin pedir cuenta, con la guía para probarlo: un Release marcado como prueba, que PathShift no toma por
+  # una versión nueva. Siempre es el último que salió bien.
+  prueba:
+    name: Prueba para Linux
+    if: github.ref == 'refs/heads/linux'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pathshift-linux
+
+      - name: Ponerlo en la página
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete prueba-linux --cleanup-tag --yes || true
+          gh release create prueba-linux pathshift-linux.tar.gz --prerelease --target "$GITHUB_SHA" --title "Prueba para Linux" --notes-file docs/prueba-linux.md

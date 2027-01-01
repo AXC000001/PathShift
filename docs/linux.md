@@ -117,7 +117,8 @@ está. Si falta una, no compila: `cargo clippy --all-targets --target x86_64-unk
 - `ignore = "necesita otros discos"`: las pasa GitHub, que los prepara en `ci.yml`.
 - Para una ruta que no existe, `test_util::full("a/b")`: `C:\a\b` o `/a/b`. En otro disco, `other`. Solo cambiar las barras, `native`.
 - La ventana, en GitHub: se abre con Xvfb, tiene que seguir viva y dibujar algo. La foto queda en el resultado (`ventana-linux`).
-- El programa, para probarlo en una PC antes de la etapa 6: `pathshift-linux`, en el mismo sitio (solo en la rama `linux`).
+- El programa, para probarlo en una PC antes de la etapa 6: el Release `prueba-linux`, con su guía (`docs/prueba-linux.md`). Lo renueva GitHub
+  cuando todo sale bien en la rama `linux`. Al publicar la 0.4.0 se quita, con su trabajo de `ci.yml`.
 
 ## Pendiente, por etapa
 
